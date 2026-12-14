@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.adapters.v17.definitions import SERVICE_ENV
 from app.container import Services
 from app.db.sqlite.repositories import AuditEvent, MetricSample, MetricSampleRepository
 from app.services.metrics import Probe, compute_deltas
@@ -118,15 +119,8 @@ def _has_samples(services: Services) -> bool:
 
 
 def _is_partial_demo(services: Services, adapter: SimulatedDmsAdapter) -> bool:
-    """True only for what an interrupted seed leaves: demo objects and simulated samples without a baseline."""
-    if services.drift.is_initialized():
-        return False
-    mailboxes = demo_mailboxes()
-    state = adapter.state
-    if not set(state.mailboxes) <= set(mailboxes) or not {s for _, s in state.aliases} <= set(demo_aliases(mailboxes)):
-        return False
-    foreign = services.database.query_all("SELECT 1 FROM metric_samples WHERE source != ? LIMIT 1", (SOURCE,))
-    return not foreign and bool(state.mailboxes or state.aliases or _has_samples(services))
+    """True only when the seed marker of an interrupted seed is still set; data similarity never authorises deletion."""
+    return adapter.state.seed_in_progress and not services.drift.is_initialized()
 
 
 def _discard_partial_demo(services: Services, adapter: SimulatedDmsAdapter) -> None:
@@ -135,6 +129,7 @@ def _discard_partial_demo(services: Services, adapter: SimulatedDmsAdapter) -> N
     adapter.state.aliases.clear()
     adapter.state.logs.clear()
     adapter.reset_counters()
+    adapter.state.seed_in_progress = False
     services.database.execute("DELETE FROM metric_samples WHERE source = ?", (SOURCE,))
 
 
@@ -220,7 +215,12 @@ def _create_demo(
     for category, lines in _LOG_LINES.items():
         for line in lines:
             adapter.append_log(category, line)
-    adapter.simulate_recreate()
+    adapter.state.running_env = dict(adapter.state.env)
+    adapter.state.operational = {
+        name: ("active" if adapter.state.running_env.get(variable) == "1" else "inactive")
+        for name, variable in SERVICE_ENV.items()
+        if variable in adapter.state.running_env
+    }
     adapter.advance_counters(**totals)
     with services.database.transaction():
         repository = MetricSampleRepository(services.database)
@@ -245,6 +245,7 @@ def seed_demo(
         return None
     moment = (now or datetime.now(UTC)).astimezone(UTC)
     interval = interval or SamplerOptions().interval
+    adapter.state.seed_in_progress = True
     try:
         # Baseline marker and audit entry commit together; the simulated adapter state is not transactional.
         with services.database.transaction():
@@ -258,6 +259,7 @@ def seed_demo(
                     f"{result.aliases} aliases (simulated)",
                 )
             )
+        adapter.state.seed_in_progress = False
     except BaseException:
         # Without the committed marker the demo is rolled back so the next call starts clean.
         _discard_partial_demo(services, adapter)

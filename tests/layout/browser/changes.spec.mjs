@@ -3,11 +3,10 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The Changes view against the simulated adapter: stage, count, cart, review and one confirmation in the same view,
-// deviations of the mail server and their decisions (Requirements 33.9, 32.13, 49). Each scenario starts from the
-// baseline of the server.
+// The Changes view against the simulated adapter: stage, count, cart, review, one confirmation, and deviations of the mail server
+// with their decisions (Requirements 33.9, 32.13, 49). Each scenario starts from the server baseline.
 import AxeBuilder from "@axe-core/playwright";
-import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
+import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
@@ -66,7 +65,7 @@ async function expectApplied(page) {
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
 	await expect(page.locator("main section.panel")).toHaveCount(1);
 	// The answer's live refreshes (bell, progress) finish before the next page load would abort them.
-	await page.waitForLoadState("networkidle");
+	await settled(page);
 }
 
 async function stageMailbox(page) {
@@ -174,6 +173,35 @@ test("antispam switches submit staged values by keyboard and mobile touch", asyn
 	}
 });
 
+// DMS-SIZE-002: a 24 px switch sits in a row of at least 44 px under a coarse pointer, and a tap in the row outside the switch toggles it.
+// Firefox cannot emulate pointer: coarse, so there only the row height and a click in the row are proven (engine gap).
+test("the Anti-Spam switch is 24 px high inside a hit area of at least 44 px under touch", async ({ page, browserName, newContext }) => {
+	await page.request.post(`${CONTROL_URL}/external/sources?mode=healthy`);
+	const touch = browserName !== "firefox";
+	const context = await newContext({ viewport: { width: 375, height: 812 }, ...(touch ? { hasTouch: true } : {}) });
+	const mobilePage = await context.newPage();
+	await visit(mobilePage, "/ui/antispam");
+	await mobilePage.getByRole("tab", { name: "Filtering" }).click();
+	const form = mobilePage.getByRole("form", { name: "Filtering settings", exact: true });
+	const toggle = form.getByRole("switch", { name: "Enable Greylisting" });
+	const row = toggle.locator("xpath=ancestor::label[1]");
+	await expect(toggle).toBeVisible();
+	expect(await mobilePage.evaluate(() => matchMedia("(pointer: coarse)").matches)).toBe(touch);
+	const sizes = await toggle.evaluate((node) => {
+		const control = node.getBoundingClientRect();
+		const label = node.closest("label").getBoundingClientRect();
+		return { visible: control.height, row: label.height, offset: control.top - label.top };
+	});
+	expect(sizes.visible).toBeCloseTo(24, 1);
+	expect(sizes.row).toBeGreaterThanOrEqual(44);
+	// The point lies inside the row but outside the 24 px switch itself.
+	const before = await toggle.isChecked();
+	const position = { x: 20, y: 2 };
+	expect(sizes.offset).toBeGreaterThan(position.y);
+	if (touch) await row.tap({ position });
+	else await row.click({ position });
+	await expect(toggle).toBeChecked({ checked: !before });
+});
 // DMS-AREA-001: the tiles of an option area form a two-column grid above the shell breakpoint and one column below it, with one Stage changes button at the end.
 const boxOf = (locator) => locator.evaluate((el) => {
 	const { left, right, top, width } = el.getBoundingClientRect();
@@ -287,7 +315,6 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 			const cell = row.cells[0];
 			return { rowHeight: row.getBoundingClientRect().height, lines: cell.querySelector("time").getClientRects().length, overflow: cell.scrollWidth - cell.clientWidth };
 		}));
-		console.log(`history row heights at 1280 px: ${measured.map((entry) => entry.rowHeight).join(", ")}`);
 		expect(measured.length).toBeGreaterThan(0);
 		for (const { rowHeight, lines, overflow } of measured) {
 			expect(lines).toBe(1);
@@ -393,6 +420,25 @@ test("Keep needs a reason and marks the difference as known", async ({ page, req
 	});
 });
 
+test("a missing starting point is explained in Changes and badged on the dashboard, and applying stays locked", async ({ page, request }) => {
+	expect((await request.post(`${CONTROL_URL}/external/starting-point?mode=missing`)).ok()).toBe(true);
+	try {
+		await visit(page, "/ui/changes");
+		const panel = page.locator("#changes-starting-point");
+		await expect(panel.getByRole("heading", { name: "Changes can be staged, but not applied yet" })).toBeVisible();
+		await expect(panel).toContainText("No starting point has been saved for this mail server yet.");
+		await visit(page, "/ui/dashboard");
+		const card = page.locator("#card-open-issues");
+		await expect(card.locator(".overview-sub-badge")).toContainText("No starting point");
+		await expect(card.locator('a[href="/ui/changes"]')).toHaveCount(1);
+		expect((await request.post(`${CONTROL_URL}/external/starting-point?mode=saved`)).ok()).toBe(true);
+		await visit(page, "/ui/changes");
+		await expect(page.locator("#changes-starting-point")).toHaveCount(0);
+	} finally {
+		await request.post(`${CONTROL_URL}/external/starting-point?mode=saved`);
+	}
+});
+
 test("an empty cart explains itself, offers no review and has no axe violation", async ({ page }) => {
 	await visit(page, "/ui/changes");
 	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
@@ -420,7 +466,7 @@ for (const { label, viewport } of [{ label: "375 px", viewport: { width: 375, he
 				await expect(page.locator("#changes-cart tbody tr")).toHaveCount(ALIAS_COUNT);
 				const issues = await layoutIssues(page, { label: `Changes cart with ${ALIAS_COUNT} operations (${label}, ${theme})` });
 				expect(issues.lines, issues.lines.join("\n")).toEqual([]);
-				await page.waitForLoadState("networkidle");
+				await settled(page);
 			}
 			await page.getByRole("button", { name: "Review and apply" }).first().click();
 			await expect(page.locator("#changes-review #review-title")).toHaveText("Ready to apply");
@@ -454,16 +500,14 @@ test("a change staged in one tab reaches the cart and the counter of another tab
 	await expect(page.locator(BADGE)).toHaveText("1");
 	await other.close();
 });
-test("a lost stream is shown, cannot be mistaken for live data and the cart resyncs once after the reconnect", async ({ page, context, allow, browserName }) => {
+test("a stream that ends is shown, cannot be mistaken for live data and the cart resyncs once after the reconnect", async ({ page, context }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
-	// The provoked failure is exactly this refused stream; Firefox itself also logs it as a console error (DMS-EX-004).
-	allow.status(503, "/ui/events");
-	const refusedStream = browserName === "firefox" ? allow.console(REFUSED_STREAM_CONSOLE, "/ui/events") : null;
 	const fragments = [];
+	// An ended 200 event stream, not an HTTP 503 (covered in diagnostics.spec.mjs): engines differ in how they report a refused stream.
 	page.on("request", (request) => {
 		if (new URL(request.url()).pathname === "/ui/changes/cart") fragments.push(request.url());
 	});
-	await page.route("**/ui/events", (route) => route.fulfill({ status: 503, body: "" }));
+	await page.route("**/ui/events", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "" }));
 	await visit(page, "/ui/changes");
 	const status = page.locator("#live-status");
 	await expect(status).toBeVisible();
@@ -478,7 +522,6 @@ test("a lost stream is shown, cannot be mistaken for live data and the cart resy
 	expect(fragments).toEqual([]);
 	await page.unroute("**/ui/events");
 	await expect(status).toHaveAttribute("data-state", "connected");
-	refusedStream?.end();
 	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
 	await expect(page.locator(BADGE)).toHaveText("1");
 	expect(fragments).toHaveLength(1);
@@ -486,8 +529,10 @@ test("a lost stream is shown, cannot be mistaken for live data and the cart resy
 test("the Changes view starts no timer and has no timed or load-triggered fragment", async ({ page }) => {
 	await page.addInitScript(() => {
 		window.__timers = [];
-		const original = window.setInterval;
-		window.setInterval = (...args) => (window.__timers.push(String(args[1])), original(...args));
+		for (const name of ["setInterval", "setTimeout"]) {
+			const original = window[name];
+			window[name] = (...args) => (window.__timers.push({ name, delay: Number(args[1] ?? 0) }), original(...args));
+		}
 	});
 	await visit(page, "/ui/aliases");
 	await stageAliases(page, ["timer@example.org"]);
@@ -498,7 +543,10 @@ test("the Changes view starts no timer and has no timed or load-triggered fragme
 	const triggers = await page.locator("[hx-trigger]").evaluateAll((nodes) => nodes.map((node) => node.getAttribute("hx-trigger") ?? ""));
 	expect(triggers.length).toBeGreaterThan(0);
 	expect(triggers.filter((trigger) => /\bevery\b|\bload\b|\bintersect\b/.test(trigger))).toEqual([]);
-	expect(await page.evaluate(() => window.__timers)).toEqual([]);
+	const timers = await page.evaluate(() => window.__timers);
+	expect(timers.filter(({ name }) => name === "setInterval")).toEqual([]);
+	// One-shot delays of the shell only: htmx settle (0, 20), the live coalescing window (300), toast dismissal (6000), the stream heartbeat (45000).
+	expect(timers.filter(({ delay }) => ![0, 20, 300, 6000, 45_000].includes(delay))).toEqual([]);
 });
 test("removing a domain asks for its name and stages it with its mailboxes and aliases", async ({ page }) => {
 	test.setTimeout(SCENARIO_TIMEOUT_MS);
@@ -507,7 +555,9 @@ test("removing a domain asks for its name and stages it with its mailboxes and a
 	await page.locator("tr", { hasText: "example.org" }).locator('button[data-dialog-open^="remove-domain-dialog-"]').click();
 	const dialog = page.locator("dialog[open]");
 	await expect(dialog).toContainText("will be staged for removal together with");
-	await expect(dialog).toContainText("cannot be undone after apply");
+	// Requirement 17.8 is not proven against the real DMS: the dialog must not claim that mail data is deleted.
+	await expect(dialog).toContainText("The review shows whether apply deletes or retains mailbox data");
+	await expect(dialog).not.toContainText("cannot be undone");
 	await dialog.getByLabel("Enter the domain name to confirm").fill("example.org");
 	await dialog.getByRole("button", { name: "Stage removal" }).click();
 	await expect(page.locator("[data-toast-status] .ui-notification-success")).toContainText(/Removal of example\.org staged: \d+ mailbox/);
@@ -570,7 +620,6 @@ test("overlapping and shared-dependency conflicts show at the affected change, b
 		await expect(page.locator("#changes-results")).not.toContainText("Changes applied");
 		await expect(page.locator("#changes-cart")).toContainText(CONFLICT_NOTE);
 		await expect(conflictRow(page, quotaTitle)).toHaveCount(1);
-		await expect(conflictRow(page, quotaTitle)).toHaveCount(1);
 	});
 	await test.step("removing the conflicting entry resolves the conflict and review is possible", async () => {
 		await settled(page);
@@ -585,7 +634,6 @@ test("overlapping and shared-dependency conflicts show at the affected change, b
 		await ownBlock(page).getByRole("button", { name: "Review and apply" }).click();
 		await expect(ownBlock(page)).toHaveCount(0);
 		await expect(page.locator("#changes-history")).toContainText(`Set quota of ${KEPT_ADDRESS}`);
-		await page.waitForLoadState("networkidle");
 	});
 });
 
@@ -617,4 +665,54 @@ test("an outdated revision offers the update and the hint is gone after it", asy
 	await update.click();
 	await expect(page.locator("#changes-cart")).not.toContainText("Outdated revision");
 	await expect(page.getByRole("button", { name: "Update to the latest state" })).toHaveCount(0);
+});
+test("a change set of a connected mail server offers Check again and Remove all, enabled and without a connection notice", async ({ page }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await visit(page, "/ui/aliases");
+	await stageAliases(page, [CART_ALIAS]);
+	await visit(page, "/ui/changes");
+	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
+	await expect(page.locator("#changes-connection-notice")).toHaveCount(0);
+	await expect(page.locator(".changes-waiting")).toHaveCount(0);
+	const checkAgain = page.getByRole("button", { name: /^Check again/ });
+	await expect(checkAgain).toBeEnabled();
+	await expect(checkAgain).not.toHaveAttribute("aria-describedby", /.*/);
+	await expect(page.getByRole("button", { name: "Review and apply" })).toBeEnabled();
+	const recheck = page.waitForResponse((answer) => /\/ui\/changes\/\d+\/recheck$/.test(answer.url()) && answer.request().method() === "POST");
+	await checkAgain.click();
+	expect((await recheck).ok()).toBe(true);
+	await expect(page.locator("#changes-cart tbody tr")).toHaveCount(1);
+	await expect(page.locator(BADGE)).toHaveText("1");
+	await settled(page);
+	// A connected set is removed, not discarded: the blocked wording must not leak into the connected view.
+	await expect(page.getByRole("button", { name: "Discard", exact: true })).toHaveCount(0);
+	await page.getByRole("button", { name: "Remove all", exact: true }).click();
+	const dialog = page.locator("dialog[id^='discard-change-set-']");
+	await expect(dialog).toBeVisible();
+	await expect(dialog.getByRole("button", { name: "Discard", exact: true })).toHaveCount(0);
+	await dialog.getByRole("button", { name: "Remove all", exact: true }).click();
+	await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	await expect(page.locator(BADGE)).toHaveCount(0);
+});
+test("a change set without a mail server connection is blocked: Check again and review are disabled and Discard replaces Remove all", async ({ page, request }) => {
+	test.setTimeout(SCENARIO_TIMEOUT_MS);
+	await visit(page, "/ui/aliases");
+	await stageAliases(page, [CART_ALIAS]);
+	expect((await request.post(`${CONTROL_URL}/external/connection?state=not-connected`)).ok()).toBe(true);
+	try {
+		await visit(page, "/ui/changes");
+		await expect(page.locator(".changes-waiting")).toContainText("Waiting for the mail server");
+		const checkAgain = page.getByRole("button", { name: /^Check again/ });
+		await expect(checkAgain).toBeDisabled();
+		await expect(checkAgain).toHaveAttribute("aria-describedby", /.+/);
+		await expect(page.getByRole("button", { name: "Review and apply" })).toBeDisabled();
+		await expect(page.getByRole("button", { name: "Remove all", exact: true })).toHaveCount(0);
+		await page.getByRole("button", { name: "Discard", exact: true }).click();
+		const dialog = page.locator("dialog[id^='discard-change-set-']");
+		await expect(dialog).toBeVisible();
+		await dialog.getByRole("button", { name: "Discard", exact: true }).click();
+		await expect(page.locator("#changes-cart")).toContainText("Nothing staged");
+	} finally {
+		await request.post(`${CONTROL_URL}/external/connection?state=connected`);
+	}
 });

@@ -4,23 +4,25 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Domain view: domains, DKIM state, staging of domains, DNS and TLS checks (Requirement 32.2, 16)."""
+"""Domain view: domains with their cached DNS, DKIM, SPF and TLS status, staging of domains (Requirement 32.2, 57)."""
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Callable
-from dataclasses import replace
 from http import HTTPStatus
 from typing import Annotated, Any
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import HTMLResponse
 from pydantic import TypeAdapter, ValidationError
 
+from app.audit.service import AuditFilter, AuditQueryError
 from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import AuditEvent
+from app.middleware.route_limit import RATE_LIMIT_HEAVY, RATE_LIMIT_OUTBOUND, rate_limit
 from app.schemas.domain import DomainName
-from app.services.diagnostics import DnsExpectations, DnsReport, TlsEndpoint
+from app.services.diagnostics import DnsExpectations, DnsReport
 from app.services.dkim_keygen import (
     DkimKeyError,
     StagedKey,
@@ -29,7 +31,21 @@ from app.services.dkim_keygen import (
     normalize_selector,
     staged_record,
 )
-from app.services.dkim_overview import DEFAULT_SELECTOR, DkimOverview, DkimTarget, build_dkim_overview
+from app.services.dkim_overview import (
+    DEFAULT_SELECTOR,
+    GENERATE_ACTION,
+    ORIGIN_RESTRICTED,
+    ORIGIN_UNAVAILABLE,
+    REGENERATE_ACTION,
+    DkimOverview,
+    DkimProvenance,
+    DkimTarget,
+    build_dkim_overview,
+    dkim_provenance,
+    record_name,
+)
+from app.services.dkim_reuse import DkimReuseResult
+from app.services.dmarc_overview import DmarcOverview, build_dmarc_overview
 from app.services.dns_record_state import RecordState, bounded
 from app.services.dns_status import (
     DNS_CACHE,
@@ -37,15 +53,15 @@ from app.services.dns_status import (
     SPF_POLICIES,
     build_spf_record,
     display_status,
-    dns_warnings,
+    dkim_display,
+    mx_display,
 )
 from app.services.domain_removal import DomainRemovalPlan
 from app.services.mail_objects import PasswordPolicy
-from app.services.onboarding_activation import ActivationError
+from app.services.onboarding_activation import ActivationError, ActivationStatus
 from app.services.ports import PermissionDeniedError
 from app.services.spf_overview import SpfOverview, build_spf_overview
 from app.services.staging import POSTMASTER, ChangeItemView, StagingError
-from app.services.tls_probe import TlsMode
 from app.settings.registry import KEY_DOMAIN_EXISTS, KEY_MAILBOX_EXISTS, logical_key, template_value
 from app.web.support import (
     Ctx,
@@ -53,6 +69,7 @@ from app.web.support import (
     FormValues,
     as_toast,
     attempt,
+    connected_read_error,
     draft,
     first,
     fragment,
@@ -63,19 +80,18 @@ from app.web.support import (
     render,
     stage_value,
 )
-from app.web.views.mailboxes import NEW_ASSETS, stage_creation
+from app.web.views.mailboxes import NEW_ASSETS, require_connected, stage_creation
 
-# The SPF the Domains page recommends: only the hosts named by MX may send, everything else is rejected.
-RECOMMENDED_SPF = "v=spf1 mx -all"
 router = APIRouter()
 BODY = "web/domains_body.html"
 MAX_DKIM_LOOKUPS = 100
 # Names listed in a sentence or a dialog; the staged changes themselves are never cut.
 MAX_NAMED = 10
-# The DKIM and SPF panels ask for the background lookup every 2 seconds; after this many polls they report unknown.
+# The DKIM, SPF and DMARC panels poll the background lookup every 2 seconds; after this many polls they say unknown.
 MAX_LOOKUP_WAIT = 8
 DKIM_PANEL = "web/domains_dkim.html"
 SPF_PANEL = "web/domains_spf.html"
+DMARC_PANEL = "web/domains_dmarc.html"
 ASSETS = {**NEW_ASSETS, "page_scripts": [*NEW_ASSETS["page_scripts"], "/static/js/copy-text.js"]}
 
 
@@ -98,7 +114,7 @@ def _removal_notice(plan: DomainRemovalPlan) -> str:
     tail = f"; {'; '.join(kept)}" if kept else ""
     return (
         f"Removal of {plan.domain} staged: {_count(len(plan.mailboxes), 'mailbox', 'mailboxes')}, "
-        f"{_count(len(plan.aliases), 'alias', 'aliases')}. Mailbox data is deleted on apply{tail}."
+        f"{_count(len(plan.aliases), 'alias', 'aliases')}. Mail data is handled in the review{tail}."
     )
 
 
@@ -119,30 +135,45 @@ def _removal_staged(staged: dict[str, ChangeItemView], name: str) -> bool:
 
 def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = True) -> dict[str, Any]:
     """The page context; ``domain`` and ``selector`` select what the DKIM tab shows, ``lookup`` allows a refresh."""
-    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor))
+    connection = ctx.services.dms_connection()
+    view, problem = (None, None)
+    if connection.connected:
+        view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor), ctx.services.dms_connection)
+        problem = connected_read_error(problem)
     staged = open_items(ctx)
     names = [] if view is None else sorted(item.name for item in view.data)
     rows = []
+    host = _mail_host(ctx) or ""
+    tls = _tls_status(ctx)
     for index, name in enumerate(names):
         looked_up = index < MAX_DKIM_LOOKUPS
         dkim = dkim_problem = None
         if looked_up:
             dkim, dkim_problem = read_view(lambda name=name: ctx.services.views.dkim_status(ctx.actor, name))
         cached = DNS_CACHE.get(name)
+        row_selector = None if dkim is None else dkim.data.selector
         rows.append(
             {
                 "name": name,
+                "dns": mx_display(None if cached is None else cached.mx, host),
                 "spf_dns": display_status(None if cached is None else cached.spf),
                 "spf_detail": None if cached is None or cached.spf is None else bounded(cached.spf.actual),
-                "dkim_dns": display_status(None if cached is None else cached.dkim),
+                "dkim_dns": dkim_display(None if cached is None else cached.dkim),
+                "lookup_pending": cached is None and _expects_lookup(ctx, 0, lookup=lookup),
+                "tls": tls,
                 "dkim": None if dkim is None else dkim.data.state.value,
-                "selector": None if dkim is None else dkim.data.selector,
+                "selector": row_selector,
                 "dkim_not_queried": not looked_up,
                 "dkim_problem": None if dkim_problem is None else dkim_problem.state,
                 "removal_staged": _removal_staged(staged, name),
             }
         )
-    manager_only = [] if not ctx.access.view else [d for d in ctx.services.staging.manager_domains() if d not in names]
+    requested = {row["name"] for row in rows if row["lookup_pending"]}
+    for name in sorted(requested):
+        target = _dkim_subject(ctx, name, next(row["selector"] for row in rows if row["name"] == name), "")
+        DNS_REFRESHER.request(name, lambda target=target: _dkim_lookup(ctx, target))
+    listed = ctx.access.view and connection.connected
+    manager_only = [d for d in ctx.services.staging.manager_domains() if d not in names] if listed else []
     for name in manager_only:
         removal = _removal_staged(staged, name)
         rows.append({"name": name, "dkim": None, "selector": None, "removal_staged": removal, "not_in_dms": True})
@@ -152,22 +183,28 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
     created = sorted(
         domain
         for key, item in staged.items()
-        if item.new_value is True
+        if connection.connected
+        and item.new_value is True
         and (domain := template_value(KEY_DOMAIN_EXISTS, key)) is not None
         and domain not in names
         and domain not in manager_only
     )
     return {
+        "connection": connection,
         "rows": rows,
         "created": created,
         "problem": problem,
         "status": None if view is None else view.status,
         "min_password": PasswordPolicy.min_length,
-        "password_rules": PasswordPolicy.requirements(),
         "spf_policies": list(SPF_POLICIES.items()),
-        "domain_names": [row["name"] for row in rows],
         "max_named": MAX_NAMED,
-        **_prefill(ctx, [row for row in rows if not row.get("not_in_dms")], domain, selector, lookup=lookup),
+        **_prefill(
+            ctx,
+            [row for row in rows if not row.get("not_in_dms")],
+            (domain, selector),
+            lookup=lookup,
+            requested=requested,
+        ),
     }
 
 
@@ -226,10 +263,29 @@ def _request_lookup(ctx: Ctx, target: DkimTarget, *states: RecordState) -> None:
         DNS_REFRESHER.request(target.domain, lambda: _dkim_lookup(ctx, target))
 
 
+def _dkim_origin(ctx: Ctx, target: DkimTarget) -> DkimProvenance | None:
+    """Where a prepared key comes from, proven by the generator's audit entry only; never from the key file."""
+    if target.staged_record is None:
+        return None
+    if not ctx.access.audit:
+        return DkimProvenance(ORIGIN_RESTRICTED)
+    try:
+        rows = [
+            row
+            for action in (GENERATE_ACTION, REGENERATE_ACTION)
+            for row in ctx.services.audit.query(ctx.actor, AuditFilter(action=action, newest_first=True))
+        ]
+    except AuditQueryError, PermissionDeniedError, sqlite3.Error:
+        return DkimProvenance(ORIGIN_UNAVAILABLE)
+    return dkim_provenance(rows, record_name(target.domain, target.selector))
+
+
 def _dkim_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> DkimOverview:
     """Judge the cached lookup; without one the panel says checking."""
     waiting = _expects_lookup(ctx, wait, lookup=lookup)
-    return build_dkim_overview(target, DNS_CACHE.get(target.domain), waiting=waiting)
+    return build_dkim_overview(
+        target, DNS_CACHE.get(target.domain), waiting=waiting, provenance=_dkim_origin(ctx, target)
+    )
 
 
 def _spf_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> SpfOverview:
@@ -238,44 +294,45 @@ def _spf_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> S
     return build_spf_overview(target.domain, DNS_CACHE.get(target.domain), waiting=waiting)
 
 
-def _prefill(ctx: Ctx, rows: list[dict[str, Any]], domain: str, hint: str, *, lookup: bool) -> dict[str, Any]:
-    """Form defaults, warnings and the DKIM and SPF overviews from the cache and local files."""
+def _dmarc_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) -> DmarcOverview:
+    """Judge the cached DMARC lookup; without one the panel says checking."""
+    waiting = _expects_lookup(ctx, wait, lookup=lookup)
+    return build_dmarc_overview(target.domain, DNS_CACHE.get(target.domain), waiting=waiting)
+
+
+def _prefill(
+    ctx: Ctx, rows: list[dict[str, Any]], choice: tuple[str, str], *, lookup: bool, requested: set[str]
+) -> dict[str, Any]:
+    """The DKIM, SPF and DMARC overviews of the chosen (domain, selector hint)."""
+    domain, hint = choice
     if not rows:
         return {
-            "prefill": {},
-            "dns_warnings": [],
-            "dns_checked": False,
             "dkim_overview": None,
+            "dkim_reuse_offered": False,
             "spf_overview": None,
+            "dmarc_overview": None,
             "domain_options": [],
             "dkim_wait": 0,
             "spf_wait": 0,
+            "dmarc_wait": 0,
         }
     row = _chosen_domain(rows, domain or ctx.request.query_params.get("domain", ""))
     name = row["name"]
-    cached = DNS_CACHE.get(name)
-    host = _mail_host(ctx)
     target = _dkim_subject(ctx, name, row.get("selector"), hint)
-    published_spf = None if cached is None or cached.spf is None else bounded(cached.spf.actual)
-    published_dmarc = None if cached is None or cached.dmarc is None else bounded(cached.dmarc.actual)
-    prefill = {
-        "domain": name,
-        "mx_hosts": host,
-        "dns_spf": published_spf or "",
-        "dns_dmarc": published_dmarc or "",
-    }
     dkim_overview = _dkim_overview(ctx, target, 0, lookup=lookup)
     spf_overview = _spf_overview(ctx, target, 0, lookup=lookup)
-    _request_lookup(ctx, target, dkim_overview.state, spf_overview.state)
+    dmarc_overview = _dmarc_overview(ctx, target, 0, lookup=lookup)
+    if name not in requested:
+        _request_lookup(ctx, target, dkim_overview.state, spf_overview.state, dmarc_overview.state)
     return {
-        "prefill": prefill,
-        "dns_warnings": dns_warnings(cached, mail_host=host, staged_dkim=target.staged_record),
-        "dns_checked": cached is not None,
         "dkim_overview": dkim_overview,
+        "dkim_reuse_offered": ctx.services.dkim_reuse_offered(ctx.actor, name, dkim_overview.selector),
         "spf_overview": spf_overview,
+        "dmarc_overview": dmarc_overview,
         "domain_options": _options([item["name"] for item in rows]),
         "dkim_wait": 0,
         "spf_wait": 0,
+        "dmarc_wait": 0,
     }
 
 
@@ -318,13 +375,17 @@ def _stage_creation(ctx: Ctx, domain: str, password: str) -> str:
 
 
 def _respond(ctx: Ctx, work: Callable[[], str], field: str = "domain") -> HTMLResponse:
-    notice = attempt(work, "Staged", field)
+    notice = attempt(work, "Staged", field, ctx.services.dms_connection)
     return fragment(ctx, BODY, notice, stage_changed=notice.kind == "success", toast=as_toast(notice), **_context(ctx))
 
 
 @router.post("/domains/add")
 def add(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    return _respond(ctx, lambda: _stage_creation(ctx, first(values, "domain").lower(), raw_value(values, "password")))
+    def work() -> str:
+        require_connected(ctx)
+        return _stage_creation(ctx, first(values, "domain").lower(), raw_value(values, "password"))
+
+    return _respond(ctx, work)
 
 
 @router.post("/domains/remove")
@@ -333,6 +394,7 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
     domain = first(values, "domain").strip().lower()
 
     def work() -> str:
+        require_connected(ctx)
         if first(values, "confirm_domain").strip().lower() != domain:
             message = "Enter the domain name to confirm."
             raise FieldError(message, "confirm_domain")
@@ -342,68 +404,26 @@ def remove(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _respond(ctx, work, "confirm_domain")
 
 
-def _mail_host(ctx: Ctx) -> str | None:
+def _activation(ctx: Ctx) -> ActivationStatus | None:
     service = ctx.services.activation
     if service is None:
         return None
     try:
-        return service.status(ctx.principal).hostname or None
+        return service.status(ctx.principal)
     except PermissionDeniedError, ActivationError:
         return None
 
 
-def _recommended(report: DnsReport, domain: str) -> DnsReport:
-    """Fill an empty SPF or DMARC expectation with the recommendation; shown only, the verdict stays unchanged."""
-    advice = {"SPF": RECOMMENDED_SPF, "DMARC": f"v=DMARC1; p=quarantine; rua=mailto:postmaster@{domain}"}
-    items = tuple(
-        replace(item, expected=f"{advice[item.record]} (recommended)")
-        if item.record in advice and item.expected is None
-        else item
-        for item in report.items
-    )
-    return replace(report, items=items)
+def _mail_host(ctx: Ctx) -> str | None:
+    status = _activation(ctx)
+    return None if status is None else status.hostname or None
 
 
-@router.post("/domains/dns-check")
-def dns_check(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    """Check MX, SPF, DKIM and DMARC records; empty MX and DKIM expectations come from the manager and DMS."""
-    domain = first(values, "domain").lower()
-    entered = tuple(host for host in first(values, "mx_hosts").replace(",", " ").split())
-    host = _mail_host(ctx)
-    dkim, _ = read_view(lambda: ctx.services.views.dkim_status(ctx.actor, domain)) if domain else (None, None)
-    expectations = DnsExpectations(
-        mx_hosts=entered or ((host,) if host else ()),
-        spf=first(values, "spf") or None,
-        dkim_selector=None if dkim is None else dkim.data.selector,
-        dmarc=first(values, "dmarc") or None,
-    )
-    report: dict[str, Any] = {}
-
-    def work() -> str:
-        result = ctx.services.diagnostics.check_dns(ctx.actor, domain, expectations)
-        DNS_CACHE.store(result)
-        report["dns"] = _recommended(result, result.domain)
-        return f"DNS check completed for {result.domain}."
-
-    notice = attempt(work, "DNS check")
-    return fragment(ctx, BODY, notice, toast=True, dns_report=report.get("dns"), **_context(ctx, domain))
-
-
-@router.post("/domains/tls-check")
-def tls_check(ctx: Ctx, values: FormValues) -> HTMLResponse:
-    report: dict[str, Any] = {}
-
-    def work() -> str:
-        port = int(first(values, "port"))
-        endpoint = TlsEndpoint(
-            first(values, "service") or "smtp", first(values, "host").lower(), port, TlsMode(first(values, "mode"))
-        )
-        result = ctx.services.diagnostics.check_tls(ctx.actor, first(values, "domain").lower(), [endpoint])
-        report["tls"] = result
-        return f"TLS check completed for {result.domain}."
-
-    notice = attempt(work, "TLS check")
-    return fragment(ctx, BODY, notice, toast=True, tls_report=report.get("tls"), **_context(ctx))
+def _tls_status(ctx: Ctx) -> str:
+    """Status key of the setup-time trust assessment of the mail host certificate; unassessed is unknown."""
+    status = _activation(ctx)
+    trusted = None if status is None else status.tls_trusted
+    return "unknown" if trusted is None else "correct" if trusted else "mismatch"
 
 
 def _split(text: str) -> list[str]:
@@ -414,17 +434,18 @@ def _verify(ctx: Ctx, values: FormValues, key: str, expectations: DnsExpectation
     report: dict[str, Any] = {}
 
     def work() -> str:
+        require_connected(ctx)
         result = ctx.services.diagnostics.check_dns(ctx.actor, first(values, "domain").lower(), expectations)
         DNS_CACHE.store(result)
         report["dns"] = result
         return f"{label} check completed for {result.domain}."
 
-    notice = attempt(work, f"{label} check")
+    notice = attempt(work, f"{label} check", connection=ctx.services.dms_connection)
     domain = first(values, "domain")
     return fragment(ctx, BODY, notice, toast=True, **{key: report.get("dns")}, **_context(ctx, domain))
 
 
-@router.post("/domains/dns-refresh")
+@router.post("/domains/dns-refresh", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def dns_refresh(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Row action: look up SPF and DKIM of one domain and cache the result for the table."""
     domain = first(values, "domain").lower()
@@ -455,6 +476,7 @@ def _recheck(ctx: Ctx, values: FormValues, label: str) -> HTMLResponse:
     """Look up the published records again; the selector and the expected DKIM record are composed by the server."""
 
     def work() -> str:
+        require_connected(ctx)
         name, dms_selector, _ = _managed_domain(ctx, first(values, "domain"))
         target = _dkim_subject(ctx, name, dms_selector, "")
         expectations = DnsExpectations(dkim_selector=target.selector, dkim_record=target.staged_record)
@@ -462,7 +484,7 @@ def _recheck(ctx: Ctx, values: FormValues, label: str) -> HTMLResponse:
         DNS_CACHE.store(result)
         return f"{label} check completed for {result.domain}."
 
-    notice = attempt(work, f"{label} check")
+    notice = attempt(work, f"{label} check", connection=ctx.services.dms_connection)
     return fragment(ctx, BODY, notice, toast=True, **_context(ctx, first(values, "domain")))
 
 
@@ -470,6 +492,10 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
     """One panel alone, polled while the background lookup of the published record is pending."""
     if not ctx.access.operate:
         raise HTTPException(HTTPStatus.FORBIDDEN, "You do not have permission to check DNS.")
+    connection = ctx.services.dms_connection()
+    if not connection.connected:
+        key = {DKIM_PANEL: "dkim_overview", DMARC_PANEL: "dmarc_overview"}.get(template, "spf_overview")
+        return render(ctx, template, {"connection": connection, key: None, "domain_options": []})
     try:
         name, dms_selector, names = _managed_domain(ctx, domain)
     except ValueError:
@@ -479,15 +505,19 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
         dkim = _dkim_overview(ctx, target, wait, lookup=True)
         context: dict[str, Any] = {"dkim_overview": dkim, "dkim_wait": wait}
         state = dkim.state
+    elif template == DMARC_PANEL:
+        dmarc = _dmarc_overview(ctx, target, wait, lookup=True)
+        context = {"dmarc_overview": dmarc, "dmarc_wait": wait}
+        state = dmarc.state
     else:
         spf = _spf_overview(ctx, target, wait, lookup=True)
         context = {"spf_overview": spf, "spf_policies": list(SPF_POLICIES.items()), "spf_wait": wait}
         state = spf.state
     _request_lookup(ctx, target, state)
-    return render(ctx, template, {**context, "domain_options": _options(names)})
+    return render(ctx, template, {**context, "connection": connection, "domain_options": _options(names)})
 
 
-@router.post("/domains/dkim-recheck")
+@router.post("/domains/dkim-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def dkim_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _recheck(ctx, values, "DKIM")
 
@@ -498,7 +528,7 @@ def dkim_state(ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=M
     return _panel(ctx, DKIM_PANEL, domain, wait)
 
 
-@router.post("/domains/spf-recheck")
+@router.post("/domains/spf-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def spf_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _recheck(ctx, values, "SPF")
 
@@ -509,7 +539,18 @@ def spf_state(ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=MA
     return _panel(ctx, SPF_PANEL, domain, wait)
 
 
-@router.post("/domains/spf-build")
+@router.post("/domains/dmarc-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
+def dmarc_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    return _recheck(ctx, values, "DMARC")
+
+
+@router.get("/domains/dmarc-state")
+def dmarc_state(ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=MAX_LOOKUP_WAIT)] = 0) -> HTMLResponse:
+    """The DMARC panel alone."""
+    return _panel(ctx, DMARC_PANEL, domain, wait)
+
+
+@router.post("/domains/spf-build", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def spf_build(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Compose the recommended SPF TXT value; nothing is stored or published."""
     built: dict[str, Any] = {}
@@ -529,10 +570,7 @@ def spf_build(ctx: Ctx, values: FormValues) -> HTMLResponse:
     )
 
 
-DKIM_STAGED_NOTICE = (
-    "Key generated in staging only. This key is not installed and is not used for signing. "
-    "Existing active selectors remain unchanged."
-)
+DKIM_STAGED_NOTICE = "DKIM key staged. It is not installed and does not sign mail."
 _DKIM_FIELD_TEXT = {
     "the domain is not a valid DNS name": ("domain", "Enter a valid domain name, such as example.org."),
     "the domain is not managed by this mail server": (
@@ -580,12 +618,16 @@ def _managed_domains(ctx: Ctx) -> frozenset[str] | None:
     return frozenset(item.name for item in view.data)
 
 
-def _dkim_generate(ctx: Ctx, domain: str, selector: str) -> StagedKey:
-    """Stage a key for an Administrator; the audit entry names the DNS record only, never key material."""
+def _dkim_generate(ctx: Ctx, domain: str, selector: str, *, regenerate: bool = False) -> StagedKey:
+    """Stage a key for an Administrator; the audit entry names the DNS record only, never key material.
+
+    A regeneration is audited as `dkim.regenerate`.
+    """
     target = _dkim_target(domain, selector)
+    action = REGENERATE_ACTION if regenerate else GENERATE_ACTION
 
     def audit(result: str) -> None:
-        event = AuditEvent(ctx.actor.name, "dkim.key.generate", result, target, ctx.actor.source_ip)
+        event = AuditEvent(ctx.actor.name, action, result, target, ctx.actor.source_ip)
         ctx.services.audit_log.record(event)
 
     if not ctx.access.settings:
@@ -612,15 +654,66 @@ def _dkim_generate(ctx: Ctx, domain: str, selector: str) -> StagedKey:
     return staged
 
 
-@router.post("/domains/dkim-generate")
+@router.post("/domains/dkim-generate", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
 def dkim_generate(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Explicit Administrator action: stage an RSA 2048 key and show only its public DNS TXT record."""
     generated: dict[str, StagedKey] = {}
 
     def work() -> str:
+        require_connected(ctx)
         generated["key"] = _dkim_generate(ctx, first(values, "domain"), first(values, "selector"))
         return DKIM_STAGED_NOTICE
 
-    notice = attempt(work, "DKIM key")
+    notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
     context = _context(ctx, first(values, "domain"), first(values, "selector"), lookup="key" not in generated)
     return fragment(ctx, BODY, notice, toast=as_toast(notice), dkim_generated=generated.get("key"), **context)
+
+
+_DKIM_SAME_SELECTOR_TEXT = (
+    "Confirm that signing breaks until DNS and the installed key match, or choose a new selector."
+)
+
+
+@router.post("/domains/dkim-regenerate", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
+def dkim_regenerate(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Administrator action: stage a new key, by default under a new selector."""
+    generated: dict[str, StagedKey] = {}
+    domain, selector = first(values, "domain"), first(values, "selector")
+
+    def work() -> str:
+        require_connected(ctx)
+        name, dms_selector, _ = _managed_domain(ctx, domain)
+        current = _dkim_subject(ctx, name, dms_selector, "").selector
+        if selector.strip().lower() == current and first(values, "same_selector") != "1":
+            raise FieldError(_DKIM_SAME_SELECTOR_TEXT, "selector")
+        generated["key"] = _dkim_generate(ctx, domain, selector, regenerate=True)
+        return DKIM_STAGED_NOTICE
+
+    notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
+    context = _context(ctx, domain, selector, lookup="key" not in generated)
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), dkim_generated=generated.get("key"), **context)
+
+
+_DKIM_REUSE_MISSING = "No productive DKIM key exists for this domain and selector."
+DKIM_REUSE_NOTICE = (
+    "The existing DKIM key is kept; nothing was changed. The DNS check stays Unknown or Missing "
+    "until a readable local public key exists."
+)
+
+
+@router.post("/domains/dkim-reuse", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
+def dkim_reuse(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Administrator decision: keep the productive key; the application decides, audits and writes nothing."""
+    domain, selector = first(values, "domain"), first(values, "selector")
+
+    def work() -> str:
+        require_connected(ctx)
+        result = ctx.services.reuse_dkim_key(ctx.actor, domain, selector)
+        if result is DkimReuseResult.DENIED:
+            raise PermissionDeniedError(ctx.actor.name, PERMISSION_SETTINGS)
+        if result is DkimReuseResult.NO_KEY:
+            raise ValueError(_DKIM_REUSE_MISSING)
+        return DKIM_REUSE_NOTICE
+
+    notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx, domain, selector))

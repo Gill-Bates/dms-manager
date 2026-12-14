@@ -55,7 +55,8 @@ class BodyLimitMiddleware:
                 await response(scope, receive, send)
                 return
             # Compare lengths first: int() refuses digit strings beyond sys.int_info's conversion limit.
-            if len(declared.lstrip("0")) > len(str(limit)) or int(declared) > limit:
+            digits = declared.lstrip("0") or "0"
+            if len(digits) > len(str(limit)) or int(digits) > limit:
                 await self._too_large(scope, receive, send, limit)
                 return
         received = 0

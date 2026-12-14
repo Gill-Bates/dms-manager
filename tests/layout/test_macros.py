@@ -11,8 +11,15 @@ The markup is read through an HTML parser, so a test depends on the semantic str
 
 from __future__ import annotations
 
-from html_structure import Document, accessible_text, template_environment
+from types import SimpleNamespace
 
+import pytest
+from html_structure import Document, accessible_text, template_environment
+from jinja2.exceptions import UndefinedError
+
+from app.adapters.version_declaration import LockState
+from app.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
+from app.services.readiness import ConnectionState, ReadinessFacts, connection
 from app.web.support import first
 
 COLUMNS = 2
@@ -20,7 +27,9 @@ BUTTONS = 3
 
 
 def render(source: str, **context: object) -> str:
-    return template_environment().from_string('{% import "components/ui.html" as ui %}' + source).render(**context)
+    environment = template_environment()
+    environment.globals.update(MIN_PASSWORD_LENGTH=MIN_PASSWORD_LENGTH, MAX_PASSWORD_LENGTH=MAX_PASSWORD_LENGTH)
+    return environment.from_string('{% import "components/ui.html" as ui %}' + source).render(**context)
 
 
 def parse(source: str, **context: object) -> Document:
@@ -165,6 +174,15 @@ def test_binary_switch_submits_both_boolean_states_and_omits_disabled_values() -
     assert first(submitted_values(disabled), "value") == ""
 
 
+def test_binary_switch_can_hide_its_label_text_and_keeps_the_accessible_name() -> None:
+    document = parse('{{ ui.binary_switch("Enable Greylisting", "value", id_prefix="g", label_hidden=True) }}')
+    label = document.one("label", **{"for": "g-value"})
+    assert label.text == "Enable Greylisting"
+    assert "u-visually-hidden" in (document.one("span").get("class") or "")
+    shown = parse('{{ ui.binary_switch("Enable Greylisting", "value", id_prefix="g") }}')
+    assert "u-visually-hidden" not in (shown.one("span").get("class") or "")
+
+
 def test_field_label_hint_and_error_are_bound_to_the_input() -> None:
     document = parse(
         '{{ ui.field("Name", "name", hint="Help", error="Required", required=True, id_prefix="f") }}'
@@ -228,6 +246,81 @@ def test_unsupported_panel_names_the_reason_with_a_badge() -> None:
     assert "Not supported" in panel.text
     assert "no way proven" in panel.text
     assert document.find_all("span", **{"class": "ui-status ui-status-neutral"})
+
+
+def test_problem_panel_prefixes_an_unsupported_reason_exactly_once() -> None:
+    plain = SimpleNamespace(state="unsupported", reason="no way proven")
+    prefixed = SimpleNamespace(state="unsupported", reason="Not supported: no way proven")
+    assert (
+        parse("{{ ui.problem_panel('Queue', problem) }}", problem=plain).one("p").text == "not supported: no way proven"
+    )
+    assert (
+        parse("{{ ui.problem_panel('Queue', problem) }}", problem=prefixed).one("p").text
+        == "Not supported: no way proven"
+    )
+
+
+@pytest.mark.parametrize(
+    ("state", "target", "badge", "href", "label"),
+    [
+        (ConnectionState.NOT_CONNECTED, "services", "Unavailable", "/ui/system/services", "Mail server not connected"),
+        (ConnectionState.VERSION_NOT_CONFIRMED, "setup", "Unknown", "/ui/setup", "Mail server version not confirmed"),
+        (
+            ConnectionState.VERSION_CHECKING,
+            "services",
+            "Analyzing",
+            "/ui/system/services",
+            "Mail server version not confirmed",
+        ),
+        (ConnectionState.PENDING, "services", "Analyzing", "/ui/system/services", "Mail server is being read"),
+        (ConnectionState.NO_ADAPTER, "setup", "Failed", "/ui/setup", "No adapter for this mail server"),
+    ],
+)
+def test_connection_notice_shows_the_signal_with_badge_reason_and_next_step(
+    state: ConnectionState, target: str, badge: str, href: str, label: str
+) -> None:
+    facts = {
+        ConnectionState.NOT_CONNECTED: {"dms_reachable": False},
+        ConnectionState.VERSION_NOT_CONFIRMED: {"version_confirmed": False, "version_lock": LockState.CHECK_FAILED},
+        ConnectionState.VERSION_CHECKING: {"version_confirmed": False, "version_lock": LockState.CHECKING},
+        ConnectionState.PENDING: {"dms_pending": True},
+        ConnectionState.NO_ADAPTER: {"adapter_selected": False},
+    }[state]
+    signal = connection(ReadinessFacts(setup_offered=target == "setup", **facts))
+    assert signal.state is state
+    source = render("{{ ui.connection_notice(signal, setup_cta=True) }}", signal=signal)
+    document = parse("{{ ui.connection_notice(signal, setup_cta=True) }}", signal=signal)
+    panel = document.one("section")
+    assert panel.get("aria-label") == label
+    assert badge in panel.text
+    assert signal.reason in panel.text
+    link = document.one("a")
+    assert link.get("href") == href
+    assert signal.next_step in source
+    # Setup is the primary action of the notice: the same button the dashboard offered before (decision 10).
+    assert ("Start setup" in link.text) is (target == "setup")
+    assert ("ui-button-primary" in (link.get("class") or "")) is (target == "setup")
+    assert "Not supported" not in panel.text
+
+
+def test_connection_notice_offers_the_setup_button_only_where_the_page_asks_for_it() -> None:
+    signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=False))
+    plain = render("{{ ui.connection_notice(signal) }}", signal=signal)
+    assert "Start setup" not in plain
+    assert signal.next_step not in plain
+    assert "Start setup" in render("{{ ui.connection_notice(signal, setup_cta=True) }}", signal=signal)
+
+
+def test_connection_notice_renders_nothing_while_connected() -> None:
+    assert (
+        render(
+            "{{ ui.connection_notice(signal) }}",
+            signal=connection(
+                ReadinessFacts(adapter_selected=True, dms_pending=False, dms_reachable=True, version_confirmed=True)
+            ),
+        ).strip()
+        == ""
+    )
 
 
 def test_form_dialog_is_a_modal_with_close_controls_and_an_error_slot() -> None:
@@ -301,3 +394,83 @@ def test_every_add_or_create_button_leads_with_a_decorative_plus_icon() -> None:
         assert "material-icons" in icon.classes
     for name in ("Stage removal", "Remove"):
         assert by_name[name].children == []
+
+
+def test_a_new_password_field_has_toggle_in_the_input_actions_and_a_closed_panel() -> None:
+    document = parse('{{ ui.password_field("Password", "password", "pw", confirm_id="pw2") }}')
+    assert document.one("div", **{"data-password-field": "new"})
+    assert document.one("input").get("autocomplete") == "new-password"
+    assert document.one("input").get("data-lpignore") == "true"
+    assert document.one("button", **{"data-password-toggle": "pw"}).has("hidden")
+    group = document.one("input").parent
+    assert "ui-input-group" in group.classes
+    assert document.one("button", **{"data-password-toggle": "pw"}).parent is group
+    assert document.one("button", **{"data-password-generate": "pw"}).get("data-password-confirm") == "pw2"
+    assert document.one("button", **{"data-password-copy": "pw"}).has("hidden")
+    assert document.one("button", **{"data-password-generate": "pw"}).has("hidden")
+    panel = document.one("details")
+    assert not panel.has("open")
+    assert document.one("input").get("aria-describedby") == "pw-requirements"
+
+
+def test_secret_entry_fields_have_a_toggle_only() -> None:
+    for purpose, autocomplete in (("current", "current-password"), ("confirm", "new-password")):
+        document = parse(f'{{{{ ui.password_field("Secret", "secret", "pw", purpose="{purpose}") }}}}')
+        assert document.one("input").get("autocomplete") == autocomplete
+        assert not document.one("input").has("data-lpignore")
+        assert not document.one("input").has("data-1p-ignore")
+        assert document.find_all("button", **{"data-password-toggle": "pw"})
+        for absent in ("data-password-generate", "data-password-copy"):
+            assert document.find_all("button", **{absent: True}) == []
+        assert document.find_all("details") == []
+        assert document.find_all("input")[0].get("aria-describedby") is None
+
+
+def test_a_new_password_field_without_generate_keeps_toggle_and_panel() -> None:
+    document = parse('{{ ui.password_field("New", "new", "pw", generate=False) }}')
+    assert document.find_all("button", **{"data-password-toggle": "pw"})
+    for absent in ("data-password-generate", "data-password-copy"):
+        assert document.find_all("button", **{absent: True}) == []
+    assert document.find_all("details")
+
+
+def test_a_field_error_opens_the_panel_and_is_referenced_in_order() -> None:
+    document = parse('{{ ui.password_field("Password", "password", "pw", error="Too short", hint="Note it.") }}')
+    assert document.one("details").has("open")
+    assert document.one("input").get("aria-invalid") == "true"
+    assert document.one("input").get("aria-describedby") == "pw-requirements pw-error pw-hint"
+
+
+def test_the_panel_lists_the_rules_with_nested_character_classes() -> None:
+    document = parse('{{ ui.password_field("Password", "password", "pw") }}')
+    items = document.find_all("li", **{"data-req": True})
+    assert [item.get("data-req") for item in items] == [
+        "length",
+        "strength",
+        "upper",
+        "lower",
+        "digit",
+        "special",
+        "common",
+    ]
+    strength = document.one("li", **{"data-req": "strength"})
+    assert {child.get("data-req") for child in strength.children[-1].children} == {"upper", "lower", "digit", "special"}
+    assert (
+        f"{MIN_PASSWORD_LENGTH} to {MAX_PASSWORD_LENGTH} characters"
+        in document.one("li", **{"data-req": "length"}).text
+    )
+    assert document.find_all("div", **{"class": "pw-strength"}) == []
+
+
+def test_the_length_label_follows_the_field_minimum() -> None:
+    document = parse('{{ ui.password_field("Password", "password", "pw", min_length=12) }}')
+    assert f"12 to {MAX_PASSWORD_LENGTH} characters" in document.one("li", **{"data-req": "length"}).text
+    assert document.one("details").get("data-min-length") == "12"
+    assert document.one("input").get("minlength") == "12"
+
+
+def test_an_unknown_purpose_and_a_password_ui_field_are_template_errors() -> None:
+    with pytest.raises(UndefinedError, match="purpose"):
+        render('{{ ui.password_field("Password", "password", "pw", purpose="old") }}')
+    with pytest.raises(UndefinedError, match="password_field"):
+        render('{{ ui.field("Password", "password", input_type="password") }}')

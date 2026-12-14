@@ -39,7 +39,6 @@
     "title": "StartKeysParams",
     "type": "object"
   },
-  "recreate_evidence": [],
   "required_role": "read_only",
   "result": {
     "$defs": {
@@ -161,6 +160,26 @@
   ],
   "semantics": "Read the value the running mail server reports for start settings; a setting without a proven observation is not observable.",
   "settings": {
+    "forwarding.srs.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "forwarding.srs.exclude_domains": {
+      "covers": null,
+      "observation": "none"
+    },
+    "forwarding.srs.sender_classes": {
+      "covers": null,
+      "observation": "none"
+    },
+    "logs.rotation.count": {
+      "covers": null,
+      "observation": "none"
+    },
+    "logs.rotation.interval": {
+      "covers": null,
+      "observation": "none"
+    },
     "mail.mailbox_size_limit": {
       "covers": null,
       "observation": "none"
@@ -168,6 +187,46 @@
     "mail.message_size_limit": {
       "covers": "The largest single message the SMTP service accepts, as announced in its greeting; not a quota",
       "observation": "ehlo_size"
+    },
+    "relay.default_host": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.logwatch.interval": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.logwatch.recipient": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.logwatch.sender": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.pflogsumm.recipient": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.pflogsumm.sender": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.pflogsumm.trigger": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.recipient": {
+      "covers": null,
+      "observation": "none"
+    },
+    "reports.sender": {
+      "covers": null,
+      "observation": "none"
+    },
+    "security.sender_spoof_protection.enabled": {
+      "covers": null,
+      "observation": "none"
     },
     "services.clamav.enabled": {
       "covers": null,
@@ -177,11 +236,31 @@
       "covers": null,
       "observation": "none"
     },
+    "smtp.dnsbl.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "smtp.postscreen.action": {
+      "covers": null,
+      "observation": "none"
+    },
+    "spam.check_authenticated.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
     "spam.greylisting.enabled": {
       "covers": null,
       "observation": "none"
     },
     "spam.learning.auto.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "spam.move_to_junk.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "tls.level": {
       "covers": null,
       "observation": "none"
     }

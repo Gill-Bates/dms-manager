@@ -8,16 +8,19 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 from fastapi.responses import HTMLResponse
 
 from app.adapters.contract import ServiceObservation
 from app.api.v1.deps import get_mail_server
 from app.container import APP_VERSION
+from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, rate_limit
 from app.services.dms_backup import coverage as backup_coverage
-from app.services.read_state import REFRESH_LIMIT, exhausted
+from app.services.dms_views import ServiceRuntime
+from app.services.read_state import BADGE_KEY_PENDING, REFRESH_LIMIT, exhausted
 from app.services.staging import CONFLICT_OVERLAP
 from app.web.support import (
     Ctx,
@@ -25,6 +28,7 @@ from app.web.support import (
     Notice,
     as_toast,
     attempt,
+    connected_read_error,
     first,
     fragment,
     page,
@@ -48,11 +52,16 @@ def _pending_services(ctx: Ctx, states: Any, attempt: int) -> frozenset[str]:
 
 def _context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
     services = ctx.services
+    connection = services.dms_connection()
     detection = None
     if ctx.access.view:
         detection = services.detector.current()
-    states, problem = read_view(lambda: services.views.service_status(ctx.actor))
+    states, problem = None, None
+    if connection.connected:
+        states, problem = read_view(lambda: services.views.service_status(ctx.actor), services.dms_connection)
+        problem = connected_read_error(problem)
     return {
+        "connection": connection,
         "app_version": APP_VERSION,
         "detection": detection,
         "detection_pending": detection is not None and services.detector.pending,
@@ -73,28 +82,48 @@ def show(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -
     return page(ctx, BODY, title="System", active="system", **_context(ctx, pending))
 
 
-def _services_context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
-    """The service profile with the running state of the probe; every part that cannot be read stays unknown."""
-    context = _context(ctx, attempt)
+# SMTP and Submission have no switch; the probe reports them, so the page lists them ahead of the switches.
+_PROBED_ONLY = ("smtp", "submission")
+_COUNTED_BADGES = ("active", "inactive", "unknown")
+
+
+def _services_context(ctx: Ctx) -> dict[str, Any]:
+    """The service table from one runtime read and the switch profile; every part that cannot be read stays unknown."""
+    connection = ctx.services.dms_connection()
     profile = None
     profile_problem = None
-    if ctx.access.view:
+    runtime, runtime_problem = (None, None)
+    if ctx.access.view and connection.connected:
         mail_server = get_mail_server(ctx.request, ctx.services)
-        profile, profile_problem = read_view(lambda: mail_server.service_profile.profile(ctx.actor))
+        profile, profile_problem = read_view(
+            lambda: mail_server.service_profile.profile(ctx.actor), ctx.services.dms_connection
+        )
+        runtime, runtime_problem = read_view(
+            lambda: ctx.services.views.service_runtime(ctx.actor), ctx.services.dms_connection
+        )
+        profile_problem = connected_read_error(profile_problem)
+    if runtime is None:
+        runtime = ServiceRuntime({}, None if runtime_problem is None else runtime_problem.reason)
+    entries = [] if profile is None else profile.entries
+    rows = [{"name": name, "entry": None, "runtime": runtime.row(name)} for name in _PROBED_ONLY]
+    rows += [{"name": item.name, "entry": item, "runtime": runtime.row(item.name)} for item in entries]
+    counts = Counter(row["runtime"].badge for row in rows)
     return {
-        **context,
-        "entries": [] if profile is None else profile.entries,
+        "connection": connection,
+        "entries": entries,
+        "service_rows": rows,
+        "service_counts": {badge: counts[badge] for badge in (*_COUNTED_BADGES, BADGE_KEY_PENDING)},
         "profile_problem": profile_problem,
         "conflict_label": CONFLICT_KIND_LABEL[CONFLICT_OVERLAP],
     }
 
 
 @router.get("/system/services")
-def show_services(ctx: Ctx, pending: Annotated[int, Query(ge=0, le=REFRESH_LIMIT)] = 0) -> HTMLResponse:
-    return page(ctx, SERVICES_BODY, title="System → Services", active="services", **_services_context(ctx, pending))
+def show_services(ctx: Ctx) -> HTMLResponse:
+    return page(ctx, SERVICES_BODY, title="System → Services", active="services", **_services_context(ctx))
 
 
-@router.post("/system/backup")
+@router.post("/system/backup", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def create_backup(ctx: Ctx) -> HTMLResponse:
     """The encrypted, verified Management_Backup; it holds no DMS data."""
 
@@ -106,7 +135,7 @@ def create_backup(ctx: Ctx) -> HTMLResponse:
     return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx))
 
 
-@router.post("/system/backup/restore")
+@router.post("/system/backup/restore", dependencies=[Depends(rate_limit(RATE_LIMIT_CRITICAL))])
 def restore_backup(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Restores the named Management_Backup after the explicit confirmation; a safety backup is taken first."""
     file = first(values, "file")

@@ -598,17 +598,17 @@
   }
 }
 
-/* Toasts stay above desktop content and join the mobile flow so the topbar remains reachable. */
+/* Desktop toasts sit at the bottom end above the footer so they never cover the top bar; on mobile they join the flow. */
 .ui-toast-region {
   position: fixed;
-  inset-block-start: max(var(--space-4), env(safe-area-inset-top));
+  inset-block-end: calc(var(--app-footer-height) + max(var(--space-4), env(safe-area-inset-bottom)));
   inset-inline-end: max(var(--space-4), env(safe-area-inset-right));
   z-index: var(--z-toast);
   display: grid;
   gap: var(--space-2);
   inline-size: min(24rem, calc(100vw - 2 * var(--space-4)));
   max-block-size: min(80dvh, 40rem);
-  overflow-y: auto;
+  overflow: clip auto;
   overscroll-behavior-y: contain;
   pointer-events: none;
 }
@@ -641,12 +641,23 @@
   }
 }
 
+/* toast.js sets --toast-clearance to the fixed region's height; the scroll owner reserves it so no control stays under a toast. */
+@media screen and (width > 48rem) {
+  body:has(> .app-footer) .page-content {
+    padding-block-end: max(var(--space-6), var(--toast-clearance, var(--space-6)));
+    scroll-padding-block-end: var(--toast-clearance, 0);
+  }
+}
+
 .ui-toast-stack {
   display: grid;
   gap: var(--space-2);
 }
 
 .ui-toast {
+  /* A short slide keeps the close button inside the region clip while it moves, so no frame of the entrance reads as covered. */
+  --toast-travel: var(--space-4);
+
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   box-shadow: var(--shadow-overlay);
@@ -663,15 +674,47 @@
   color: inherit;
 }
 
+.ui-toast:dir(rtl) {
+  --toast-travel: calc(-1 * var(--space-4));
+}
+
+/* toast.js sets data-leaving and removes the node on animationend, so the exit keeps its end state. */
 @media (prefers-reduced-motion: no-preference) {
   .ui-toast {
-    animation: ui-toast-in 120ms ease-out;
+    animation: ui-toast-in var(--motion-toast-in) ease-out;
+  }
+
+  .ui-toast[data-leaving] {
+    animation: ui-toast-out var(--motion-toast-out) ease-in forwards;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-toast {
+    animation: ui-toast-fade var(--motion-toast-in) ease-out;
+  }
+
+  .ui-toast[data-leaving] {
+    animation: none;
   }
 }
 
 @keyframes ui-toast-in {
   from {
     opacity: 0;
-    transform: translateY(calc(-1 * var(--space-2)));
+    transform: translateX(var(--toast-travel));
+  }
+}
+
+@keyframes ui-toast-out {
+  to {
+    opacity: 0;
+    transform: translateX(var(--toast-travel));
+  }
+}
+
+@keyframes ui-toast-fade {
+  from {
+    opacity: 0;
   }
 }

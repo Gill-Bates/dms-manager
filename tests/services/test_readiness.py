@@ -9,10 +9,26 @@
 from __future__ import annotations
 
 import dataclasses
+from pathlib import Path
 
 import pytest
 
-from app.services.readiness import Level, ReadinessFacts, Stage, assess, production_reasons
+from app.adapters.version_declaration import LockState
+from app.executor_link import RUN_DIR_ENV
+from app.services import readiness
+from app.services.readiness import (
+    EXECUTOR_BUSY_REASON,
+    PARTIAL_READ_REASON,
+    ConnectionState,
+    Level,
+    NextStepTarget,
+    ReadinessFacts,
+    Stage,
+    assess,
+    connection,
+    production_reasons,
+)
+from tests.executor_world import RUNNING, ExecutorWorld
 
 ALL_TRUE = ReadinessFacts(
     setup_offered=False,
@@ -125,20 +141,12 @@ def test_a_failed_activation_is_never_production_ready_even_when_every_check_pas
     assert [(reason.code, reason.status) for reason in readiness.reasons] == [("activation", "failed")]
 
 
-def test_an_activation_awaiting_external_apply_is_never_production_ready() -> None:
-    readiness = assess(dataclasses.replace(ALL_TRUE, activation="awaiting_external_apply"))
+def test_an_activation_awaiting_the_recreate_is_never_production_ready() -> None:
+    readiness = assess(dataclasses.replace(ALL_TRUE, activation="starting"))
     assert readiness.level is Level.NOT_PRODUCTION_READY
     [reason] = readiness.reasons
     assert (reason.code, reason.status) == ("activation", "unknown")
     assert "External apply pending" in reason.text
-
-
-@pytest.mark.parametrize("field", ["dms_reachable", "tls_trusted", "postmaster_configured"])
-@pytest.mark.parametrize("value", [False, None])
-def test_a_restored_activation_never_stands_in_for_a_measured_check(field: str, value: bool | None) -> None:
-    readiness = assess(dataclasses.replace(ALL_TRUE, activation="restored", **{field: value}))
-    assert readiness.level is Level.NOT_PRODUCTION_READY
-    assert "activation" not in {reason.code for reason in readiness.reasons}
 
 
 def test_the_dns_reason_names_the_missing_record_and_the_unknown_reason_says_so() -> None:
@@ -150,3 +158,153 @@ def test_the_dns_reason_names_the_missing_record_and_the_unknown_reason_says_so(
     assert unknown.reasons[0].status == "unknown"
     assert "DKIM could not be looked up" in unknown.reasons[0].text
     assert assess(dataclasses.replace(ALL_TRUE, dns_detail="ignored when passed")).level is Level.READY
+
+
+LIVE = ReadinessFacts(adapter_selected=True, dms_pending=False, dms_reachable=True, version_confirmed=True)
+CONNECTION_CASES = [
+    (LIVE, ConnectionState.CONNECTED, "", ""),
+    (
+        dataclasses.replace(LIVE, dms_pending=True, dms_reachable=None),
+        ConnectionState.PENDING,
+        "analyzing",
+        "DMS has not been read yet.",
+    ),
+    (
+        dataclasses.replace(LIVE, version_confirmed=False, version_lock=LockState.CHECKING.value),
+        ConnectionState.VERSION_CHECKING,
+        "analyzing",
+        "The DMS version has not been checked.",
+    ),
+    (
+        dataclasses.replace(
+            LIVE, dms_reachable=False, version_confirmed=False, version_lock=LockState.BEHAVIOR_MISMATCH.value
+        ),
+        ConnectionState.VERSION_NOT_CONFIRMED,
+        "unknown",
+        "The DMS version is not confirmed.",
+    ),
+    (
+        dataclasses.replace(LIVE, version_confirmed=False, version_lock=LockState.UNREACHABLE.value),
+        ConnectionState.NOT_CONNECTED,
+        "unavailable",
+        "DMS could not be read; the mail server is down or unreachable.",
+    ),
+    (
+        dataclasses.replace(LIVE, dms_reachable=False),
+        ConnectionState.NOT_CONNECTED,
+        "unavailable",
+        "DMS could not be read; the mail server is down or unreachable.",
+    ),
+    (
+        dataclasses.replace(LIVE, dms_reachable=False, dms_partial=True),
+        ConnectionState.PENDING,
+        "analyzing",
+        PARTIAL_READ_REASON,
+    ),
+    (
+        dataclasses.replace(
+            LIVE, adapter_selected=False, adapter_detail="no released adapter", version_confirmed=False
+        ),
+        ConnectionState.NO_ADAPTER,
+        "failed",
+        "no released adapter",
+    ),
+]
+
+
+@pytest.mark.parametrize(("facts", "state", "badge", "reason"), CONNECTION_CASES)
+def test_the_connection_signal_names_state_badge_and_the_readiness_reason(
+    facts: ReadinessFacts, state: ConnectionState, badge: str, reason: str
+) -> None:
+    signal = connection(facts)
+    assert (signal.state, signal.badge, signal.reason) == (state, badge, reason)
+    assert signal.connected is (state is ConnectionState.CONNECTED)
+    assert bool(signal.title) is not signal.connected
+
+
+def test_the_connection_titles_follow_the_decisions() -> None:
+    titles = {case[1]: connection(case[0]).title for case in CONNECTION_CASES}
+    assert titles[ConnectionState.NOT_CONNECTED] == "Mail server not connected"
+    assert titles[ConnectionState.VERSION_CHECKING] == titles[ConnectionState.VERSION_NOT_CONFIRMED]
+    assert titles[ConnectionState.VERSION_NOT_CONFIRMED] == "Mail server version not confirmed"
+
+
+def test_an_unobserved_connection_fact_is_never_connected() -> None:
+    assert connection(ReadinessFacts()).state is ConnectionState.PENDING
+    for unobserved in ("adapter_selected", "version_confirmed", "dms_reachable"):
+        signal = connection(dataclasses.replace(LIVE, **{unobserved: None}))
+        assert not signal.connected, unobserved
+        assert signal.state is ConnectionState.PENDING
+
+
+def test_the_next_step_links_to_the_setup_only_while_it_is_offered() -> None:
+    down = dataclasses.replace(LIVE, dms_reachable=False)
+    services = connection(down)
+    assert (services.target, services.next_step) == (NextStepTarget.SERVICES, "Check the service status page.")
+    setup = connection(dataclasses.replace(down, setup_offered=True))
+    assert setup.target is NextStepTarget.SETUP
+    assert connection(LIVE).target is None
+
+
+def _dms_reason(facts: ReadinessFacts) -> str:
+    return next(item.text for item in assess(facts).reasons if item.code == "dms")
+
+
+def test_the_failed_dms_reason_names_time_and_message_of_the_abort(executor_world: ExecutorWorld) -> None:
+    executor_world.write_failure_state()
+    facts = ReadinessFacts(dms_reachable=False, setup_offered=False)
+    expected = "DMS aborted at 2026-12-09T15:00:00+00:00: Invalid value for LOGROTATE_INTERVAL!"
+    assert expected in _dms_reason(facts)
+    assert expected in connection(facts).reason
+
+
+def test_an_abort_outranks_a_cached_snapshot_that_still_shows_a_reachable_dms(executor_world: ExecutorWorld) -> None:
+    executor_world.write_failure_state()
+    stale = dataclasses.replace(ALL_TRUE, dms_partial=True)
+    expected = "DMS aborted at 2026-12-09T15:00:00+00:00: Invalid value for LOGROTATE_INTERVAL!"
+    assert expected in _dms_reason(stale)
+    signal = connection(stale)
+    assert signal.state is ConnectionState.NOT_CONNECTED
+    assert expected in signal.reason
+
+
+def test_the_dms_reason_stays_plain_without_an_abort_or_while_dms_runs(executor_world: ExecutorWorld) -> None:
+    facts = ReadinessFacts(dms_reachable=False, setup_offered=False)
+    plain = _dms_reason(facts)
+    assert "aborted" not in plain
+    executor_world.write_failure_state()
+    executor_world.supervisor.state = RUNNING
+    assert _dms_reason(facts) == plain
+
+
+def test_an_unreachable_executor_leaves_the_dms_reason_unchanged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv(RUN_DIR_ENV, str(tmp_path / "nothing"))
+    facts = ReadinessFacts(dms_reachable=False, setup_offered=False)
+    assert _dms_reason(facts) == "DMS could not be read; the mail server is down or unreachable."
+
+
+@pytest.mark.usefixtures("silent_executor")
+def test_a_busy_executor_turns_a_cached_reachable_dms_into_unknown() -> None:
+    result = assess(dataclasses.replace(ALL_TRUE, setup_offered=False))
+    dms = next(item for item in result.reasons if item.code == "dms")
+    assert dms.status == "unknown"
+    assert dms.text == EXECUTOR_BUSY_REASON
+    assert result.level is not Level.READY
+
+
+def test_a_timed_out_probe_with_a_young_answer_keeps_the_connection_connected(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(readiness, "probe_failure", lambda: (True, None))
+    assert connection(LIVE).state is ConnectionState.CONNECTED
+
+
+def test_a_timed_out_probe_without_an_answer_is_pending_with_the_busy_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(readiness, "probe_failure", lambda: (False, None))
+    result = connection(LIVE)
+    assert (result.state, result.badge, result.reason) == (
+        ConnectionState.PENDING,
+        "analyzing",
+        EXECUTOR_BUSY_REASON,
+    )
+    assert "has not been read yet" not in result.reason

@@ -63,13 +63,13 @@
 	// Proposals only: fill empty fields from the host name.
 	doc.addEventListener("input", (event) => {
 		const field = event.target;
-		if (!field.matches?.("[data-suggest-domain], [data-suggest-postmaster]")) {
-			if (field.matches?.("[data-suggest-source]")) {
-				suggest(field);
-			}
-			return;
+		if (field.matches?.("[data-suggest-source]")) {
+			suggest(field);
 		}
-		field.dataset.touched = "true";
+		if (field.matches?.("[data-suggest-domain]")) {
+			field.dataset.touched = "true";
+			showPostmaster(field.form);
+		}
 	});
 
 	function suggest(source) {
@@ -77,12 +77,17 @@
 		const labels = source.value.trim().toLowerCase().split(".");
 		const domain = labels.length >= 3 ? labels.slice(1).join(".") : "";
 		const domainField = form.querySelector("[data-suggest-domain]");
-		const postmaster = form.querySelector("[data-suggest-postmaster]");
 		if (domainField && !domainField.dataset.touched) {
 			domainField.value = domain;
 		}
-		if (postmaster && !postmaster.dataset.touched) {
-			postmaster.value = domain ? `postmaster@${domain}` : "";
+		showPostmaster(form);
+	}
+	function showPostmaster(form) {
+		const domainField = form.querySelector("[data-suggest-domain]");
+		const shown = form.querySelector("[data-postmaster-address]");
+		if (domainField && shown) {
+			const domain = domainField.value.trim();
+			shown.textContent = domain ? `postmaster@${domain}` : "postmaster@<mail domain>";
 		}
 	}
 
@@ -406,7 +411,7 @@
 		box.querySelector("[data-problem-value]").textContent = problem.value;
 		box.querySelector("[data-problem-correction]").textContent = problem.correction;
 		box.hidden = false;
-		box.querySelector("[data-problem-cause]").closest("div").scrollIntoView?.({ block: "nearest" });
+		box.scrollIntoView?.({ block: "nearest" });
 	}
 	async function post(url) {
 		return fetch(url, {

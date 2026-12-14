@@ -1,0 +1,30 @@
+#!/usr/bin/env bash
+# Purpose: switch ClamAV off in the running container (Variant_L); no arguments, root only.
+# Output: log lines on stderr; exit 0 only when every step and the service state succeeded.
+
+function main() {
+  # shellcheck source=./clamav-common.sh
+  source "${BASH_SOURCE[0]%/*}/clamav-common.sh" || exit 1
+  [[ $# -eq 0 ]] || clamav_fail "this wrapper takes no arguments" 2
+  clamav_load_dms
+  clamav_expect_switch 0
+  # A repeated switch-off must leave one bypass line, so the earlier one goes before DMS appends its own.
+  clamav_remove_bypass_line || clamav_fail "cannot remove the amavis bypass line"
+  __setup__security__clamav || clamav_fail "__setup__security__clamav failed"
+  clamav_keep_amavis_end_last || clamav_fail "cannot keep the amavis end line last"
+  # DMS only switches the integration on; its antivirus.conf starts as `enabled = false` and is never set back.
+  if [[ -f ${RSPAMD_LOCAL_D}/antivirus.conf ]]; then
+    sed -i -E 's|^(enabled).*|\1 = false;|' "${RSPAMD_LOCAL_D}/antivirus.conf" || clamav_fail "cannot disable antivirus.conf"
+  fi
+  if id -nG _rspamd 2>/dev/null | tr ' ' '\n' | grep -qx clamav; then
+    gpasswd -d _rspamd clamav >/dev/null || clamav_fail "cannot remove _rspamd from the group clamav"
+  fi
+  if clamav_dms_running; then
+    clamav_restart_consumers
+    clamav_control stop clamav STOPPED
+  fi
+}
+
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi

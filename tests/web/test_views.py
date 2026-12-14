@@ -8,11 +8,13 @@
 
 from __future__ import annotations
 
+import html
 import importlib
 import json
 import logging
 import pkgutil
 import re
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta, timezone
 from http import HTTPStatus
 from pathlib import Path
@@ -25,7 +27,7 @@ from gillbates_geoip import GeoIPDatabases as PinnedGeoIPDatabases
 
 from app import __version__
 from app.adapters.base import Availability
-from app.adapters.contract import QueueReading, QueueReadingState
+from app.adapters.contract import QueueReading, QueueReadingState, ServiceObservation
 from app.audit.service import AuditLog
 from app.auth.cookies import SESSION_COOKIE
 from app.auth.roles import Role
@@ -33,10 +35,14 @@ from app.auth.service import LOCKOUT_THRESHOLD
 from app.db.sqlite.repositories import AuditEvent
 from app.middleware.csrf import CSRF_HEADER
 from app.schemas.capabilities import Capability
-from app.services.dms_views import DmsUnavailableError
+from app.services.dms_views import DmsUnavailableError, DmsViewService
 from app.services.ip_enrichment import MAX_LOOKUP_IPS, IpEnrichment
 from app.services.mail_objects import PasswordPolicy
+from app.services.read_state import REASON_REFRESH_EXHAUSTED, REFRESH_LIMIT
+from app.services.readiness import ReadinessFacts, connection
+from app.services.service_condition import SERVICE_STATUS_MAX_AGE
 from app.services.theme_preference import ThemeChoice
+from app.services.update_check import REASON_NO_MANAGER_RELEASE, HttpStatusError, Subject, UpdateCheckService
 from app.web import views as web_views
 from app.web.locale_format import local_number, local_time
 from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
@@ -54,6 +60,7 @@ PAGES = (
     "system",
     "system/services",
     "administration",
+    "about",
 )
 
 
@@ -69,6 +76,7 @@ def world() -> ApiWorld:
     )
 
 
+ABOUT_SUBJECTS = len(Subject)
 PAGE_ACCEPT = {"Accept": "text/html,application/xhtml+xml"}
 EXPECTED_ENRICHED_ADDRESSES = 3
 EXPECTED_GEOIP_DATABASES = 2
@@ -389,8 +397,8 @@ def test_domain_form_asks_for_the_postmaster_password_with_its_assets(world: Api
         assert 'id="domain-add" hx-post="/ui/domains/add"' in body
         assert "postmaster@&lt;domain&gt; is staged" in body
         assert f'name="password" type="password" required minlength="{PasswordPolicy.min_length}"' in body
-        # One joined row in this order: input, Copy, Show/Hide, Generate.
-        group = body[body.index('class="ui-input-group"') :]
+        # One input group: input, Copy, Show/Hide, Generate, then the requirements panel.
+        group = body[body.index('class="ui-input-group pw-group"') :]
         order = [
             group.index(marker)
             for marker in (
@@ -398,10 +406,22 @@ def test_domain_form_asks_for_the_postmaster_password_with_its_assets(world: Api
                 "data-password-copy=",
                 "data-password-toggle=",
                 "data-password-generate=",
+                "data-password-requirements",
             )
         ]
         assert order == sorted(order)
         assert 'autocomplete="new-password"' in group
+        assert f'data-min-length="{PasswordPolicy.min_length}"' in group
+
+
+def test_no_template_renders_a_password_input_outside_the_password_macro() -> None:
+    templates = Path(__file__).parents[2] / "app" / "templates"
+    offenders = [
+        str(path.relative_to(templates))
+        for path in sorted(templates.rglob("*.html"))
+        if re.search(r'type="password"|input_type="password"', path.read_text(encoding="utf-8"))
+    ]
+    assert offenders == ["components/ui.html"]
 
 
 def test_staging_errors_are_shown_as_fragment_notice(world: ApiWorld) -> None:
@@ -558,16 +578,102 @@ def test_queue_page_shows_an_unreadable_queue_as_unknown_never_zero(world: ApiWo
     world.adapter.state.queue = None
     html = _queue_page(world)
     assert 'data-queue-state="unknown"' in html
-    assert set(_figures(html).values()) == {"Unknown"}
+    assert set(_figures(html).values()) == {"n/a"}
+    assert 'aria-describedby="queue-state-badge"' in html
     assert "No successful measurement yet." not in html
-    assert "could not be read" not in html
+    badge = html[html.index('id="queue-state-badge"') :].split("</p>")[0]
+    assert "<span>Unknown</span>" in badge
+    assert "The mail queue socket could not be reached." in badge
+    assert "Mail server not connected" not in html
 
 
 def test_queue_page_shows_unsupported_without_counts(world: ApiWorld) -> None:
     world.adapter.set_capability(Capability.MAIL_QUEUE_READ, Availability.UNAVAILABLE)
     html = _queue_page(world)
     assert 'data-queue-state="unsupported"' in html
-    assert set(_figures(html).values()) == {"Unsupported"}
+    assert set(_figures(html).values()) == {"n/a"}
+
+
+ANTISPAM_AREAS = ("filtering", "learning")
+NOT_CONNECTED_CASES = {
+    "not_connected": (
+        ReadinessFacts(adapter_selected=True, dms_reachable=False, version_confirmed=True),
+        "Mail server not connected",
+        "Unavailable",
+    ),
+    "version_checking": (
+        ReadinessFacts(adapter_selected=True, version_confirmed=False, version_lock="checking"),
+        "Mail server version not confirmed",
+        "Analyzing",
+    ),
+    "version_not_confirmed": (
+        ReadinessFacts(adapter_selected=True, version_confirmed=False, version_lock="behavior_mismatch"),
+        "Mail server version not confirmed",
+        "Unknown",
+    ),
+    "no_adapter": (ReadinessFacts(adapter_selected=False), "No adapter for this mail server", "Failed"),
+}
+
+
+def _without_connection(world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str) -> tuple[str, str, str]:
+    facts, title, badge = NOT_CONNECTED_CASES[case]
+    signal = connection(facts)
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    return signal.reason, title, badge
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_queue_page_shows_the_shared_notice_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    html = _queue_page(world)
+    body = html[html.index("data-queue-page") :].split("</main>")[0]
+    notice = body[body.index('id="queue-connection-notice"') :].split("</dl>")[0]
+    assert f'aria-label="{title}"' in notice
+    assert f"<span>{badge}</span>" in notice
+    assert reason in notice
+    assert 'href="/ui/system/services"' in notice
+    assert set(_figures(html).values()) == {"n/a"}
+    assert body.count('aria-describedby="queue-connection-notice"') == len(_figures(html))
+    assert f'data-queue-state="{case}"' in body
+    for word in ("Not supported", "Unsupported", "queue-state-badge", "data-queue-badge"):
+        assert word not in body
+
+
+def test_queue_page_keeps_the_setup_call_to_action_off_the_notice(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    page = _queue_page(world)
+    assert "Start setup" not in page
+    assert signal.next_step not in page
+
+
+def test_queue_page_does_not_read_the_queue_without_a_connection(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _without_connection(world, monkeypatch, "not_connected")
+
+    def fail(_actor: object) -> None:
+        pytest.fail("the queue must not be read while the DMS is not connected")
+
+    monkeypatch.setattr(world.services.views, "queue_status", fail)
+    assert "Mail server not connected" in _queue_page(world)
+
+
+def test_queue_page_fragment_shows_the_notice_and_recovers_with_the_connection(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    with monkeypatch.context() as patch:
+        signal = connection(NOT_CONNECTED_CASES["not_connected"][0])
+        patch.setattr(world.services, "dms_connection", lambda: signal)
+        assert "Mail server not connected" in browser.get("/ui/queue", **{"HX-Request": "true"}).text
+    recovered = browser.get("/ui/queue", **{"HX-Request": "true"}).text
+    assert 'data-queue-state="zero"' in recovered
+    assert "Mail server not connected" not in recovered
 
 
 def test_queue_page_marks_old_counts_as_stale(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -616,6 +722,8 @@ def test_queue_read_error_keeps_a_live_container_for_recovery(world: ApiWorld, m
     monkeypatch.setattr(world.services.views, "queue_status", fail_once)
     initial = browser.get("/ui/queue").text
     assert "The queue read timed out." in initial
+    assert "<span>Unknown</span>" in initial
+    assert "Mail server not connected" not in initial
     assert 'id="queue-live"' in initial
     assert 'hx-trigger="dms-queue-changed from:body, dms-live-sync from:body"' in initial
     recovered = browser.get("/ui/queue", **{"HX-Request": "true", "HX-Target": "queue-live"}).text
@@ -634,19 +742,74 @@ def _service_row(page: str, name: str) -> str:
     return re.sub(r"\s+", " ", match.group(0))
 
 
+def test_system_page_sections_sit_in_one_tile_grid_in_reading_order(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/system").text
+    grid = page.split('<div class="tile-grid">', 1)[1].split("\n  </div>\n</div>", 1)[0]
+    sections = re.findall(r"<section class=\"panel[^>]*>\s*<h2[^>]*>([^<]+)", grid)
+    assert [re.sub(r"\s+", " ", title).strip() for title in sections] == [
+        "Versions and compatibility",
+        "Service health",
+        "Resources",
+        "Management data backup",
+        "Backup coverage",
+    ]
+    assert page.count('class="tile-grid"') == 1
+    assert grid.count('class="table-wrap"') == grid.count("<table")
+
+
+def _service_cells(page: str, name: str) -> list[str]:
+    return [re.sub(r"\s+", " ", cell) for cell in re.findall(r"<td\b.*?</td>", _service_row(page, name), re.DOTALL)]
+
+
+def _badge_words(cell: str) -> list[str]:
+    return re.findall(
+        r'class="ui-status [^"]*">(?:<span class="material-icons[^>]*>[^<]*</span>)?<span>([^<]+)</span>', cell
+    )
+
+
+def _services_table(page: str) -> str:
+    return page.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
+
+
 def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_text(world: ApiWorld) -> None:
     page = Browser(world).get("/ui/system/services").text
     assert "not connected to a real DMS container" not in page
     assert ">Preview<" not in page
     rspamd = _service_row(page, "rspamd")
-    assert "Spam filter" in rspamd and "Desired state" not in rspamd
+    assert "Spam filter" not in rspamd and "Desired state" not in rspamd
     assert rspamd.count("Fixed by the setup") == 1 and "The setup fixes this service" not in rspamd
     assert "Value source" not in page and "Set to the default" not in page
-    assert rspamd.endswith("Fixed by the setup </td> </tr>")
     assert "Not supported" in _service_row(page, "pop3")
     assert "Compose does not publish its ports" in _service_row(page, "pop3")
     assert "Changeable" in _service_row(page, "clamav")
     assert "IMAP stays active" in _service_row(page, "imap")
+
+
+def test_services_page_lists_smtp_and_submission_and_keeps_the_switch_details_out_of_the_main_columns(
+    world: ApiWorld,
+) -> None:
+    world.adapter.state.operational.update({"smtp": "active", "submission": "inactive"})
+    page = Browser(world).get("/ui/system/services").text
+    headers = re.findall(r'<th scope="col"[^>]*>(.*?)</th>', page, re.DOTALL)
+    assert [re.sub(r"<[^>]+>|\s+", "", header) for header in headers] == ["Service", "Running", "Lastcheck", "Details"]
+    assert _badge_words(_service_cells(page, "smtp")[0]) == ["Active"]
+    assert _badge_words(_service_cells(page, "submission")[0]) == ["Inactive"]
+    for name, details in (("smtp", 0), ("submission", 1)):
+        cells = _service_cells(page, name)
+        assert len(cells) == len(headers) - 1
+        # Details open only for a service that is not running or unknown; a healthy row has none.
+        assert len(re.findall(r'<details class="ui-disclosure">', _service_row(page, name))) == details
+        assert not re.search(r"Written|Default|Access", "".join(cells[:2]))
+
+
+def test_services_page_counts_active_inactive_and_unknown_rows(world: ApiWorld) -> None:
+    world.adapter.state.operational.update({"smtp": "active", "submission": "active", "imap": "inactive"})
+    page = Browser(world).get("/ui/system/services").text
+    rows = re.findall(r"<tr>.*?</tr>", _services_table(page), re.DOTALL)
+    words = [_badge_words(re.findall(r"<td\b.*?</td>", row, re.DOTALL)[0])[0] for row in rows]
+    counts = dict(re.findall(r'<span data-count="(\w+)">(\d+)</span>', page))
+    assert counts == {state: str(words.count(state.capitalize())) for state in ("active", "inactive", "unknown")}
+    assert counts["active"] == "2" and counts["inactive"] == "1"
 
 
 def test_services_page_reports_the_written_state_without_assuming_defaults(world: ApiWorld) -> None:
@@ -656,22 +819,119 @@ def test_services_page_reports_the_written_state_without_assuming_defaults(world
     clamav = _service_row(page, "clamav")
     assert "Enabled" in clamav and "Changed from the default" not in clamav
     rspamd = _service_row(page, "rspamd")
-    assert rspamd.endswith("Fixed by the setup </td> </tr>") and "Unknown" in rspamd
+    assert "Fixed by the setup" in rspamd and "Unknown" in rspamd
     postgrey = _service_row(page, "postgrey")
     assert "Not set" in postgrey and "The default applies." in postgrey
 
 
-def test_services_page_shows_default_written_and_running_as_badges_in_every_row(world: ApiWorld) -> None:
+def test_services_page_shows_a_badge_only_in_the_running_column(world: ApiWorld) -> None:
     world.adapter.state.start_values["ENABLE_CLAMAV"] = "1"
     page = Browser(world).get("/ui/system/services").text
-    table = page.split("<tbody>", 1)[1].split("</tbody>", 1)[0]
-    rows = re.findall(r"<tr>.*?</tr>", table, re.DOTALL)
+    rows = re.findall(r"<tr>.*?</tr>", _services_table(page), re.DOTALL)
     assert rows
     for row in rows:
         cells = re.findall(r"<td\b.*?</td>", row, re.DOTALL)
-        for index in (1, 2, 3):
-            assert 'class="ui-status ' in cells[index], (index, re.sub(r"\s+", " ", cells[index]))
+        assert len(_badge_words(cells[0])) == 1, re.sub(r"\s+", " ", cells[0])
+        assert not _badge_words(cells[1]), re.sub(r"\s+", " ", cells[1])
+        assert _badge_words(cells[0])[0] in {"Active", "Inactive", "Unknown", "Analyzing"}
     assert 'ui-status-success"><span>Enabled' in _service_row(page, "clamav").replace("\n", "")
+
+
+def test_services_page_shows_a_stale_active_check_as_unknown_with_its_cause(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    fresh = _service_cells(Browser(world).get("/ui/system/services").text, "rspamd")
+    assert _badge_words(fresh[0]) == ["Active"] and "<time " in fresh[1]
+    world.adapter.state.service_checked_at = datetime.now(UTC) - SERVICE_STATUS_MAX_AGE - timedelta(seconds=1)
+    page = Browser(world).get("/ui/system/services").text
+    cells = _service_cells(page, "rspamd")
+    assert _badge_words(cells[0]) == ["Unknown"] and "Active" not in cells[0]
+    assert "older than 2 minutes" in cells[2] and "<time " in cells[1]
+
+
+def _report_services(world: ApiWorld, monkeypatch: pytest.MonkeyPatch, **updates: dict[str, object]) -> None:
+    """Make the adapter report the given fields for the named services, as a probe result would."""
+    original = world.adapter.run_operation
+
+    def run(call):
+        result = original(call)
+        if call.operation != "read-service-status":
+            return result
+        data = [item.model_copy(update=updates.get(item.service, {})) for item in result.data]
+        return result.model_copy(update={"data": data})
+
+    monkeypatch.setattr(world.adapter, "run_operation", run)
+
+
+def test_services_page_never_shows_the_old_value_after_a_failed_service_check(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    failed = {"state": "unknown", "observation": ServiceObservation.UNAVAILABLE, "detail": "The probe failed"}
+    _report_services(world, monkeypatch, rspamd=failed)
+    cells = _service_cells(Browser(world).get("/ui/system/services").text, "rspamd")
+    assert _badge_words(cells[0]) == ["Unknown"] and "Active" not in cells[0]
+    assert "Unavailable. The probe failed." in cells[2]
+
+
+def test_services_page_shows_analyzing_while_the_first_check_runs_without_polling(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pending = {"state": "unknown", "observation": ServiceObservation.UNAVAILABLE, "detail": "Not checked yet"}
+    _report_services(world, monkeypatch, smtp=pending, rspamd=pending)
+    monkeypatch.setattr(DmsViewService, "_first_check_pending", lambda _self: True)
+    page = Browser(world).get("/ui/system/services").text
+    assert _badge_words(_service_cells(page, "smtp")[0]) == ["Analyzing"]
+    assert _badge_words(_service_cells(page, "submission")[0]) != ["Analyzing"]
+    assert "data-pending-refresh" not in page and "data-pending-page" not in page
+
+
+def test_services_page_shows_every_row_as_unknown_with_the_reason_when_the_read_fails(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+
+    def fail(*_args, **_kwargs):
+        raise DmsUnavailableError("timeout", "The service check timed out.")
+
+    monkeypatch.setattr(world.services.views, "_run_read", fail)
+    page = Browser(world).get("/ui/system/services").text
+    rows = re.findall(r"<tr>.*?</tr>", _services_table(page), re.DOTALL)
+    assert rows
+    for row in rows:
+        assert _badge_words(re.findall(r"<td\b.*?</td>", row, re.DOTALL)[0]) == ["Unknown"]
+    assert "The service check failed: The service check timed out." in _service_cells(page, "rspamd")[2]
+
+
+def test_services_page_shows_a_service_without_a_check_as_not_observable_in_plain_text(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _report_services(world, monkeypatch, clamav={"state": "unknown", "observation": ServiceObservation.NOT_OBSERVABLE})
+    cells = _service_cells(Browser(world).get("/ui/system/services").text, "clamav")
+    assert _badge_words(cells[0]) == ["Unknown"]
+    assert "n/a" in cells[1] and "Not checked" not in cells[1]
+    assert "ui-status" not in cells[1] and "<time" not in cells[1]
+    assert "Not observable." in cells[2]
+
+
+def test_services_page_reloads_its_table_on_the_live_event_and_has_no_pending_polling(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/system/services").text
+    region = page[page.index('id="services-running"') :][:400]
+    assert 'hx-trigger="dms-services-updated from:body, dms-live-sync from:body"' in region
+    assert 'hx-select="#services-running-inner > *"' in region and 'hx-sync="this:replace"' in region
+    assert "data-pending-refresh" not in page and 'hx-trigger="load delay' not in page
+
+
+def test_services_page_keeps_the_live_region_when_the_profile_cannot_be_read(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(_actor):
+        raise DmsUnavailableError("timeout", "The profile read timed out.")
+
+    browser = Browser(world)
+    browser.get("/ui/system/services")
+    monkeypatch.setattr(world.app.state.mail_server.service_profile, "profile", fail)
+    page = browser.get("/ui/system/services").text
+    assert 'id="services-running"' in page and "dms-services-updated from:body" in page
 
 
 def test_services_page_has_no_staging_controls_and_points_changeable_rows_to_anti_spam(world: ApiWorld) -> None:
@@ -703,9 +963,185 @@ def test_antispam_filtering_tab_offers_the_changeable_service_switches(world: Ap
         assert f'name="{key}" value="true"' in filtering
     assert 'for="services-postgrey-enabled-value"' in page and "Enable Postgrey greylisting" in page
     assert 'for="services-clamav-enabled-value"' in page and "Enable ClamAV virus scanning" in page
+    for key, title in (("services-clamav-enabled", "Virus scanning"), ("spam-greylisting-enabled", "Greylisting")):
+        tile = re.search(rf'<section class="panel" aria-labelledby="{key}-title">.*?</section>', page, re.DOTALL)
+        assert tile is not None and len(re.findall(rf">{title}\b", tile.group(0))) == 1
+        assert tile.group(0).index("<h2") < tile.group(0).index('role="switch"') < tile.group(0).index("text-muted")
+        assert re.search(r'<span class="u-visually-hidden">Enable [^<]*</span>', tile.group(0))
     viewer = Browser(world, "viewer").get("/ui/antispam").text
     assert "Enable ClamAV virus scanning" not in viewer and "Enable Postgrey greylisting" not in viewer
     assert "Virus scanning" in viewer
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_antispam_shows_the_shared_notice_and_disables_every_stage_control_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/antispam").text
+    notice = re.search(r'<div id="antispam-connection-notice">.*?</section>', page, re.DOTALL)
+    assert notice is not None
+    assert f'aria-label="{title}"' in notice.group(0) and badge.capitalize() in notice.group(0)
+    assert reason in notice.group(0)
+    assert page.count(reason) == 1
+    for word in ("Not supported", "Unsupported", "Service status", 'id="antispam-rules-tab"', "Rspamd is disabled"):
+        assert word not in page
+    forms = re.findall(r"<form\b[^>]*>.*?</form>", page, re.DOTALL)
+    area_forms = [form for form in forms if "/ui/antispam/" in form]
+    assert len(area_forms) == len(ANTISPAM_AREAS)
+    for form in area_forms:
+        button = re.search(r"<button[^>]*>[^<]*(?:<[^>]*>[^<]*)*?Stage changes", form)
+        assert button is not None and " disabled" in button.group(0)
+        assert 'aria-describedby="antispam-connection-notice"' in button.group(0)
+        assert "disabled" in re.search(r"<input[^>]*role=\"switch\"[^>]*>", form).group(0)
+    viewer = Browser(world, "viewer").get("/ui/antispam").text
+    assert "Stage changes" not in viewer and reason in viewer
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_antispam_posts_are_refused_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    _without_connection(world, monkeypatch, case)
+    browser = Browser(world)
+    posts = (
+        ("/ui/antispam/settings", {"key": "spam.greylisting.enabled", "value": "true"}),
+        ("/ui/antispam/settings", {"key": "services.clamav.enabled", "value": "true"}),
+        ("/ui/antispam/filtering", {"spam.greylisting.enabled": "true"}),
+        ("/ui/antispam/learning", {"spam.learning.auto.enabled": "false"}),
+    )
+    for url, fields in posts:
+        answer = browser.post(url, **fields)
+        toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+        assert toast["kind"] == "error", url
+        assert toast["text"] == f"{world.services.dms_connection().reason} Nothing was staged.", url
+    assert _staged_keys(world) == []
+
+
+NOT_CONNECTED_ROUTES = (
+    "/ui/queue",
+    "/ui/logs",
+    "/ui/domains",
+    "/ui/mailboxes",
+    "/ui/mailboxes/new",
+    "/ui/aliases",
+    "/ui/aliases/new",
+    "/ui/antispam",
+    "/ui/system/mail-server",
+    "/ui/changes",
+    "/ui/dashboard",
+    "/ui/system",
+    "/ui/system/services",
+)
+# System → Services is the next-step target itself, so its notice carries no link to it.
+SELF_LINKED_ROUTES = frozenset({"/ui/system/services"})
+
+
+@pytest.mark.parametrize("route", NOT_CONNECTED_ROUTES)
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_every_data_page_gives_the_same_answer_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, route: str, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = html.unescape(Browser(world).get(route).text)
+    notices = page.count(f'aria-label="{title}"')
+    assert notices >= 1
+    assert page.count(f"<span>{badge}</span>") >= notices
+    assert page.count(reason) == notices
+    next_step = f'href="/ui/system/services">{connection(NOT_CONNECTED_CASES[case][0]).next_step}</a>'
+    assert (next_step in page) is (route not in SELF_LINKED_ROUTES)
+    assert "Not supported" not in page
+
+
+_MIXED_STATE_WORDS = ("Detection in progress", "DMS version unknown", "Not checked", "Verified", "Enabled", "Supported")
+_SYSTEM_ROWS = ("DMS version", "Compatibility", "Configuration writes")
+
+
+def _system_states(page: str) -> dict[str, list[str]]:
+    versions = page.split('aria-labelledby="version-title"', 1)[1].split("</section>", 1)[0]
+    return {
+        label: _badge_words(re.sub(r"\s+", " ", cell))
+        for label, cell in re.findall(r'<th scope="row">([^<]+)</th><td>(.*?)</td>', versions, re.DOTALL)
+        if label in _SYSTEM_ROWS
+    }
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_system_page_rows_follow_the_one_connection_state_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = html.unescape(Browser(world).get("/ui/system").text)
+    assert page.count(f'aria-label="{title}"') == 1 and page.count(reason) == 1
+    assert _system_states(page) == {label: [badge] for label in _SYSTEM_ROWS}
+    health = page.split('aria-labelledby="health-title"', 1)[1].split("</section>", 1)[0]
+    assert _badge_words(re.sub(r"\s+", " ", health)) == [badge]
+    assert 'id="system-service-states"' not in page and "data-pending-refresh" not in health
+    visible = re.sub(r"<[^>]+>", " ", page)
+    assert not any(word in visible for word in _MIXED_STATE_WORDS)
+    assert "Management data backup" in page and "Backup coverage" in page and "Resources" in page
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_services_page_shows_the_notice_and_no_rows_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = html.unescape(Browser(world).get("/ui/system/services").text)
+    region = page[page.index('id="services-running"') :]
+    assert region.count(f'aria-label="{title}"') == 1 and region.count(reason) == 1
+    assert f"<span>{badge}</span>" in region
+    assert "<table" not in region and "data-services-summary" not in region
+    assert 'hx-trigger="dms-services-updated from:body, dms-live-sync from:body"' in region
+
+
+def test_services_page_keeps_the_setup_call_to_action_off_the_notice(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = connection(replace(NOT_CONNECTED_CASES["not_connected"][0], setup_offered=True))
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    page = Browser(world).get("/ui/system/services").text
+    assert signal.next_step not in page
+    assert "Start setup" not in page
+
+
+def test_system_and_services_pages_show_a_read_failure_with_a_confirmed_version_as_unknown_without_notice(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(*_args, **_kwargs):
+        raise DmsUnavailableError("timeout", "The service check timed out.")
+
+    monkeypatch.setattr(world.services.views, "_run_read", fail)
+    system = Browser(world).get("/ui/system").text
+    assert "system-connection-notice" not in system and "Mail server not connected" not in system
+    health = system.split('aria-labelledby="health-title"', 1)[1].split("</section>", 1)[0]
+    assert "<span>Unknown</span>" in health and "Unavailable" not in health
+
+
+def test_services_rows_carry_a_stable_anchor_per_service(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/system/services").text
+    for name in ("smtp", "submission", "imap", "rspamd", "clamav"):
+        assert page.count(f'id="service-{name}"') == 1
+        assert f'id="service-{name}"' in _service_row(page, name)
+
+
+def test_system_page_shows_compatibility_and_writes_as_analyzing_while_detection_is_pending(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(type(world.services.detector), "pending", property(lambda _self: True))
+    page = Browser(world).get("/ui/system").text
+    versions = page.split('aria-labelledby="version-title"', 1)[1].split("</section>", 1)[0]
+    rows = dict(re.findall(r'<th scope="row">([^<]+)</th><td>(.*?)</td>', versions, re.DOTALL))
+    for label in _SYSTEM_ROWS:
+        assert _badge_words(re.sub(r"\s+", " ", rows[label]))[0] == "Analyzing", label
+        assert "data-pending-page" in rows[label], label
+    assert "Detection in progress" not in page
+
+
+def test_antispam_with_a_connected_dms_shows_no_notice_and_keeps_its_stage_controls(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/antispam").text
+    assert "antispam-connection-notice" not in page
+    assert "Stage changes" in page
 
 
 def test_antispam_service_switches_stay_available_while_rspamd_is_disabled(world: ApiWorld) -> None:
@@ -958,6 +1394,8 @@ def test_timestamps_and_numbers_are_emitted_machine_readable_for_the_browser() -
     assert 'datetime="2026-03-04T05:06:07Z"' in str(local_time("2026-03-04 05:06:07"))
     assert str(local_time(None)) == "–"
     assert local_time("<b>x</b>") == "<b>x</b>"  # plain str: Jinja escapes it
+    assert local_number(None) == "n/a"
+    assert local_number(True) == "n/a"
     assert str(local_number(1234567.5)) == '<span class="local-number" data-number="1234567.5">1234567.5</span>'
     rate = str(local_number(0.1234, fraction=1, percent=True))
     assert 'data-number="0.1234"' in rate
@@ -1016,3 +1454,210 @@ def test_every_writing_view_route_refuses_a_signed_in_request_without_the_csrf_t
         ):
             refused = browser.client.post(concrete, headers=headers)
             assert (concrete, refused.status_code) == (concrete, HTTPStatus.FORBIDDEN)
+
+
+def test_administration_data_tab_applies_a_step_and_resets_after_the_password(world: ApiWorld) -> None:
+    browser = Browser(world)
+    page = browser.get("/ui/administration").text
+    assert 'id="admin-data-pane"' in page
+    assert 'name="confirm" value="yes"' in page
+    applied = browser.post("/ui/administration/data/retention", target="login_attempts", days="90")
+    assert applied.status_code == HTTPStatus.OK
+    assert world.rows("SELECT value FROM settings_values WHERE key = 'retention.login_attempts.days'") == [
+        {"value": "90"}
+    ]
+    refused = browser.post("/ui/administration/data/retention", target="dashboard_metrics", days="7")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    wrong = browser.post(
+        "/ui/administration/data/reset", target="login_attempts", confirm="yes", reauth_password=WRONG_CREDENTIAL
+    )
+    assert wrong.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.rows("SELECT 1 FROM login_attempts") != []
+    audit_before = world.rows("SELECT COUNT(*) AS n FROM audit_log")[0]["n"]
+    done = browser.post("/ui/administration/data/reset", target="login_attempts", confirm="yes", reauth_password=LOGIN)
+    assert done.status_code == HTTPStatus.OK
+    assert world.rows("SELECT 1 FROM login_attempts") == []
+    assert world.rows("SELECT COUNT(*) AS n FROM audit_log")[0]["n"] > audit_before
+
+
+def test_administration_data_tab_is_hidden_and_refused_without_the_settings_permission(world: ApiWorld) -> None:
+    viewer = Browser(world, "viewer")
+    assert 'id="admin-data-pane"' not in viewer.get("/ui/administration").text
+    answer = viewer.post("/ui/administration/data/retention", target="login_attempts", days="30")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.rows("SELECT 1 FROM settings_values WHERE key = 'retention.login_attempts.days'") == []
+
+
+def test_administration_data_reset_is_refused_for_the_operator_and_keeps_the_data(world: ApiWorld) -> None:
+    operator = Browser(world, "operator")
+    assert 'id="admin-data-pane"' not in operator.get("/ui/administration").text
+    kept = world.rows("SELECT COUNT(*) AS n FROM login_attempts")[0]["n"]
+    assert kept > 0
+    answer = operator.post(
+        "/ui/administration/data/reset", target="login_attempts", confirm="yes", reauth_password=LOGIN
+    )
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.rows("SELECT COUNT(*) AS n FROM login_attempts")[0]["n"] == kept
+
+
+def _about_with(world: ApiWorld, answers: dict[Subject, bytes | Exception], *, refresh: bool, **headers: str) -> str:
+    def transport(url: str, _agent: str, /) -> bytes:
+        subject = Subject.MANAGER if "/Gill-Bates/dms-manager/" in url else Subject.DMS
+        answer = answers[subject]
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    check = UpdateCheckService(lambda: __version__, lambda: "17.0.0", transport=transport)
+    world.services.update_check = check
+    if refresh:
+        check.refresh(force=True)
+    return Browser(world).get("/ui/about", **headers).text
+
+
+def test_about_shows_analyzing_while_the_update_check_has_not_run_and_polls(world: ApiWorld) -> None:
+    html = _about_with(world, {}, refresh=False)
+    assert html.count("ui-status-analyzing") == ABOUT_SUBJECTS
+    assert "Up to date" not in html and ">Correct<" not in html
+    assert 'hx-get="/ui/about?pending=1"' in html and "data-pending-refresh" in html
+    assert 'rel="noopener noreferrer"' in html
+
+
+def test_about_is_unknown_after_the_bounded_refreshes_and_never_up_to_date(world: ApiWorld) -> None:
+    world.services.update_check = UpdateCheckService(lambda: __version__, lambda: "17.0.0", transport=lambda *_: b"")
+    html = Browser(world).get(f"/ui/about?pending={REFRESH_LIMIT}").text
+    assert REASON_REFRESH_EXHAUSTED in html
+    assert "ui-status-analyzing" not in html and "data-pending-refresh" not in html
+    assert html.count("<span>Unknown</span>") >= ABOUT_SUBJECTS
+
+
+def test_about_without_a_release_is_unknown_with_the_reason_and_dms_stays_information_only(world: ApiWorld) -> None:
+    dms = json.dumps(
+        {
+            "tag_name": "v99.0.0",
+            "html_url": "https://github.com/docker-mailserver/docker-mailserver/releases/tag/v99.0.0",
+        }
+    ).encode()
+    html = _about_with(world, {Subject.MANAGER: HttpStatusError(404), Subject.DMS: dms}, refresh=True)
+    assert REASON_NO_MANAGER_RELEASE in html
+    assert "data-pending-refresh" not in html
+    assert "<span>Unknown</span>" in html and "<span>Information</span>" in html
+    assert "does not mean an upgrade is safe" in html
+    assert "99.0.0" in html and "Action required" not in html
+    assert 'href="https://github.com/docker-mailserver/docker-mailserver/releases/tag/v99.0.0"' in html
+
+
+def test_about_offers_a_newer_manager_release_and_no_write_action(world: ApiWorld) -> None:
+    release = json.dumps(
+        {"tag_name": "v99.0.0", "html_url": "https://github.com/Gill-Bates/dms-manager/releases/tag/v99.0.0"}
+    ).encode()
+    html = _about_with(world, {Subject.MANAGER: release, Subject.DMS: release}, refresh=True)
+    assert "Action required" in html
+    body = html[html.index('id="view-body"') :].split("</main>")[0]
+    assert "<form" not in body and "<button" not in body
+    assert Browser(world).post("/ui/about").status_code in (HTTPStatus.NOT_FOUND, HTTPStatus.METHOD_NOT_ALLOWED)
+
+
+def test_about_without_a_wired_update_check_is_unknown_and_open_to_a_read_only_user(world: ApiWorld) -> None:
+    world.services.update_check = None
+    html = Browser(world, "viewer").get("/ui/about").text
+    assert "The update check is not running in this deployment." in html
+    assert "ui-status-analyzing" not in html
+    assert 'href="/ui/about"' in html
+
+
+_MAILBOX_MIXED_WORDS = ("Not supported", "Unreadable", "Outdated", "Not ready to save", "No mailboxes.")
+
+
+def _staged_keys(world: ApiWorld) -> list[str]:
+    return [row["logical_key"] for row in world.rows("SELECT logical_key FROM change_items ORDER BY id")]
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_mailboxes_page_shows_the_shared_notice_in_both_tabs_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/mailboxes").text
+    notice = page[page.index('id="mailboxes-connection-notice"') :].split("</div>")[0]
+    assert f'aria-label="{title}"' in notice
+    assert f"<span>{badge}</span>" in notice
+    assert reason in notice
+    assert 'href="/ui/system/services"' in notice
+    quota = page[page.index('id="quota"') :]
+    assert f'aria-label="{title}"' in quota
+    assert "anna@example.org" not in page
+    for word in _MAILBOX_MIXED_WORDS:
+        assert word not in page
+
+
+def test_mailboxes_notice_keeps_the_setup_call_to_action_off_the_page(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    page = Browser(world).get("/ui/mailboxes").text
+    notice = page.split('id="mailboxes-connection-notice"', 1)[1].split("</div>")[0]
+    assert "Start setup" not in notice
+    assert signal.next_step not in notice
+    assert "/ui/system/services" not in notice
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_mailbox_write_controls_are_disabled_and_the_server_refuses_every_post(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    _without_connection(world, monkeypatch, case)
+    browser = Browser(world)
+    page = browser.get("/ui/mailboxes").text
+    button = re.search(r"<button[^>]*>\s*(?:<span[^>]*>[^<]*</span>)?\s*Create mailbox</button>", page)
+    assert button is not None
+    assert "disabled" in button.group(0)
+    assert 'aria-describedby="mailboxes-connection-notice"' in button.group(0)
+    assert 'href="/ui/mailboxes/new"' not in page
+    assert 'id="remove-mailbox-dialog"' not in page
+    posts = {
+        "/ui/mailboxes/create": {"address": "carl@example.org", "password": CREDENTIAL},
+        "/ui/mailboxes/quota": {"address": "anna@example.org", "quota_mib": "5"},
+        "/ui/mailboxes/password": {"address": "anna@example.org", "password": CREDENTIAL},
+        "/ui/mailboxes/remove": {"address": "anna@example.org", "confirm_address": "anna@example.org"},
+    }
+    for url, fields in posts.items():
+        answer = browser.post(url, **fields)
+        assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, url
+        assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["kind"] == "error"
+    assert _staged_keys(world) == []
+
+
+def test_the_mailbox_quota_fragment_shows_the_notice_without_polling(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    reason, title, _badge = _without_connection(world, monkeypatch, "not_connected")
+    answer = Browser(world).get("/ui/mailboxes/quota-usage")
+    assert answer.status_code == HTTPStatus.OK
+    assert f'aria-label="{title}"' in answer.text
+    assert reason in answer.text
+    assert "hx-" not in answer.text
+
+
+def test_a_failed_mailbox_read_with_a_confirmed_version_is_unknown_with_its_reason_and_no_notice(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def failing(*_args: object) -> object:
+        raise DmsUnavailableError("interface_unreachable", "The mailbox list could not be read")
+
+    monkeypatch.setattr(world.services.views, "mailboxes", failing)
+    page = Browser(world).get("/ui/mailboxes").text
+    assert "The mailbox list could not be read" in page
+    assert "<span>Unknown</span>" in page
+    assert "Mail server not connected" not in page
+    assert 'id="mailboxes-connection-notice"' not in page
+    assert 'href="/ui/mailboxes/new"' in page
+
+
+def test_the_connected_mailbox_page_keeps_its_list_and_controls(world: ApiWorld) -> None:
+    page = Browser(world).get("/ui/mailboxes").text
+    assert "anna@example.org" in page
+    assert 'href="/ui/mailboxes/new"' in page
+    assert 'id="remove-mailbox-dialog"' in page
+    assert "mailboxes-connection-notice" not in page

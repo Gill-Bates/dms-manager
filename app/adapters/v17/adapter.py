@@ -19,6 +19,8 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+import threading
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import replace
 from typing import Any
@@ -83,17 +85,25 @@ from app.adapters.formats import (
 )
 from app.adapters.formats.base import ConfigFile, Entry, LineFormat, split_targets
 from app.adapters.formats.quotas import quota_bytes, quota_text
-from app.adapters.v17.definitions import CORE_SERVICES, MONITORED_SERVICES, SERVICE_ENV, SERVICE_NAMES
+from app.adapters.v17.definitions import (
+    CORE_SERVICES,
+    MONITORED_SERVICES,
+    PROGRAM_CHECK_PREFIX,
+    SERVICE_NAMES,
+    SERVICE_PARENT_PROGRAM,
+    SERVICE_PROGRAM,
+)
 from app.adapters.v17.logcursor import CursorStore
 from app.adapters.v17.service_probe import ServiceCheck
 from app.adapters.v17.sources import V17Sources, junk_count
 from app.adapters.v17.start_operations import (
     APPLY_CHANGE_SET,
-    START_TARGET,
     START_VARIABLE_BY_KEY,
     StartSettingsOperations,
+    start_from_dms,
+    start_to_dms,
 )
-from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES, StartValueError, StartVariable
+from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES
 from app.adapters.version_declaration import LockState
 from app.config.manager import ConfigManagerError
 from app.config.volume import ExternalChange, LockTimeoutError, ManagedVolume
@@ -118,7 +128,6 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
-    SettingValueError,
     default_registry,
 )
 
@@ -163,10 +172,29 @@ _UNPROVEN_CAPABILITIES = (
     Capability.LOG_ACCESS,
 )
 
+# Gate result 17.0.0 (log-access): DMS can leave mail.log root:root 0640, so the log is checked at runtime.
+LOG_ACCESS_REASON = (
+    "The file mail.log is not readable for the manager; DMS 17 can leave it root:root 0640 "
+    "after a restart and a rotation. The image bootstrap grants read access with a POSIX ACL on the log "
+    "directory, which needs a host filesystem with ACL support (not NFS or CIFS); its log names the state."
+)
+DEPLOYMENT_REASON = "replaced by the start settings applied by the executor"
 # Operations without a handler in this adapter; Rspamd statistics, logs and the queue are implemented.
 _UNIMPLEMENTED_CAPABILITIES = frozenset(
-    {Capability.QUOTA_USAGE, Capability.SPAM_TRAINING, Capability.MAIL_QUEUE_WRITE, Capability.RSPAMD}
+    {
+        Capability.QUOTA_USAGE,
+        Capability.SPAM_TRAINING,
+        Capability.MAIL_QUEUE_WRITE,
+        Capability.RSPAMD,
+        Capability.DEPLOYMENT_STATE_READ,
+    }
 )
+_UNSUPPORTED_REASONS = {
+    Capability.LOG_ACCESS: LOG_ACCESS_REASON,
+    Capability.DEPLOYMENT_STATE_READ: DEPLOYMENT_REASON,
+}
+
+NO_CHECK_YET = "No check has run yet"
 
 type ServiceProbe = Callable[[], Mapping[str, ServiceCheck]]
 type VersionProvider = Callable[[], VersionResult]
@@ -199,7 +227,8 @@ def _append[E: Entry](file: ConfigFile[E], entry: E) -> ConfigFile[E]:
 
 def _without[E: Entry](file: ConfigFile[E], keep: Callable[[E], bool]) -> ConfigFile[E]:
     items = tuple(item for item in file.items if not isinstance(item, Entry) or keep(item))
-    return replace(file, items=items, trailing_newline=file.trailing_newline and bool(items))
+    # DMS skips the last line of a file without a final newline, so a written file always has one.
+    return replace(file, items=items, trailing_newline=bool(items))
 
 
 def _edited[E: Entry](file: ConfigFile[E], match: Callable[[E], bool], new: E) -> ConfigFile[E]:
@@ -213,11 +242,13 @@ def _edited[E: Entry](file: ConfigFile[E], match: Callable[[E], bool], new: E) -
                 done = True
             continue
         items.append(item)
-    updated = replace(file, items=tuple(items))
+    updated = replace(file, items=tuple(items), trailing_newline=bool(items))
     return updated if done else _append(updated, new)
 
 
 LOG_COUNTERS = ("inbound", "outbound")
+SERVICE_READ_REUSE_SECONDS = 5.0
+_clock: Callable[[], float] = time.monotonic
 
 
 class DmsAdapterV17:
@@ -235,6 +266,8 @@ class DmsAdapterV17:
         sources: V17Sources | None = None,
     ) -> None:
         sources = sources or V17Sources()
+        self._checks_guard = threading.Lock()
+        self._checks: tuple[float, Mapping[str, ServiceCheck]] | None = None
         self._rspamd = sources.rspamd
         self._logs = sources.logs
         self._queue = sources.queue
@@ -250,6 +283,7 @@ class DmsAdapterV17:
             availability=lambda capability: self._availability().get(capability, Availability.UNKNOWN),
             simulated=False,
         )
+        self._executor.unavailable_reason = _UNSUPPORTED_REASONS.get
 
     def detect_version(self) -> VersionResult:
         return self._version()
@@ -330,11 +364,7 @@ class DmsAdapterV17:
         template = definition.key
         start = START_VARIABLE_BY_KEY.get(template)
         if start is not None:
-            try:
-                text = start.render(checked)
-            except StartValueError as error:
-                raise SettingValueError(key, str(error)) from error
-            return DmsRepr(target=START_TARGET, name=start.name, value=text)
+            return start_to_dms(key, start, checked)
         if template == KEY_MAILBOX_EXISTS:
             text = _PRESENT if checked else _ABSENT
             return DmsRepr(target=_FILE[ACCOUNTS_FORMAT], name=placeholders["address"], value=text)
@@ -358,7 +388,7 @@ class DmsAdapterV17:
         definition, placeholders = self._registry.lookup(key)
         template, text = definition.key, representation.value
         if template in START_VARIABLE_BY_KEY:
-            return self._from_start_file(key, START_VARIABLE_BY_KEY[template], representation)
+            return start_from_dms(key, START_VARIABLE_BY_KEY[template], representation)
         expected = self._location(template, placeholders)
         if expected is None or (representation.target, representation.name) != expected:
             return unknown_setting(key)
@@ -370,14 +400,6 @@ class DmsAdapterV17:
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             return known_setting(key, list(split_targets(text)))
         return unknown_setting(key)
-
-    def _from_start_file(self, key: str, start: StartVariable, representation: DmsRepr) -> SettingValue:
-        if (representation.target, representation.name) != (START_TARGET, start.name):
-            return unknown_setting(key)
-        try:
-            return known_setting(key, start.parse(representation.value))
-        except StartValueError:
-            return unknown_setting(key)
 
     def _location(self, template: str, placeholders: Mapping[str, str]) -> tuple[str, str] | None:
         slots = {
@@ -485,7 +507,7 @@ class DmsAdapterV17:
         handlers: dict[str, Handler] = {}
         if self._rspamd is not None:
             handlers["read-spam-statistics"] = bind(NoParams, lambda _p: self._rspamd.statistics())
-        # Always registered: a missing log directory is "Unavailable", not "Not supported".
+        # Registered, but the log capability is never available, so the executor answers before a handler runs.
         handlers["read-logs"] = bind(ReadLogsParams, self._read_logs)
         handlers["read-log-tail"] = bind(ReadLogTailParams, self._read_log_tail)
         if self._queue is not None:
@@ -570,6 +592,16 @@ class DmsAdapterV17:
         """Capabilities this adapter does not implement. A missing or failing data source is not listed here."""
         return _UNIMPLEMENTED_CAPABILITIES
 
+    def unsupported_reasons(self) -> Mapping[Capability, str]:
+        """Why an unimplemented capability has no proven path, for the capabilities that have a stated reason."""
+        return _UNSUPPORTED_REASONS
+
+    def unreadable_reasons(self) -> Mapping[Capability, str]:
+        """Capabilities whose configured source exists but cannot be read now; an unconfigured source is not listed."""
+        if self._logs is not None and not self._logs.readable():
+            return {Capability.LOG_ACCESS: LOG_ACCESS_REASON}
+        return {}
+
     def service_status_pending(self) -> bool:
         """The first background service check has not finished; a finished check, even a failed one, is not pending."""
         return bool(getattr(self._probe, "pending", False))
@@ -579,34 +611,46 @@ class DmsAdapterV17:
         failure: str | None = None
         if self._probe is not None:
             try:
-                checks = self._probe()
+                checks = self._cached_checks(self._probe)
             except Exception:  # a stored probe error is reported as unavailable, never as the older success
                 log.warning("service probe failed", exc_info=True)
                 failure = "The service check could not run"
         return [self._service_state(name, checks, failure) for name in SERVICE_NAMES]
 
+    def _cached_checks(self, probe: ServiceProbe) -> Mapping[str, ServiceCheck]:
+        """The probe answer for 5 s, so a polling page spares the executor; a failed read is not kept."""
+        with self._checks_guard:
+            now = _clock()
+            if self._checks is not None and now - self._checks[0] < SERVICE_READ_REUSE_SECONDS:
+                return self._checks[1]
+            checks = probe()
+            programs = [check for name, check in checks.items() if name.startswith(PROGRAM_CHECK_PREFIX)]
+            unreadable = not checks or (bool(programs) and all(check.state == "unknown" for check in programs))
+            self._checks = None if unreadable else (_clock(), checks)
+            return checks
+
     def _service_state(self, name: str, checks: Mapping[str, ServiceCheck] | None, failure: str | None) -> ServiceState:
         role = _service_role(name)
-        variable = SERVICE_ENV.get(name)
-        enabled = None if variable is None or self._profile is None else self._profile.enabled(variable)
-        if enabled is False:
-            detail = "Disabled in the profile (configured, not a runtime state)"
+        parent = SERVICE_PARENT_PROGRAM.get(name)
+        if parent is not None:
+            detail = f"Not a Supervisord program of its own; it runs inside {parent}"
             return ServiceState(
-                service=name, state="unknown", role=role, observation=ServiceObservation.DISABLED, detail=detail
+                service=name, state="unknown", role=role, observation=ServiceObservation.NOT_OBSERVABLE, detail=detail
             )
-        probed = self._probe is not None and (role is ServiceRole.CORE or (name == "rspamd" and enabled is True))
-        if name == "rspamd" and enabled is None and self._probe is not None:
-            return _unavailable(name, role, "The service profile could not be read")
-        if not probed:
+        program = SERVICE_PROGRAM.get(name)
+        if self._probe is None or not (role is ServiceRole.CORE or program is not None):
             detail = "The current DMS Manager adapter has no check for this service"
             return ServiceState(
                 service=name, state="unknown", role=role, observation=ServiceObservation.NOT_OBSERVABLE, detail=detail
             )
         if checks is None:
-            return _unavailable(name, role, failure or "Not checked yet")
+            return _unavailable(name, role, failure or NO_CHECK_YET)
+        # A network check proves reachability and wins; the Supervisord state covers a service without one.
         check = checks.get(name)
+        if check is None and program is not None:
+            check = checks.get(PROGRAM_CHECK_PREFIX + program)
         if check is None:
-            return _unavailable(name, role, "Not checked yet")
+            return _unavailable(name, role, NO_CHECK_YET)
         observation = ServiceObservation.UNAVAILABLE if check.state == "unknown" else ServiceObservation.CHECKED
         return ServiceState(
             service=name,
@@ -671,8 +715,10 @@ class DmsAdapterV17:
         try:
             self._edit(QUOTAS_FORMAT, lambda f: self._with_quota(f, address, limit))
         except TechnicalError, FunctionalError:
-            # The mailbox must not exist half-configured; the undo is best effort.
-            self._remove_mailbox_entry(address)
+            # The mailbox must not exist half-configured; when the undo fails too, say so instead of the quota error.
+            if not self._remove_mailbox_entry(address):
+                message = f"mailbox {address} exists without its quota limit; set the limit or delete the mailbox"
+                raise TechnicalError("unexpected_response", message) from None
             raise
 
     def _with_quota(self, file: ConfigFile[QuotaEntry], address: str, limit: int | None) -> ConfigFile[QuotaEntry]:
@@ -703,11 +749,12 @@ class DmsAdapterV17:
         self._edit(QUOTAS_FORMAT, lambda f: _without(f, lambda e: e.address != params.address))
         return Acknowledged(applied=True)
 
-    def _remove_mailbox_entry(self, address: str) -> None:
+    def _remove_mailbox_entry(self, address: str) -> bool:
         try:
             self._edit(ACCOUNTS_FORMAT, lambda f: _without(f, lambda e: e.address != address))
         except TechnicalError, FunctionalError:
-            return
+            return False
+        return True
 
     def _set_alias(self, params: SetAliasParams) -> Acknowledged:
         targets = tuple(params.targets)

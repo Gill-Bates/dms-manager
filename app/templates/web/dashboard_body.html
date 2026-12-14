@@ -21,9 +21,10 @@
       <span class="u-visually-hidden" data-dashboard-status role="status"></span>
     </div>
   {% endcall %}
-  {% if problem %}
-    {{ ui.unsupported("Dashboard", problem.reason, problem.state) }}
-    {% if setup_offered %}<p><a class="ui-button ui-button-primary" href="/ui/setup">Open setup</a></p>{% endif %}
+  {% if connection and not connection.connected %}
+    {{ ui.connection_notice(connection, setup_cta=True) }}
+  {% elif problem %}
+    {{ ui.problem_panel("Dashboard", problem) }}
   {% else %}
   {{ overview_view.view(overview, heroes) }}
   <section class="row g-3 dashboard-grid" id="dashboard-grid" data-max-tile-rows="{{ height_choices|last }}" aria-label="Optional detail tiles">

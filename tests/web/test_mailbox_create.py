@@ -8,7 +8,6 @@
 
 from __future__ import annotations
 
-import html
 import json
 import re
 from collections.abc import Callable
@@ -22,7 +21,7 @@ from app.services.staging import StagingError
 from app.web.text import ERROR_TEXT
 from app.web.views import mailboxes
 from tests.api.support import ApiWorld, build_world
-from tests.web.test_views import CREDENTIAL, Browser
+from tests.web.test_views import CREDENTIAL, NOT_CONNECTED_CASES, Browser, _without_connection
 
 
 @pytest.fixture
@@ -137,9 +136,9 @@ def test_a_refused_creation_is_a_plain_language_toast_and_not_inline(
 
 def test_password_hints_and_browser_limits_follow_the_server_policy(world: ApiWorld) -> None:
     browser = Browser(world)
-    rules = PasswordPolicy.requirements()
     created = browser.get("/ui/mailboxes/new").text
-    assert html.escape(rules.capitalize()) in created
+    assert f'data-min-length="{PasswordPolicy.min_length}"' in created
+    assert "3 of: uppercase" not in created
     assert f'minlength="{PasswordPolicy.min_length}"' in created
     listed = browser.get("/ui/mailboxes").text
     assert f'minlength="{PasswordPolicy.min_length}"' in listed
@@ -159,3 +158,31 @@ def test_a_view_context_cannot_replace_the_server_chosen_body_template(
     response = Browser(world).get("/ui/mailboxes")
     assert response.status_code == HTTPStatus.OK
     assert "Mailboxes" in response.text
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_create_page_shows_the_shared_notice_and_no_form_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/mailboxes/new").text
+    notice = page[page.index('id="mailbox-connection-notice"') :].split("</div>")[0]
+    assert f'aria-label="{title}"' in notice
+    assert f"<span>{badge}</span>" in notice
+    assert reason in notice
+    assert 'id="mailbox-create"' not in page
+    for word in ("Domain list", "No managed domain", "Not supported", "Not ready to save"):
+        assert word not in page
+    assert 'href="/ui/mailboxes"' in page
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_creating_a_mailbox_is_refused_before_any_input_check_when_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, _title, _badge = _without_connection(world, monkeypatch, case)
+    answer = _create(Browser(world), local_part="carl@invalid")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert toast["text"] == f"{reason} Nothing was staged."
+    assert _staged_items(world) == []

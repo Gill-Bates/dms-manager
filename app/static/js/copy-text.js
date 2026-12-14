@@ -3,17 +3,48 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// Copy buttons for read-only fields; without JavaScript the buttons stay hidden and the field text stays selectable.
+// Copy buttons for read-only fields; without them the manual-copy hint stays visible and the field text stays selectable.
 "use strict";
 (function initializeCopyText(root) {
 	const doc = root.document;
 
+	const fitted = new WeakSet();
+
+	// A wrapped record shows its whole text at the current width; a closed disclosure has no width and measures nothing.
+	function fit(field) {
+		if (!field.clientWidth) {
+			return;
+		}
+		field.style.height = "auto";
+		field.style.height = `${field.scrollHeight + field.offsetHeight - field.clientHeight}px`;
+	}
+
+	function fitRecords() {
+		for (const field of doc.querySelectorAll("textarea[data-fit-text]")) {
+			if (fitted.has(field)) {
+				continue;
+			}
+			fitted.add(field);
+			let width = 0;
+			new root.ResizeObserver(() => {
+				if (field.clientWidth !== width) {
+					width = field.clientWidth;
+					root.requestAnimationFrame(() => fit(field));
+				}
+			}).observe(field);
+		}
+	}
+
 	function enhance() {
+		fitRecords();
 		if (!root.navigator.clipboard) {
 			return;
 		}
 		for (const button of doc.querySelectorAll("[data-copy-text][hidden]")) {
 			button.hidden = false;
+		}
+		for (const hint of doc.querySelectorAll("[data-copy-fallback]")) {
+			hint.hidden = true;
 		}
 	}
 

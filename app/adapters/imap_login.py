@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.adapters.net_connect import IMAP4TLS
-from app.adapters.tls_trust import trusted_anchor, verifying_context
+from app.adapters.tls_trust import optional_path, trusted_anchor, verifying_context, wizard_hostname
 from app.startup import parse_port
 
 HOST_ENV = "DMS_MANAGER_DMS_HOST"
@@ -32,7 +32,6 @@ CA_FILE_ENV = "DMS_MANAGER_IMAP_CA_FILE"
 TLS_DIR_ENV = "DMS_MANAGER_DMS_TLS_DIR"
 MANAGED_DIR_ENV = "DMS_MANAGER_DMS_MANAGED_DIR"
 CERTIFICATE_FILE = "fullchain.pem"
-HOSTNAME_VALUE_FILE = "start/OVERRIDE_HOSTNAME"
 DEFAULT_PORT = 993
 DEFAULT_TIMEOUT = 10.0
 # DMS reloads its account file by polling, so a fresh account may be refused for a short while.
@@ -69,17 +68,8 @@ class ImapLoginConfig:
         anchor = trusted_anchor(self.ca_file, installed)
         if anchor is None or anchor == self.ca_file:
             return anchor, self.tls_hostname or self.host
-        name = self.tls_hostname or self._wizard_hostname()
+        name = self.tls_hostname or wizard_hostname(self.managed_dir)
         return (anchor, name) if name else None
-
-    def _wizard_hostname(self) -> str:
-        if self.managed_dir is None:
-            return ""
-        try:
-            value = (self.managed_dir / HOSTNAME_VALUE_FILE).read_text(encoding="ascii").strip()
-        except OSError, ValueError:
-            return ""
-        return value if value.isascii() and not any(char.isspace() for char in value) else ""
 
 
 def config_from_environment(environ: Mapping[str, str]) -> ImapLoginConfig | None:
@@ -95,14 +85,9 @@ def config_from_environment(environ: Mapping[str, str]) -> ImapLoginConfig | Non
         port,
         environ.get(TLS_HOSTNAME_ENV, "").strip(),
         Path(ca_file) if ca_file else None,
-        tls_dir=_optional_path(environ.get(TLS_DIR_ENV, "")),
-        managed_dir=_optional_path(environ.get(MANAGED_DIR_ENV, "")),
+        tls_dir=optional_path(environ.get(TLS_DIR_ENV, "")),
+        managed_dir=optional_path(environ.get(MANAGED_DIR_ENV, "")),
     )
-
-
-def _optional_path(raw: str) -> Path | None:
-    text = raw.strip()
-    return Path(text) if text else None
 
 
 class _GuardedImap(IMAP4TLS):

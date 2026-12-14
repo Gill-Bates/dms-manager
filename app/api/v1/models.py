@@ -308,10 +308,6 @@ class ConfirmationBody(Body):
     risk_acknowledged: StrictBool = False
 
 
-class ExternalApplyBody(Body):
-    reported_applied: StrictBool = False
-
-
 class KeepDriftBody(Body):
     key: str
     reason: str

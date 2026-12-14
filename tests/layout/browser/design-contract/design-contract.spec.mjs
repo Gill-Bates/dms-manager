@@ -3,15 +3,11 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The component design contract of DESIGN.md (design-contract-v1) in the browser: DMS-DESIGN-001 and DMS-GATE-002. The same shared
-// component and variant has to render with the same computed values on every page that uses it and with the values the contract names;
-// where the contract names a token, the value also has to follow that custom property (equal values alone do not prove the right
-// token). The theme cases run through the public toggle only. Contrast, focus and the loaded font files are in other specs;
-// static CSS analysis is in tests/layout. Rule IDs are in the test titles; a failing test names the page, component and value.
-// State: read-only pages plus the signed-in user's stored theme and dashboard layout, which reset after each test on the worker's own server.
+// The component design contract of DESIGN.md (design-contract-v1) in the browser (DMS-DESIGN-001, DMS-GATE-002): a shared component renders with the contract's values on every page and follows the named token. Rule IDs are in the test titles.
+// Theme cases use the public toggle; the stored theme and dashboard layout reset after each test on the worker's own server. Contrast, focus and fonts: other specs; static CSS analysis: tests/layout.
 import { addProbes, auditScales, collectComponents, followsToken, probeElement, removeProbes, resolveTokens } from "./design-measure.mjs";
 import { expect, isolatedTest as test } from "../fixtures.mjs";
-import { VIEWS, animationsSettled, resetDashboardLayout, resetTheme, setTheme, showOptionalTiles } from "../support.mjs";
+import { VIEWS, animationsSettled, resetDashboardLayout, resetTheme, setTheme, settled, showOptionalTiles, visit } from "../support.mjs";
 
 test.use({ viewport: { width: 1440, height: 900 } });
 // A survey visits 14 pages and opens every dialog; the scenario budget follows that work instead of raising the global timeout.
@@ -84,7 +80,7 @@ function findingsLog() {
 }
 
 /** Visits the pages and returns the measured elements per group as rows tagged with their page; dialogs and optional tiles are opened on request. */
-async function survey(page, groups, { dialogs = false, tiles = false, pages = PAGES } = {}) {
+async function survey(page, groups, { dialogs = false, tiles = false, pages = PAGES, onView } = {}) {
 	const rows = Object.fromEntries(Object.keys(groups).map((key) => [key, []]));
 	const take = async (where) => {
 		const measured = await page.evaluate(collectComponents, groups);
@@ -92,13 +88,16 @@ async function survey(page, groups, { dialogs = false, tiles = false, pages = PA
 	};
 	if (tiles) await showOptionalTiles(page);
 	for (const href of pages) {
-		await page.goto(href);
+		await visit(page, href);
 		await expect(page.locator("main#main-content")).toBeVisible();
 		await page.evaluate(() => document.fonts.ready);
 		if (href === "/ui/dashboard") await expect(page.locator(".overview-card").first()).toBeVisible();
 		if (href === "/ui/dashboard" && tiles) await expect(page.locator("#dashboard-grid .tile").first()).toBeVisible();
+		// Charts finished loading (data-chart-ready or -empty) and no live refresh runs before the geometry is measured.
+		await settled(page);
 		await animationsSettled(page);
 		await take(href);
+		await onView?.(href);
 		if (!dialogs) continue;
 		const openers = page.locator("[data-dialog-open]:visible");
 		// A list page repeats one opener per row for the same dialog; one opening per dialog id measures every dialog and keeps the run bounded.
@@ -113,6 +112,7 @@ async function survey(page, groups, { dialogs = false, tiles = false, pages = PA
 			await expect(dialog).toBeVisible();
 			await animationsSettled(page);
 			await take(`${href}#${id}`);
+			await onView?.(`${href}#${id}`);
 			await page.keyboard.press("Escape");
 			await expect(dialog).toBeHidden();
 		}
@@ -302,7 +302,7 @@ test("DMS-STATUS-001, DMS-NOTE-001, DMS-DESIGN-001: a status badge and a notific
 	const log = findingsLog();
 	const toneOf = (row) => TONES.find((tone) => cssClasses(row).includes(`ui-status-${tone}`)) ?? "none";
 	expect(rows.status.length, "no status badge on any page").toBeGreaterThan(0);
-	// Replaces the former "at least two status classes" assertion of forms.spec.mjs: more than one tone has to occur, and all share one definition.
+	// More than one status tone has to occur, and all share one definition.
 	expect(new Set(rows.status.map(toneOf)).size, `status tones on screen: ${[...new Set(rows.status.map(toneOf))].join(", ")}`).toBeGreaterThanOrEqual(2);
 	for (const row of rows.status) {
 		const subject = `status badge ${toneOf(row)}`;
@@ -366,11 +366,8 @@ test("DMS-TABLE-001, DMS-SEG-001, DMS-DESIGN-001: table cells and segmented opti
 test("DMS-SPACE-001, DMS-SIZE-003, DMS-TYPE-001, DMS-ELEV-001: no element uses a padding, gap, radius, font size, weight or shadow outside the token scales", async ({ page }) => {
 	await showOptionalTiles(page);
 	const log = findingsLog();
-	for (const href of PAGES) {
-		await page.goto(href);
-		await expect(page.locator("main#main-content")).toBeVisible();
-		await page.evaluate(() => document.fonts.ready);
-		await animationsSettled(page);
+	// Every page and every dialog it opens is audited, because a closed dialog draws nothing and would pass unseen.
+	await survey(page, {}, { dialogs: true, onView: async (where) => {
 		const tokens = await tokensOf(page);
 		const scales = {
 			spacing: Object.keys(CONTRACT).filter((name) => name.startsWith("--space")).map((name) => tokens[name]),
@@ -379,8 +376,8 @@ test("DMS-SPACE-001, DMS-SIZE-003, DMS-TYPE-001, DMS-ELEV-001: no element uses a
 			weights: Object.keys(RAW).filter((name) => name.includes("weight")).map((name) => tokens[name]),
 			shadows: ["none", tokens["--shadow-panel"], tokens["--shadow-overlay"], tokens["--shadow-control"], tokens["--shadow-badge"]],
 		};
-		for (const finding of await page.evaluate(auditScales, scales)) log.add("DMS-SPACE-001", `${finding.element} ${finding.property}`, finding.value, href);
-	}
+		for (const finding of await page.evaluate(auditScales, scales)) log.add("DMS-SPACE-001", `${finding.element} ${finding.property}`, finding.value, where);
+	} });
 	expect(log.list()).toEqual([]);
 });
 
@@ -389,7 +386,8 @@ const BINDINGS = [
 	{ rule: "DMS-TYPE-001", selector: "main#main-content h1", property: "fontWeight", token: "--font-weight-semibold", sentinel: "333", expected: "333" },
 	{ rule: "DMS-TYPE-001", selector: ".ui-card-title", property: "fontSize", token: "--font-size-card-title", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-TYPE-001", selector: ".ui-table td:not(.u-mono)", property: "fontSize", token: "--font-size-body", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-TYPE-001", selector: ".ui-table th", property: "fontSize", token: "--font-size-label", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-TYPE-001", selector: ".ui-table thead th", property: "fontSize", token: "--font-size-label", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-TABLE-001", selector: ".ui-table th[scope=\"row\"]", property: "fontSize", token: "--font-size-body", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-TYPE-001", selector: ".ui-metric-note", property: "fontSize", token: "--font-size-meta", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-TYPE-001", selector: ".ui-metric-label", property: "fontSize", token: "--font-size-label", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-KPI-001", selector: ".ui-metric-value:not(.ui-metric-state .ui-metric-value)", property: "fontSize", token: "--font-size-kpi", sentinel: "37px", expected: "37px" },
@@ -404,7 +402,7 @@ const BINDINGS = [
 	{ rule: "DMS-COLOR-002", selector: ".ui-card", property: "borderTopColor", token: "--color-divider", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
 	{ rule: "DMS-BTN-001", selector: ".ui-button:not(.ui-button-compact, .ui-button-large, .ui-button-icon)", property: "minHeight", token: "--control-height", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-BTN-001", selector: ".ui-button-compact", property: "minHeight", token: "--control-height-compact", sentinel: "37px", expected: "37px" },
-	{ rule: "DMS-BTN-001", selector: ".ui-button", property: "borderTopLeftRadius", token: "--radius-md", sentinel: "37px", expected: "37px" },
+	{ rule: "DMS-BTN-001", selector: ".ui-button:not(.ui-input-group > .ui-button)", property: "borderTopLeftRadius", token: "--radius-md", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-FORM-002", selector: ".ui-input:not(.ui-input-compact, .ui-input-large, [type=hidden])", property: "minHeight", token: "--control-height", sentinel: "37px", expected: "37px" },
 	{ rule: "DMS-FORM-002", selector: ".ui-input", property: "borderTopColor", token: "--color-border", sentinel: "rgb(1, 2, 3)", expected: "rgb(1, 2, 3)" },
 	{ rule: "DMS-TABLE-001", selector: ".ui-table td", property: "paddingLeft", token: "--space-3", sentinel: "37px", expected: "37px" },
@@ -418,17 +416,18 @@ test("DMS-TOK-003, DMS-DESIGN-001: a component resolves its value from the docum
 	for (const binding of BINDINGS) {
 		await test.step(`${binding.selector} ${binding.property} <- ${binding.token}`, async () => {
 			const subject = `${binding.rule} ${binding.selector} ${binding.property}`;
-			let outcome = { found: false };
+			let anyFound = false;
 			for (const href of binding.probe ? ["/ui/domains"] : PAGES) {
 				await page.goto(href);
 				await expect(page.locator("main#main-content")).toBeVisible();
 				if (binding.probe) await page.evaluate(addProbes, [binding.probe]);
-				outcome = await page.evaluate(followsToken, binding);
+				const outcome = await page.evaluate(followsToken, binding);
 				if (binding.probe) await page.evaluate(removeProbes);
-				if (outcome.found) break;
+				if (!outcome.found) continue;
+				anyFound = true;
+				if (outcome.after !== binding.expected) failures.push(`${subject} on ${href}: does not follow ${binding.token} (was ${outcome.before}, stayed ${outcome.after} for the sentinel ${binding.sentinel}; ${outcome.checked} visible match(es) checked)`);
 			}
-			if (!outcome.found) failures.push(`${subject}: no visible element on any page, the binding to ${binding.token} is not verified`);
-			else if (outcome.after !== binding.expected) failures.push(`${subject}: does not follow ${binding.token} (was ${outcome.before}, stayed ${outcome.after} for the sentinel ${binding.sentinel})`);
+			if (!anyFound) failures.push(`${subject}: no visible element on any page, the binding to ${binding.token} is not verified`);
 		});
 	}
 	expect(failures).toEqual([]);

@@ -95,7 +95,7 @@ def _start_step(expected: object) -> PlanStep:
         index=0,
         operation="write-start-settings",
         logical_keys=["spam.greylisting.enabled"],
-        apply_class="mail_server_recreate",
+        apply_class="mail_server_restart",
         parameters={},
         secret_parameters=[],
         credential_address=None,

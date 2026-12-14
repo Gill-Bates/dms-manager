@@ -12,12 +12,14 @@ The tests share one DMS container and run in file order; each case uses its own 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
+import hashlib
 import os
 import shutil
 import stat
 import tempfile
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -30,7 +32,8 @@ from app.adapters.registry import MANAGED_DIR_ENV, build_real_adapter
 from app.adapters.v17 import MANAGED_FILES, QUOTAS_FILE, DmsAdapterV17
 from app.adapters.version_declaration import HOST_ENV, PENDING_REASON, REVIEWED_RELEASES
 from app.apply.model import ApplyConfirmation
-from app.config.volume import PRIVATE_FILE_MODE
+from app.config import inplace
+from app.config.volume import PRIVATE_FILE_MODE, ManagedInstaller
 from app.container import ServiceOptions, ServiceParts, Services, build_services
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, ConfigSnapshotRepository
@@ -39,6 +42,7 @@ from app.schemas.capabilities import Capability
 from app.security.crypto import KeyRing
 from app.services.backup import BackupService
 from app.services.drift import UNOBSERVABLE_RECREATION, VOLUME_KEY_PREFIX
+from tests.fake_installer import fake_installer
 from tests.services.doubles import ADMIN, FAST_ROUNDS, RealSecurity
 
 pytestmark = pytest.mark.dms_integration
@@ -115,6 +119,25 @@ def _privileged(*command: str, check: bool = True) -> Outcome:
     return _run(*prefix, *command, check=check, timeout=60)
 
 
+def root_like_installer(managed: Path) -> ManagedInstaller:
+    """Under a non-root runner the root-owned quota file is rewritten in place through sudo, as the executor does."""
+    installer = fake_installer(managed)
+    if os.geteuid() == 0:
+        return installer
+
+    def install(name: str) -> Mapping[str, Any]:
+        if name != QUOTAS_FILE:
+            return installer.install(name)
+        staged = installer.staging / name
+        data = staged.read_bytes()
+        inplace.validate_content(name, data)
+        _privileged("cp", str(staged), str(managed / name))
+        staged.unlink()
+        return {"sha256": hashlib.sha256(data).hexdigest()}
+
+    return dataclasses.replace(installer, install=install)
+
+
 def _seed(host_dir: Path) -> None:
     config, managed = host_dir / "config", host_dir / "managed"
     # The mountpoint must exist: DMS mounts the config root read-only and cannot create it.
@@ -122,8 +145,10 @@ def _seed(host_dir: Path) -> None:
     managed.mkdir(exist_ok=True)
     for name in MANAGED_FILES:
         (managed / name).write_text(SEED_ACCOUNT if name == "postfix-accounts.cf" else "")
+        if name == "postfix-accounts.cf":
+            (managed / name).chmod(PRIVATE_FILE_MODE)
         (config / name).symlink_to(Path("managed") / name)
-    # The layout dms-prepare creates; the manager's group (here the test's) keeps write access.
+    # The layout the image bootstrap creates; the manager's group (here the test's) keeps write access.
     group = os.getegid()
     _privileged("chown", f"0:{group}", str(managed / QUOTAS_FILE), str(managed))
     _privileged("chmod", f"{QUOTA_FILE_MODE:o}", str(managed / QUOTAS_FILE))

@@ -6,8 +6,10 @@
 
 """In-place write of a protected managed file, with a roll-forward record for a crash. NOT atomic.
 
+The executor performs the write and the recovery; the manager only stages the content.
+
 DMS 17 runs `: >dovecot-quotas.cf` as root when `-f` is false for it. The file is therefore a regular file
-owned by root inside a sticky managed directory (set by dms-prepare), which the unprivileged manager can write
+owned by root inside a sticky managed directory (set by the image bootstrap), which the unprivileged manager can write
 but neither unlink, rename nor replace. The temp-and-rename protocol cannot work for such a file, so it is
 rewritten in place: readers can see a mix of old and new content while a write runs, and a crash can leave
 a torn file. Before touching the file the full new content is stored in a pending record (written atomically,
@@ -118,7 +120,8 @@ def _check(descriptor: int, name: str, owner: int) -> None:
         problems.append("writable by everyone")
     if problems:
         message = (
-            f"{name} is not the protected file dms-prepare creates ({', '.join(problems)}); run the dms-prepare job"
+            f"{name} is not the protected file the image bootstrap creates ({', '.join(problems)}); "
+            "restart the container so the image bootstrap runs again"
         )
         raise UnsafeTargetError(message)
 
@@ -209,6 +212,34 @@ def load_pending(root: Path, name: str) -> PendingWrite | None:
 def remove_pending(root: Path, name: str) -> None:
     (root / pending_name(name)).unlink(missing_ok=True)
     fsync_directory(root)
+
+
+def recover_pending(root: Path, name: str, descriptor: int, validate: Callable[[bytes], None]) -> str | None:
+    """Finish or discard an interrupted write of ``name`` held open as ``descriptor``; None without a record.
+
+    The roll-forward content is validated again, because a matching hash does not prove it is valid content.
+    """
+    remove_orphans(root, name)
+    record = load_pending(root, name)
+    if record is None:
+        return None
+    found = digest(os.pread(descriptor, MAX_BYTES + 1, 0))
+    if found == record.after:
+        outcome = "already complete"
+    elif found == record.before:
+        outcome = "discarded (the file was never touched)"
+    else:
+        data = record.content.encode("utf-8")
+        try:
+            validate_content(name, data)
+            validate(data)
+        except (ConfigManagerError, ValueError) as error:
+            message = f"the pending record of {name} holds content that fails validation ({error}); {RECOVERY_HINT}"
+            raise InPlaceRecoveryError(message) from error
+        write_all(descriptor, data)
+        outcome = "completed (roll-forward from the pending record)"
+    remove_pending(root, name)
+    return outcome
 
 
 def remove_orphans(root: Path, name: str) -> None:

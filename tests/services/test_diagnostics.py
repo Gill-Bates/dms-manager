@@ -196,6 +196,9 @@ def test_without_expected_values_a_well_formed_record_is_correct_and_a_revoked_d
     [
         (evaluate_spf, "v=spf1garbage"),
         (evaluate_spf, "v=spf1 mx bogus!term -all"),
+        (evaluate_spf, "v=spf1 ip4:999.999.999.999 -all"),
+        (evaluate_spf, "v=spf1 ip4:192.0.2.0/33 -all"),
+        (evaluate_spf, "v=spf1 ip6:2001:zz::1 -all"),
         (evaluate_dmarc, "v=DMARC1foobar; p=reject"),
         (evaluate_dmarc, "v=dmarc1; p=reject"),
         (evaluate_dmarc, "v=DMARC1; p=sometimes"),
@@ -613,3 +616,12 @@ def test_an_unexpected_worker_exception_propagates_and_frees_the_slots():
         with pytest.raises(RuntimeError):
             service.check_tls(ADMIN, DOMAIN, endpoints_of(8))
     assert audit.events == []
+
+
+def test_other_txt_data_at_the_dmarc_name_is_a_mismatch_and_no_data_is_missing():
+    status, _, actual, detail = evaluate_dmarc(None, ["google-site-verification=abc"])
+    assert status is CheckStatus.DIVERGENT
+    assert actual == "google-site-verification=abc"
+    assert "v=DMARC1" in detail
+    assert evaluate_dmarc(None, [])[0] is CheckStatus.MISSING
+    assert evaluate_dmarc(None, ["  "])[0] is CheckStatus.MISSING

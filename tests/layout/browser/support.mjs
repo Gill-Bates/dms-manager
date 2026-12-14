@@ -4,8 +4,8 @@
 //
 
 // Constants and helpers shared by the Playwright config and the specs. Waiting is done on state signals only.
-import { availableParallelism } from "node:os";
-import { basename } from "node:path";
+import { availableParallelism, tmpdir, userInfo } from "node:os";
+import { basename, isAbsolute, join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { measureContrast } from "./a11y-measure.mjs";
 import { GEOMETRY_TOLERANCE, OVERLAP_MIN, measureLayout } from "./layout-measure.mjs";
@@ -22,7 +22,7 @@ if (SUITE !== null && !SUITES.includes(SUITE)) throw new Error(`Unsupported DMS_
 export const ISOLATED_SUITES = new Set(["responsive"]);
 const CI_WORKER_CAP = Number(process.env.DMS_MANAGER_CI_WORKERS ?? 4);
 if (!Number.isInteger(CI_WORKER_CAP) || CI_WORKER_CAP < 1) throw new Error("DMS_MANAGER_CI_WORKERS must be a positive integer");
-/** More than one worker only on CI and only for an isolated suite; DMS_MANAGER_WORKERS pins a local demonstration of that suite. */
+/** More than one worker only for an isolated suite: on CI, or locally under tools/run-limited.sh (the worker count it measured from CPU, load and RAM). DMS_MANAGER_WORKERS pins a value. */
 export function workerLimit() {
 	const pinned = process.env.DMS_MANAGER_WORKERS;
 	if (pinned !== undefined) {
@@ -30,7 +30,10 @@ export function workerLimit() {
 		if (Number(pinned) > 1 && !(SUITE !== null && ISOLATED_SUITES.has(SUITE))) throw new Error("DMS_MANAGER_WORKERS above 1 needs DMS_MANAGER_SUITE of an isolated suite");
 		return Number(pinned);
 	}
-	return process.env.CI && SUITE !== null && ISOLATED_SUITES.has(SUITE) ? Math.min(CI_WORKER_CAP, availableParallelism()) : 1;
+	if (SUITE === null || !ISOLATED_SUITES.has(SUITE)) return 1;
+	if (process.env.CI) return Math.min(CI_WORKER_CAP, availableParallelism());
+	const budgeted = Number(process.env.DMS_MANAGER_TEST_WORKERS);
+	return process.env.DMS_MANAGER_RUN_LIMITED === "1" && Number.isInteger(budgeted) && budgeted > 0 ? budgeted : 1;
 }
 // Every engine gets its own server with in-memory state, so a spec that changes state (a password, a mailbox, the queue) in one
 // engine can never leak into the next. The first engine keeps PORT and PORT + 1; PORT + 2 belongs to the onboarding server.
@@ -47,8 +50,6 @@ export const useOwnServer = (server) => {
 	ownServer = server;
 };
 const currentServer = () => ownServer ?? serverOf(engineOfTest());
-export const CONTROL_PORT = serverOf(BROWSERS[0]).controlPort;
-export const BASE_URL = serverOf(BROWSERS[0]).baseUrl;
 // Resolves to the control port of the engine that runs the current test, so the specs interpolate it unchanged.
 export const CONTROL_URL = { toString: () => currentServer().controlUrl };
 export const DEMO_LOGIN = "browser-test-login-1";
@@ -66,7 +67,11 @@ export const serverEnv = (server) => ({
 	DMS_MANAGER_RATE_LIMIT_STATIC: "100000/60",
 });
 // Results and the stored session are kept per port, so two runs on different ports never delete each other's files.
-export const RESULTS_DIR = `test-results/e2e-${PORT}`;
+// CI keeps the repository layout its jobs upload; a local run writes below the temporary directory, never into the working tree.
+export const RESULTS_ROOT = process.env.DMS_MANAGER_E2E_RESULTS_DIR
+	?? (process.env.CI ? "test-results" : join(process.env.TMPDIR || tmpdir(), `dms-manager-e2e-${userInfo().uid}`));
+if (process.env.DMS_MANAGER_E2E_RESULTS_DIR !== undefined && !isAbsolute(RESULTS_ROOT)) throw new Error(`DMS_MANAGER_E2E_RESULTS_DIR must be an absolute path, got: ${RESULTS_ROOT}`);
+export const RESULTS_DIR = `${RESULTS_ROOT}/e2e-${PORT}`;
 // One stored session per engine, so the setup projects of different engines never overwrite each other.
 export const adminState = (engine) => `${RESULTS_DIR}/admin-session-${engine}.json`;
 export const WIDTHS = [360, 768, 1024, 1280, 1920];
@@ -104,6 +109,8 @@ export const TEXT = {
 /** Signs in through the login form; the session cookie stays in the browser context. */
 export async function signIn(page, name = "admin") {
 	await page.goto("/ui/login");
+	// WebKit applies autofocus after load and would move the focus away from a field that was filled meanwhile.
+	await expect(page.locator('input[name="name"]')).toBeFocused();
 	await page.locator('input[name="name"]').fill(name);
 	await page.locator('input[name="password"]').fill(DEMO_LOGIN);
 	await page.locator('form button[type="submit"]').click();
@@ -133,17 +140,29 @@ export async function setTheme(page, theme) {
 	await expect(root).toHaveAttribute("data-theme", theme);
 }
 
+/**
+ * Waits until a view finished loading late content: no pending-refresh container or page placeholder is left, nothing is marked
+ * busy, and the log tail left its connecting state. Global audits call it before measuring.
+ */
+export async function viewReady(page) {
+	await expect(page.locator("main#main-content")).toBeVisible();
+	await expect(page.locator("[data-pending-refresh], [data-pending-page], [aria-busy='true']")).toHaveCount(0);
+	await expect(page.locator("[data-logs-toggle][data-live-state='connecting']")).toHaveCount(0);
+}
+
 /** Waits until no finite animation or transition of the page is running, so a measurement never samples a fade or colour transition. */
 export async function animationsSettled(page) {
 	await expect
 		.poll(
 			() =>
-				page.evaluate(() =>
-					document
+				page.evaluate(async () => {
+					// A finished transition leaves the running state only on a rendering update, which WebKit skips while nothing is invalidated.
+					await new Promise((done) => requestAnimationFrame(done));
+					return document
 						.getAnimations()
 						.filter((animation) => animation.playState === "running" && Number.isFinite(animation.effect?.getComputedTiming().endTime))
-						.map((animation) => `${animation.animationName ?? animation.transitionProperty ?? "animation"} on ${animation.effect?.target?.tagName?.toLowerCase()}.${animation.effect?.target?.className}`),
-				),
+						.map((animation) => `${animation.animationName ?? animation.transitionProperty ?? "animation"} on ${animation.effect?.target?.tagName?.toLowerCase()}.${animation.effect?.target?.className}`);
+				}),
 			{ message: "animations still running" },
 		)
 		.toEqual([]);
@@ -175,6 +194,11 @@ export async function expectContrastTiers(page, root, label) {
 export async function resetServerState(request) {
 	const answer = await request.post(`${CONTROL_URL}/external/reset`);
 	expect(answer.ok(), "the test server reset to its baseline failed").toBe(true);
+}
+/** Gives the test server fresh request budgets (global per-group and per-route), so a test never depends on how many requests earlier tests sent. */
+export async function resetRateLimits(request) {
+	const answer = await request.post(`${CONTROL_URL}/external/limits`);
+	expect(answer.ok(), "resetting the rate limits of the test server failed").toBe(true);
 }
 /** Puts the signed-in user's stored theme back to the default choice, so a spec that picked a theme leaves no state behind. */
 export async function resetTheme(page) {
@@ -231,13 +255,20 @@ export async function reportScreenshot(page, options) {
 	await page.screenshot({ caret: "initial", ...options });
 	if (options?.path) await info.attach(basename(options.path), { path: options.path, contentType: "image/png" });
 }
-export function chartPointsReady(page, chart, expectedPoints) {
-	return expect
-		.poll(() => page.evaluate((selector) => window.Chart?.getChart(document.querySelector(selector))?.data.datasets[0].data.length ?? 0, chart))
+/** The series of the chart are loaded and drawn: dashboard-charts.js marks a container only after its chart.update(), and marks a failed load as empty. */
+export async function chartPointsReady(page, chart, expectedPoints, options) {
+	await expect
+		.poll(() => page.evaluate((selector) => {
+			const canvas = document.querySelector(selector);
+			const container = canvas?.closest("[data-chart]");
+			if (container && (!container.hasAttribute("data-chart-ready") || container.hasAttribute("data-chart-empty"))) return -1;
+			return window.Chart?.getChart(canvas)?.data.datasets[0].data.length ?? 0;
+		}, chart), options)
 		.toBe(expectedPoints);
+	await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(resolve)));
 }
 /** Optional dashboard tiles are hidden by default; the stored layout decides which of them the page renders. */
-export const OPTIONAL_TILES = ["spam-rate", "traffic-24h", "quota-usage"];
+export const OPTIONAL_TILES = ["spam-rate", "traffic-24h", "quota-usage", "dms-status"];
 export const DASHBOARD_LAYOUT_VERSION = 2;
 /** Shows exactly the given optional tiles through the layout API, the way a saved "Edit dashboard" session would. */
 export async function showOptionalTiles(page, ids = OPTIONAL_TILES) {
@@ -286,14 +317,19 @@ async function watchLiveRefresh(page) {
 	}, LIVE_HINTS);
 }
 /**
- * Waits until the page runs no XHR and no received live hint is still waiting for its coalesced refresh. A navigation before that
- * aborts the refresh, which WebKit reports as a page error (the timer fires between beforeunload and pagehide).
+ * Waits until the page runs no XHR, no received live hint is still waiting for its coalesced refresh and every shown chart finished
+ * loading its series (data-chart-ready or data-chart-empty). A navigation before that aborts the refresh (WebKit reports it as a
+ * page error, the timer fires between beforeunload and pagehide) or the chart fetch, which is no XHR.
  */
 export async function settled(page) {
 	if (page.url() === "about:blank" || !watchedLive.has(page)) return;
 	await page.waitForFunction(() => {
 		const state = window.__liveRefresh;
-		return !state || (state.inflight === 0 && state.hints.size === 0);
+		const charting = [...document.querySelectorAll("[data-chart]")].every((container) => (
+			!window.Chart || container.closest("[hidden]") || container.getClientRects().length === 0
+			|| container.hasAttribute("data-chart-ready") || container.hasAttribute("data-chart-empty")
+		));
+		return charting && (!state || (state.inflight === 0 && state.hints.size === 0));
 	});
 }
 /** `page.goto` that first lets the running live refreshes of the current page finish. */

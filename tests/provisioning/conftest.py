@@ -39,5 +39,6 @@ def isolated_installation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> No
     for module in (keys, master, prepare, cli):
         monkeypatch.setattr(module, "MANAGER_UID", os.getuid(), raising=False)
         monkeypatch.setattr(module, "MANAGER_GID", os.getgid(), raising=False)
+    monkeypatch.setattr(keys, "KEY_OWNER_UID", os.geteuid())
     if os.geteuid() != 0:
         monkeypatch.setattr(cli, "QUOTA_FILE_OWNER", os.geteuid())

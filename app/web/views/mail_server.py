@@ -30,11 +30,12 @@ from app.services.start_adoption import (
     is_start_setting,
     parse_wire_value,
 )
-from app.settings.registry import SettingType, UnknownSettingError
+from app.settings.registry import REPORT_ADDRESS_KEYS, REPORT_RECIPIENT_LIST_KEYS, SettingType, UnknownSettingError
 from app.web.setting_labels import setting_label
 from app.web.settings_area import AreaTile, stage_area
-from app.web.support import Ctx, FormValues, attempt, first, fragment, page, read_view
+from app.web.support import Ctx, FormValues, attempt, connected_read_error, first, fragment, page, read_view
 from app.web.support import draft as open_draft
+from app.web.views.mailboxes import require_connected
 
 router = APIRouter()
 BODY = "web/mail_server_settings.html"
@@ -55,12 +56,10 @@ SOURCE_TEXT = {
     "profile_fixed": "Fixed by the setup",
 }
 ADOPTION_TEXT = {
-    "recreate_pending": ("pending", "Recreate pending"),
-    "applied_unverified": ("applied_unknown", "Applied, not verified"),
+    "unknown": ("applied_unknown", "Unknown"),
     "effective": ("verified", "Effective"),
 }
 NOT_OBSERVABLE_NOTE = "The running mail server does not show this value."
-REPORT_TEXT = "Your report was recorded as reported by the operator, not proven. No state changed."
 
 
 @dataclass(frozen=True)
@@ -104,6 +103,8 @@ def display_label(key: str) -> str:
 def _format(kind: SettingType, value: Any) -> str:
     if kind is SettingType.BOOLEAN:
         return "Enabled" if value is True else "Disabled"
+    if isinstance(value, list):
+        return ", ".join(value) or "None"
     return str(value)
 
 
@@ -128,6 +129,14 @@ def _staged_text(setting: MailServerSetting) -> list[str]:
 
 
 def _range_hint(setting: MailServerSetting) -> str:
+    if setting.key in REPORT_RECIPIENT_LIST_KEYS:
+        return "Comma-separated lowercase e-mail addresses; leave empty for the default recipient."
+    if setting.key in REPORT_ADDRESS_KEYS:
+        return "One lowercase e-mail address."
+    if setting.type is SettingType.STRING_LIST:
+        return "Comma-separated lowercase domain names; leave empty for none."
+    if setting.key == "relay.default_host":
+        return "Host name or address with an optional port, such as [smtp.example.org]:587. No login is stored."
     if setting.type is not SettingType.INTEGER or setting.maximum is None:
         return ""
     return f"Whole number from {setting.minimum or '0'} to {setting.maximum}."
@@ -135,9 +144,19 @@ def _range_hint(setting: MailServerSetting) -> str:
 
 def _control_value(setting: MailServerSetting) -> Any:
     written = setting.states.written
-    if written.state is StateKind.KNOWN:
-        return written.value
-    return setting.default
+    value = written.value if written.state is StateKind.KNOWN else setting.default
+    # A list is edited as one comma-separated text; a missing value is an empty control.
+    return "" if value is None else _control_value_of(value)
+
+
+def _control_value_of(value: Any) -> Any:
+    return ", ".join(value) if isinstance(value, list) else value
+
+
+def _default_text(default: Any) -> str:
+    if isinstance(default, bool):
+        return str(default).lower()
+    return str(_control_value_of(default))
 
 
 def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> Row:
@@ -175,28 +194,32 @@ def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> R
         can_reset=allowed
         and (source in {"explicit_default", "user_override"} or states.desired.state is StateKind.KNOWN),
         control_value=_control_value(setting),
-        default_value_payload=json.dumps(
-            {setting.key: str(setting.default).lower() if isinstance(setting.default, bool) else str(setting.default)}
-        ),
-        can_set_default=allowed and setting.default is not None and _control_value(setting) != setting.default,
+        default_value_payload=json.dumps({setting.key: _default_text(setting.default)}),
+        can_set_default=allowed
+        and setting.default is not None
+        and _control_value(setting) != _control_value_of(setting.default),
         range_hint=_range_hint(setting),
         options=[(value, value) for value in setting.allowed_values or []],
     )
 
 
 def _context(ctx: Ctx) -> dict[str, Any]:
-    mail_server = get_mail_server(ctx.request, ctx.services)
-    settings, problem = read_view(lambda: mail_server.settings.settings(ctx.actor))
-    summary, summary_problem = read_view(lambda: mail_server.adoption.summary(ctx.actor))
+    connection = ctx.services.dms_connection()
     context: dict[str, Any] = {
         "base_url": BASE,
-        "problem": problem or summary_problem,
+        "connection": connection,
+        "problem": None,
         "groups": [],
         "writing": False,
-        "step": None,
-        "reported": None,
         "last_written_at": None,
     }
+    if not connection.connected:
+        # Every setting here is a DMS start setting: nothing is read or offered without a connection.
+        return context
+    mail_server = get_mail_server(ctx.request, ctx.services)
+    settings, problem = read_view(lambda: mail_server.settings.settings(ctx.actor), ctx.services.dms_connection)
+    summary, summary_problem = read_view(lambda: mail_server.adoption.summary(ctx.actor), ctx.services.dms_connection)
+    context["problem"] = connected_read_error(problem or summary_problem)
     if settings is None or summary is None:
         return context
     availability = {s.key: s for s in ctx.services.setting_statuses(ctx.actor)}
@@ -209,8 +232,6 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         for group in settings.groups
     ]
     context["writing"] = settings.writing or summary.writing
-    context["step"] = None if context["writing"] else summary.operator_step
-    context["reported"] = summary.reported_recreate
     context["last_written_at"] = summary.last_written_at
     return context
 
@@ -238,6 +259,8 @@ def _typed(definition: Any, raw: str) -> Any:
     text = raw.strip()
     if definition.type is SettingType.BOOLEAN and text in {"true", "false"}:
         return text == "true"
+    if definition.type is SettingType.STRING_LIST:
+        return [item.strip() for item in text.split(",") if item.strip()]
     return parse_wire_value(definition, raw)
 
 
@@ -277,6 +300,9 @@ def _area_tiles(ctx: Ctx, rows: list[Row]) -> list[AreaTile]:
 
 @router.post("/system/mail-server/groups/{group}")
 def stage_group(group: str, ctx: Ctx, values: FormValues) -> HTMLResponse:
+    refused = attempt(lambda: require_connected(ctx), "Staged", "", ctx.services.dms_connection)
+    if refused.kind != "success":
+        return fragment(ctx, BODY, refused, toast=True, **_context(ctx))
     rows = next((item["rows"] for item in _context(ctx)["groups"] if item["id"] == group), None)
     if rows is None:
         raise HTTPException(HTTPStatus.NOT_FOUND)
@@ -293,6 +319,7 @@ def stage_reset(ctx: Ctx, values: FormValues) -> HTMLResponse:
     refused: list[str] = []
 
     def work() -> str:
+        require_connected(ctx)
         _definition(ctx, key)
         try:
             ctx.services.staging.stage_reset(ctx.actor, open_draft(ctx).id, key)
@@ -301,14 +328,4 @@ def stage_reset(ctx: Ctx, values: FormValues) -> HTMLResponse:
             raise
         return f"Reset of {display_label(key)} to the DMS default staged."
 
-    return _answer(ctx, attempt(work, "Staged"), refused)
-
-
-@router.post("/system/mail-server/report-recreated")
-def report_recreated(ctx: Ctx) -> HTMLResponse:
-    def work() -> str:
-        get_mail_server(ctx.request, ctx.services).adoption.report_recreated(ctx.actor)
-        return REPORT_TEXT
-
-    notice = attempt(work, "Reported")
-    return fragment(ctx, BODY, notice, toast=True, **_context(ctx))
+    return _answer(ctx, attempt(work, "Staged", "", ctx.services.dms_connection), refused)

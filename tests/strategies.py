@@ -10,7 +10,14 @@ from __future__ import annotations
 
 from hypothesis import strategies as st
 
-from app.settings.registry import SettingDefinition, SettingType
+from app.settings.registry import (
+    KEY_RELAY_DEFAULT_HOST,
+    KEY_SRS_EXCLUDE_DOMAINS,
+    REPORT_ADDRESS_KEYS,
+    REPORT_RECIPIENT_LIST_KEYS,
+    SettingDefinition,
+    SettingType,
+)
 
 MAX_QUOTA = 2**50
 
@@ -23,12 +30,30 @@ catch_alls = st.builds("@{}".format, domains)
 alias_sources = st.one_of(addresses, catch_alls)
 patterns = st.from_regex(r"\^[a-z]{1,6}\.\*@[a-z]{2,8}\\\.org\$", fullmatch=True)
 target_lists = st.lists(addresses, min_size=0, max_size=4, unique=True)
+report_local_parts = st.from_regex(r"[a-z0-9][a-z0-9._+\-]{0,19}", fullmatch=True)
+report_addresses = st.builds("{}@{}".format, report_local_parts, domains)
+report_recipients = st.lists(report_addresses, min_size=1, max_size=3, unique=True)
+ports = st.integers(min_value=1, max_value=65535)
+relay_hosts = st.builds(
+    lambda host, bracketed, port: (f"[{host}]" if bracketed else host) + ("" if port is None else f":{port}"),
+    domains,
+    st.booleans(),
+    st.one_of(st.none(), ports),
+)
 
 _PLACEHOLDER_STRATEGIES = {
     "address": addresses,
     "alias": alias_sources,
     "domain": domains,
     "pattern": patterns,
+}
+
+
+# Settings whose strings or lists have a format of their own; any other string is free text.
+_STRING_STRATEGIES = {KEY_RELAY_DEFAULT_HOST: relay_hosts, **dict.fromkeys(REPORT_ADDRESS_KEYS, report_addresses)}
+_LIST_STRATEGIES = {
+    KEY_SRS_EXCLUDE_DOMAINS: st.lists(domains, min_size=1, max_size=3, unique=True),
+    **dict.fromkeys(REPORT_RECIPIENT_LIST_KEYS, report_recipients),
 }
 
 
@@ -42,9 +67,10 @@ def values_for(definition: SettingDefinition) -> st.SearchStrategy[object]:
         case SettingType.ENUM:
             return st.sampled_from(definition.allowed_values or [])
         case SettingType.STRING:
-            return st.text(alphabet="abcdef0123456789$./", min_size=1, max_size=40)
+            text = st.text(alphabet="abcdef0123456789$./", min_size=1, max_size=40)
+            return _STRING_STRATEGIES.get(definition.key, text)
         case SettingType.STRING_LIST:
-            return target_lists
+            return _LIST_STRATEGIES.get(definition.key, target_lists)
 
 
 def keys_for(definition: SettingDefinition) -> st.SearchStrategy[str]:

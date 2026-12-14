@@ -17,7 +17,7 @@ export default {
 		"function-disallowed-list": ["rgb", "rgba", "hsl", "hsla", "hwb", "lab", "lch", "oklab", "oklch"],
 		"declaration-property-value-disallowed-list": {
 			"font-family": ["/['\"]/", "/(^|[\\s,])(sans-serif|serif|monospace|system-ui)\\b/"],
-			"font-size": ["/^-?[\\d.]+(px|rem|em|pt)$/"],
+			"font-size": ["/^(?!1em$)-?[\\d.]+(px|rem|em|pt)$/"],
 			"z-index": ["/^-?\\d+$/"],
 			"box-shadow": ["/\\d/"],
 			"/^border(-[a-z]+)*-radius$/": [LENGTH_LITERAL],

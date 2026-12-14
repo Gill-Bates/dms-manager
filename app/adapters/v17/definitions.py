@@ -45,3 +45,23 @@ STARTING_PROPOSAL_ENV: dict[str, str] = {
 CORE_SERVICES = ("smtp", "submission", "imap")
 MONITORED_SERVICES = ("rspamd",)
 SERVICE_NAMES = ("smtp", "submission", *SERVICE_ENV)
+# Service to the Supervisord program of the pinned DMS 17.0.0 that runs it (the executor's DMS_PROGRAMS).
+SERVICE_PROGRAM: dict[str, str] = {
+    "rspamd": "rspamd",
+    "opendkim": "opendkim",
+    "opendmarc": "opendmarc",
+    "amavis": "amavis",
+    "postgrey": "postgrey",
+    "clamav": "clamav",
+    "fail2ban": "fail2ban",
+    "fetchmail": "fetchmail",
+    "getmail": "getmail",
+}
+# Services DMS does not run as a program of their own, to the program they run inside.
+SERVICE_PARENT_PROGRAM: dict[str, str] = {
+    "policyd_spf": "postfix",
+    "spamassassin": "amavis",
+    "pop3": "dovecot",
+    "managesieve": "dovecot",
+}
+PROGRAM_CHECK_PREFIX = "program:"

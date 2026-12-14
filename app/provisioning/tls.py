@@ -118,6 +118,44 @@ def validate_pair(cert_pem: bytes, key_pem: bytes, hostname: str, *, now: dateti
     )
 
 
+@dataclass(frozen=True)
+class PairObservation:
+    """Independent facts about an installed pair; None means unknown, never a fabricated valid."""
+
+    pair_valid: bool | None = None
+    hostname_match: bool | None = None
+    expired: bool | None = None
+    not_after: datetime | None = None
+    error: str | None = None
+
+
+def observe_pair(cert_pem: bytes, key_pem: bytes, hostname: str, *, now: datetime | None = None) -> PairObservation:
+    """Report pair validity, hostname coverage and expiry separately, without relying on error texts."""
+    moment = now or datetime.now(UTC)
+    try:
+        certificate = x509.load_pem_x509_certificate(cert_pem)
+    except ValueError:
+        return PairObservation(error="the certificate file is not a valid PEM certificate")
+    covered = _covers(certificate, hostname)
+    not_after = certificate.not_valid_after_utc
+    dates = {"hostname_match": covered, "expired": moment > not_after, "not_after": not_after}
+    try:
+        key = serialization.load_pem_private_key(key_pem, password=None)
+    except ValueError, TypeError:
+        return PairObservation(**dates, error="the key file is not a valid unencrypted PEM private key")
+    public = serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
+    if key.public_key().public_bytes(*public) != certificate.public_key().public_bytes(*public):
+        return PairObservation(pair_valid=False, **dates, error="the private key does not belong to the certificate")
+    error = None
+    if not covered:
+        error = f"the certificate has no subject alternative name for {hostname}"
+    elif moment < certificate.not_valid_before_utc:
+        # Not-yet-valid is neither expired nor usable, so expiry stays unknown for the consumers.
+        error = "the certificate is not yet valid"
+        dates["expired"] = None
+    return PairObservation(pair_valid=True, **dates, error=error)
+
+
 def _self_signed(certificate: x509.Certificate) -> bool:
     """Self-issued and verifiable with its own key; a matching name alone does not prove the signature."""
     if certificate.issuer != certificate.subject:

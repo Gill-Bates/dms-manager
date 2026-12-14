@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.v1.deps import ActorDep, ServicesDep, mark_simulated
 from app.api.v1.models import DigestBody, KeepDriftBody, RestoreBody
+from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.services.drift import (
     BaselinePreview,
     Deviation,
@@ -50,19 +51,19 @@ def initialize(body: DigestBody, services: ServicesDep, actor: ActorDep) -> Take
     return services.drift.confirm_initialization(actor, body.digest)
 
 
-@router.post("/adopt", summary="Adopt_Actual_State")
+@router.post("/adopt", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Adopt_Actual_State")
 def adopt(body: DigestBody, services: ServicesDep, actor: ActorDep) -> TakeoverResult:
     """Adopts the shown actual state as the new Desired_State without any DMS operation."""
     return services.drift.adopt_actual_state(actor, body.digest)
 
 
-@router.post("/keep", summary="Keep_Drift")
+@router.post("/keep", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Keep_Drift")
 def keep(body: KeepDriftBody, services: ServicesDep, actor: ActorDep) -> Deviation:
     """Records the deviation as known, with reason and actor."""
     return services.drift.keep_drift(actor, body.key, body.reason)
 
 
-@router.post("/restore", summary="Restore_Desired_State")
+@router.post("/restore", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], summary="Restore_Desired_State")
 def restore(body: RestoreBody, services: ServicesDep, actor: ActorDep) -> RestoreResult:
     """Stages a Change_Set that restores the Desired_State; the regular Apply executes it."""
     return services.drift.restore_desired_state(actor, body.keys)

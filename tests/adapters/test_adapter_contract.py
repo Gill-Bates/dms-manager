@@ -49,13 +49,12 @@ from app.adapters.contract import (
     VersionResult,
 )
 from app.adapters.registry import ADAPTER_FACTORIES
-from app.adapters.simulated import SimulatedDmsAdapter
 from app.adapters.v17 import MANAGED_FILES, DmsAdapterV17
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
 from app.config.volume import ManagedVolume
 from app.schemas.domain import ObservationState
 from app.settings.registry import ApplyClass, default_registry
-from tests.legacy_registry import legacy_registry
+from tests.fake_installer import attached
 from tests.strategies import addresses, domains, keys_for, values_for
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
@@ -93,9 +92,6 @@ VALID_PARAMETERS: dict[str, st.SearchStrategy[dict[str, Any]]] = {
     "set-alias": st.fixed_dictionaries({"source": addresses, "targets": st.lists(addresses, min_size=1, max_size=5)}),
     "delete-alias": st.fixed_dictionaries({"source": addresses}),
     "set-quota-target": st.fixed_dictionaries({"address": addresses, "limit_bytes": LIMITS}),
-    "export-deployment": st.fixed_dictionaries(
-        {"settings": st.fixed_dictionaries({"services.opendmarc.enabled": st.booleans()})}
-    ),
     "write-start-settings": st.just(
         {
             "settings": {"mail.message_size_limit": 5_000_000, "spam.greylisting.enabled": {"reset": True}},
@@ -134,6 +130,10 @@ def spy_executor(availability: Availability = Availability.AVAILABLE) -> tuple[O
 def names_parameter(error: ParameterError, offending: str) -> bool:
     """The error names the offending parameter, or the path below it for a nested value."""
     return error.parameter == offending or error.parameter.startswith(f"{offending}.")
+
+
+def operation(name: str) -> OperationDefinition:
+    return next(op for op in OPERATIONS if op.name == name)
 
 
 def call_for(definition: OperationDefinition, parameters: dict[str, Any], **overrides: Any) -> OperationCall:
@@ -237,8 +237,8 @@ def test_property_10_schema_conformity_alone_grants_no_execution(data: st.DataOb
 
 def test_unknown_capability_blocks_configuration_but_not_reads() -> None:
     executor, spy = spy_executor(Availability.UNKNOWN)
-    read = next(op for op in OPERATIONS if op.name == "list-mailboxes")
-    change = next(op for op in OPERATIONS if op.name == "create-mailbox")
+    read = operation("list-mailboxes")
+    change = operation("create-mailbox")
     executor.run(call_for(read, {}))
     assert spy.calls == 1
     answer = executor.run(call_for(change, {"address": "a@example.org", "password_hash": "x"}))
@@ -282,8 +282,8 @@ def _executor_with(handler: Any, *, timeout: float = 5.0, max_running: int = 8) 
     )
 
 
-CREATE = next(op for op in OPERATIONS if op.name == "create-mailbox")
-LIST = next(op for op in OPERATIONS if op.name == "list-mailboxes")
+CREATE = operation("create-mailbox")
+LIST = operation("list-mailboxes")
 CREATE_PARAMETERS = {"address": "a@example.org", "password_hash": "$6$salt$secrethash"}
 
 
@@ -454,7 +454,8 @@ def _adapter_of(name: str) -> Any:
     root = Path(tempfile.mkdtemp(prefix="dms-v17-property-"))
     _VOLUMES.append(root)
     return DmsAdapterV17(
-        ManagedVolume(root, MANAGED_FILES), version=lambda: VersionResult(version="17.0.0", confirmed=True)
+        attached(ManagedVolume(root, MANAGED_FILES), root),
+        version=lambda: VersionResult(version="17.0.0", confirmed=True),
     )
 
 
@@ -485,9 +486,9 @@ def test_property_2_translation_round_trip_for_every_readable_setting(
 
 @pytest.mark.parametrize("name", PROPERTY_2_NAMES)
 @EXAMPLES
-@given(address=addresses, limit=st.integers(min_value=1, max_value=2**40), flag=st.booleans(), data=st.data())
+@given(address=addresses, limit=st.integers(min_value=1, max_value=2**40), data=st.data())
 def test_property_2_values_written_by_operations_read_back_through_read_state(
-    name: str, address: str, limit: int, flag: bool, data: st.DataObject
+    name: str, address: str, limit: int, data: st.DataObject
 ) -> None:
     adapter = _adapter_of(name)
     source = f"x{address}"
@@ -496,16 +497,8 @@ def test_property_2_values_written_by_operations_read_back_through_read_state(
         ("create-mailbox", {"address": address, "password_hash": CREDENTIAL.get(name, "h"), "quota_bytes": limit}),
         ("set-alias", {"source": source, "targets": targets}),
     ]
-    if name != V17:
-        # No default-registry setting is a Container_Recreate setting any more; the export path needs the legacy one.
-        exporter = SimulatedDmsAdapter(registry=legacy_registry())
-        call = call_for(
-            next(op for op in OPERATIONS if op.name == "export-deployment"),
-            {"settings": {"services.opendmarc.enabled": flag}},
-        )
-        assert exporter.run_operation(call).status is OperationStatus.SUCCEEDED
     for operation_name, parameters in calls:
-        answer = adapter.run_operation(call_for(next(op for op in OPERATIONS if op.name == operation_name), parameters))
+        answer = adapter.run_operation(call_for(operation(operation_name), parameters))
         assert answer.status is OperationStatus.SUCCEEDED
     alias_key = f"alias.{source}.targets"
     keys = [f"mailbox.{address}.quota", f"mailbox.{address}.exists", alias_key]
@@ -526,11 +519,11 @@ def _start_adapter_of(name: str) -> tuple[Any, Path | None]:
     (root / START_VALUE_DIR).mkdir(mode=0o755)
     files = (*MANAGED_FILES, *(f"{START_VALUE_DIR}/{variable.name}" for variable in START_VARIABLES))
     version = VersionResult(version="17.0.0", confirmed=True)
-    return DmsAdapterV17(ManagedVolume(root, files), version=lambda: version), root
+    return DmsAdapterV17(attached(ManagedVolume(root, files), root), version=lambda: version), root
 
 
-def _run_start(adapter: Any, operation: str, parameters: dict[str, Any]) -> Any:
-    return adapter.run_operation(call_for(next(op for op in OPERATIONS if op.name == operation), parameters))
+def _run_start(adapter: Any, operation_name: str, parameters: dict[str, Any]) -> Any:
+    return adapter.run_operation(call_for(operation(operation_name), parameters))
 
 
 def test_property_2_start_variables_map_to_distinct_value_files() -> None:
@@ -650,7 +643,7 @@ def test_quota_limit_is_written_in_bytes(name: str, limit: int, text: str) -> No
 @pytest.mark.parametrize("name", ADAPTER_NAMES)
 def test_read_state_rejects_an_unregistered_key_as_a_parameter_error(name: str) -> None:
     adapter = ADAPTER_FACTORIES[name]()
-    read_state = next(op for op in OPERATIONS if op.name == "read-state")
+    read_state = operation("read-state")
     with pytest.raises(ParameterError, match=r"not\.a\.key"):
         adapter.run_operation(call_for(read_state, {"keys": ["spam.greylisting.enabled", "not.a.key"]}))
 
@@ -658,7 +651,7 @@ def test_read_state_rejects_an_unregistered_key_as_a_parameter_error(name: str) 
 @pytest.mark.parametrize("name", ADAPTER_NAMES)
 def test_read_state_answers_unknown_for_a_registered_key_without_an_actual_value(name: str) -> None:
     adapter = ADAPTER_FACTORIES[name]()
-    read_state = next(op for op in OPERATIONS if op.name == "read-state")
+    read_state = operation("read-state")
     answer = adapter.run_operation(call_for(read_state, {"keys": ["mailbox.a@example.org.quota"]}))
     assert answer.status is OperationStatus.SUCCEEDED
     assert answer.data[0].state is ObservationState.UNKNOWN
@@ -669,16 +662,17 @@ def test_a_write_that_timed_out_may_still_take_effect_and_the_result_says_undete
     applied = threading.Event()
 
     def blocked_write(_params: object) -> Any:
-        release.wait(timeout=5)
+        release.wait(timeout=30)
         applied.set()
         return {"applied": True}
 
-    answer = _executor_with(blocked_write, timeout=0.05).run(call_for(CREATE, CREATE_PARAMETERS))
+    # A zero limit times out at once: the handler stays blocked on the event until the test releases it.
+    answer = _executor_with(blocked_write, timeout=0).run(call_for(CREATE, CREATE_PARAMETERS))
     assert answer.status is OperationStatus.TIMED_OUT
     assert "undetermined" in answer.message
     assert not applied.is_set()
     release.set()
-    assert applied.wait(timeout=5)
+    assert applied.wait(timeout=30)
 
 
 PROTOCOL_IMPLEMENTATIONS = [

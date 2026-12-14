@@ -32,12 +32,16 @@ def ordered(placements: Sequence[Placement]) -> list[Placement]:
     return sorted(placements, key=lambda item: (item.y, item.x, 0 if item.hidden else 1, index.get(item.id, 0)))
 
 
+def _entry(item: Placement) -> Entry:
+    return Entry(item.id, item.w, item.h, item.hidden, item.x, item.y)
+
+
 def entries_of(placements: Sequence[Placement]) -> list[Entry]:
-    return [Entry(item.id, item.w, item.h, item.hidden, item.x, item.y) for item in ordered(placements)]
+    return [_entry(item) for item in ordered(placements)]
 
 
 def default_entries() -> list[Entry]:
-    return [Entry(item.id, item.w, item.h, item.hidden, item.x, item.y) for item in default_layout()]
+    return [_entry(item) for item in default_layout()]
 
 
 def hero_entries(entries: Sequence[Entry]) -> list[Entry]:

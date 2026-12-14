@@ -7,7 +7,7 @@
 // problems: keyboard, responsive and screen-reader behaviour stay with their own specs and the manual acceptance.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
-import { VIEWS, resetTheme, setTheme } from "./support.mjs";
+import { VIEWS, resetTheme, setTheme, viewReady } from "./support.mjs";
 
 const TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
@@ -17,22 +17,18 @@ test.afterEach(async ({ page }) => {
 });
 
 for (const theme of ["light", "dark"]) {
-	test(`no view has an axe WCAG A/AA violation in the ${theme} theme`, async ({ page }) => {
-		await page.goto("/ui/dashboard");
-		await setTheme(page, theme);
-		const findings = [];
-		let incomplete = 0;
-		// One audit over all views: the findings are collected and asserted once.
-		for (const [title, href] of VIEWS) {
+	// One test per view keeps each audit well inside the test budget; one audit over all views grows with the number of views.
+	for (const [title, href] of VIEWS) {
+		test(`${title} has no axe WCAG A/AA violation in the ${theme} theme`, async ({ page }) => {
+			await page.goto("/ui/dashboard");
+			await setTheme(page, theme);
 			await page.goto(href);
-			await expect(page.locator("main#main-content")).toBeVisible();
+			await viewReady(page);
 			const result = await new AxeBuilder({ page }).withTags(TAGS).analyze();
-			incomplete += result.incomplete.length;
-			for (const violation of result.violations) {
-				findings.push(`${title}: ${violation.id} (${violation.impact}) ${violation.nodes.map((node) => node.target.join(" ")).slice(0, 3).join(" | ")}`);
-			}
-		}
-		test.info().annotations.push({ type: "axe incomplete", description: `${incomplete} checks need a manual look (gradients, overlaps, unknown backgrounds)` });
-		expect(findings).toEqual([]);
-	});
+			// Incomplete checks need a manual look (gradients, overlaps, unknown backgrounds); they are attached, not failed.
+			const incomplete = result.incomplete.map((rule) => ({ view: title, theme, rule: rule.id, impact: rule.impact, targets: rule.nodes.slice(0, 3).map((node) => node.target.join(" ")) }));
+			await test.info().attach("axe-incomplete.json", { body: JSON.stringify(incomplete, null, 2), contentType: "application/json" });
+			expect(result.violations.map((violation) => `${violation.id} (${violation.impact}) ${violation.nodes.map((node) => node.target.join(" ")).slice(0, 3).join(" | ")}`)).toEqual([]);
+		});
+	}
 }

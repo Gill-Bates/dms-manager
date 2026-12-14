@@ -319,6 +319,16 @@
 }
 
 
+/* A wrapped record (DMS-RESP-004): the full value stays readable, the copy button stays at the first line. */
+.ui-input-group-top {
+  align-items: flex-start;
+}
+
+.ui-textarea-record {
+  overflow-wrap: anywhere;
+  resize: none;
+}
+
 .ui-input-group > :not(:first-child) {
   border-inline-start-width: 0;
   border-start-start-radius: 0;
@@ -333,6 +343,70 @@
 .ui-input-group > :focus-visible {
   position: relative;
   z-index: var(--z-raised);
+}
+
+/* Password field (DMS-FORM-004): one joined input-group row; a button that JavaScript has not enabled yet stays hidden. */
+.pw-group > button[hidden] {
+  display: none;
+}
+
+.pw-requirements {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-meta);
+}
+
+.pw-requirements .pw-requirements {
+  margin-block-start: var(--space-1);
+  padding-inline-start: var(--space-5);
+}
+
+.pw-req {
+  color: var(--color-text-muted);
+}
+
+.pw-req > .material-icons {
+  margin-inline-end: var(--space-2);
+  vertical-align: middle;
+  font-size: var(--font-size-body);
+}
+
+.pw-req[data-state="valid"],
+.pw-req[data-state="valid"] > .material-icons {
+  color: var(--color-success-fg);
+}
+
+.pw-req[data-state="invalid"],
+.pw-req[data-state="invalid"] > .material-icons {
+  color: var(--color-danger-fg);
+}
+
+.pw-details summary {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--color-text-muted);
+  font-size: var(--font-size-meta);
+  cursor: pointer;
+}
+
+.pw-details[data-state="valid"] > summary > span {
+  color: var(--color-success-fg);
+}
+
+.pw-details[data-state="invalid"] > summary > span {
+  color: var(--color-danger-fg);
+}
+
+.pw-details > summary > [data-req-summary-icon] {
+  font-size: var(--font-size-body);
+}
+
+.pw-details > .pw-requirements {
+  margin-block-start: var(--space-2);
 }
 
 .ui-check {
@@ -529,6 +603,10 @@
   align-content: start;
 }
 
+.tile-grid > .panel > .ui-card-header {
+  align-items: center;
+}
+
 @media (width > 48rem) {
   .tile-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -597,8 +675,31 @@
   line-height: var(--line-height-tight);
 }
 
-.ui-card-hero-link:hover .ui-metric-label {
-  text-decoration: underline;
+/* The whole hero card is the link target, so hover and keyboard focus lift the card instead of underlining text. */
+.ui-card-hero {
+  transition: transform var(--motion-lift) ease-out, box-shadow var(--motion-lift) ease-out;
+}
+
+@media (hover: hover) {
+  .ui-card-hero:has(> .ui-card-hero-link:hover) {
+    transform: translateY(-2px);
+    box-shadow: var(--shadow-overlay);
+  }
+}
+
+.ui-card-hero:has(> .ui-card-hero-link:focus-visible) {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-overlay);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ui-card-hero {
+    transition: none;
+  }
+
+  .ui-card-hero:has(> .ui-card-hero-link:is(:hover, :focus-visible)) {
+    transform: none;
+  }
 }
 
 .ui-card-hero .ui-metric-note {
@@ -718,6 +819,20 @@
   vertical-align: middle;
 }
 
+/* A bare link filling a cell is not an inline link in a sentence: it keeps the
+   24 px target (DMS-SIZE-004), --target-min on coarse pointers (DMS-SIZE-002). */
+.ui-table td > a:not([class]) {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 1.5rem;
+}
+
+@media (pointer: coarse) {
+  .ui-table td > a:not([class]) {
+    min-block-size: var(--target-min);
+  }
+}
+
 .ui-table th {
   background: var(--color-surface-muted);
   line-height: var(--line-height-tight);
@@ -729,7 +844,7 @@
 .ui-table th[scope="row"] {
   background: transparent;
   color: var(--color-text);
-  font-size: inherit;
+  font-size: var(--font-size-body);
 }
 
 /* Headers and row numbers of a table with disclosures keep their own width, so opening a row never squeezes them. */
@@ -1212,6 +1327,9 @@
 .log-lines {
   margin: 0;
   padding: var(--space-3);
+
+  /* Bootstrap's reboot makes every pre a scroll container; the registry lets log lines wrap instead. */
+  overflow: visible;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   font-family: var(--font-mono);

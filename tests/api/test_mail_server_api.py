@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Mail server settings routes: separate states, staging of a reset, adoption and the operator report."""
+"""Mail server settings routes: separate states, staging of a reset, adoption."""
 
 from __future__ import annotations
 
@@ -12,6 +12,7 @@ from http import HTTPStatus
 
 import pytest
 
+from app.adapters.base import OperationCall, OperationResult
 from app.auth.roles import Role
 from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT
 from tests.api.support import Api, ApiWorld, build_world
@@ -62,30 +63,16 @@ def test_the_mail_server_settings_are_grouped_with_decimal_string_limits(admin: 
     assert answer["writing"] is False
 
 
-def test_the_adoption_claims_no_recreation_and_a_report_changes_no_state(admin: Api) -> None:
-    before = admin.get("/mail-server/adoption").json()
-    assert before["recreate_evidence"] is None
-    assert before["reported_recreate"] is None
-    assert admin.post("/mail-server/adoption/report-recreated").status_code == HTTPStatus.OK
-    after = admin.get("/mail-server/adoption").json()
-    assert after["reported_recreate"]["note"] == "reported by the operator, not proven"
-    assert {k: v for k, v in after.items() if k != "reported_recreate"} == {
-        k: v for k, v in before.items() if k != "reported_recreate"
-    }
+def test_the_adoption_summary_names_no_operator_step_and_no_recreation(admin: Api) -> None:
+    adoption = admin.get("/mail-server/adoption").json()
+    assert not {"operator_step", "reported_recreate"} & set(adoption)
+    assert admin.post("/mail-server/adoption/report-recreated").status_code == HTTPStatus.NOT_FOUND
 
 
 def test_the_settings_status_names_group_value_source_and_adoption(admin: Api) -> None:
     entry = next(e for e in admin.get("/settings/status").json() if e["key"] == SIZE)
     assert entry["group"] == "delivery"
     assert {"value_source", "adoption"} <= set(entry)
-
-
-@pytest.mark.parametrize("user", ["viewer", "operator"])
-def test_a_role_without_apply_rights_cannot_report_a_recreation(world: ApiWorld, user: str) -> None:
-    viewer = world.signed_in(user)
-    assert viewer.post("/mail-server/adoption/report-recreated").status_code == HTTPStatus.FORBIDDEN
-    assert viewer.get("/mail-server/adoption").status_code == HTTPStatus.OK
-    assert viewer.get("/mail-server/adoption").json()["reported_recreate"] is None
 
 
 def test_a_viewer_cannot_stage_a_change_and_nothing_is_staged(world: ApiWorld) -> None:
@@ -112,7 +99,27 @@ def test_a_message_size_limit_of_zero_is_never_reported_as_effective(admin: Api)
     review_and_apply(admin, change_set)
     states = admin.get(f"/settings/{SIZE}/states").json()
     assert states["written"]["value"] == "0"
-    assert states["adoption"]["state"] == "applied_unverified"
+    assert states["adoption"]["state"] == "unknown"
+
+
+def test_an_unreadable_running_mail_server_leaves_the_applied_value_unknown(
+    world: ApiWorld, admin: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    initialize(admin)
+    change_set, _ = stage(admin, {"key": SIZE, "value": "52428800"})
+    original = world.adapter.run_operation
+
+    def unreadable(call: OperationCall) -> OperationResult:
+        if call.operation == "read-running-settings":
+            message = "probe failed"
+            raise OSError(message)
+        return original(call)
+
+    monkeypatch.setattr(world.adapter, "run_operation", unreadable)
+    review_and_apply(admin, change_set)
+    entry = admin.get("/mail-server/adoption").json()["settings"][SIZE]
+    assert entry["state"] == "unknown"
+    assert "could not be read" in entry["note"]
 
 
 def review_and_apply(api: Api, change_set: int) -> dict[str, object]:
@@ -136,15 +143,31 @@ def initialize(api: Api) -> None:
     assert api.post("/drift/initialize", {"digest": digest}).status_code == HTTPStatus.OK
 
 
-def test_a_verified_apply_lists_the_operator_step_and_a_reset_removes_the_value(admin: Api) -> None:
+def test_an_unreadable_running_state_leaves_an_applied_value_unknown_with_the_unreadable_note(
+    world: ApiWorld, admin: Api
+) -> None:
+    initialize(admin)
+    change_set, _ = stage(admin, {"key": SIZE, "value": "52428800"})
+    assert review_and_apply(admin, change_set)["status"] == "succeeded"
+    world.adapter.start.fail_running = True
+    unreadable = admin.get("/mail-server/adoption").json()["settings"][SIZE]
+    assert unreadable["state"] == "unknown"
+    assert "could not be read" in unreadable["note"]
+
+
+def test_a_verified_apply_runs_through_the_executor_and_is_effective_only_with_an_observation(admin: Api) -> None:
     initialize(admin)
     change_set, _ = stage(admin, {"key": SIZE, "value": "52428800"})
     outcome = review_and_apply(admin, change_set)
     assert outcome["status"] == "succeeded"
-    assert outcome["operator_steps"][0]["kind"] == "recreate_mail_server"
+    assert "operator_steps" not in outcome
+    # Only an observation of the running service makes the value effective, never the write alone.
     adoption = admin.get("/mail-server/adoption").json()
-    assert adoption["settings"][SIZE]["state"] == "recreate_pending"
-    assert adoption["operator_step"]["command"]
+    assert "operator_step" not in adoption
+    assert "operator_step" not in adoption["settings"][SIZE]
+    assert adoption["settings"][SIZE]["state"] == "effective"
+    assert "recreate_pending" not in str(adoption)
+    assert "applied_unverified" not in str(adoption)
     states = admin.get(f"/settings/{SIZE}/states").json()
     assert states["written"] == {"state": "known", "value": "52428800", "observed_at": None, "covers": None}
     assert states["value_source"] == "user_override"

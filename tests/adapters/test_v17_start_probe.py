@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import socket
 import threading
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from hypothesis import given, settings
@@ -214,6 +215,19 @@ def test_the_start_probe_and_the_smtp_check_share_one_conversation() -> None:
     now[0] = start_probe.REUSE_SECONDS + 0.1
     shared.read()
     assert converse.calls == SECOND_CONVERSATION
+
+
+def test_a_reused_conversation_reports_its_own_start_not_the_start_of_the_call() -> None:
+    now = [0.0]
+    converse = _Counter([GREETING + REPLY])
+    shared = start_probe.EhloConversation("mail.example.test", clock=lambda: now[0], converse=converse)
+    first = observe_message_size_limit("mail.example.test", conversation=shared)
+    now[0] = start_probe.REUSE_SECONDS - 0.5
+    later = datetime.now(UTC) + timedelta(seconds=3)
+    reused = observe_message_size_limit("mail.example.test", conversation=shared, clock=lambda: later)
+    assert converse.calls == 1
+    assert reused.started_at == first.started_at < later
+    assert reused.observed_at == first.observed_at < later
 
 
 def test_a_failed_conversation_is_shared_only_for_less_than_the_shortest_retry() -> None:

@@ -2,6 +2,8 @@
 ## Anti-Spam
 The *Anti-Spam* page has the tabs *Statistics*, *Filtering*, *Learning* and *Rules*. It shows the Rspamd statistics and stages the spam settings and two service switches.
 
+While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection (title, badge, the reason from the readiness check and the link to the next step) instead of service states and the *Rules* tab. *Stage changes* and the switches are disabled with that reason, and the server refuses a change posted anyway. Statistics from the manager's own metric history stay visible.
+
 On the *Filtering* and *Learning* tabs the settings are tiles in two columns (one column on a narrow screen). Switch the tiles you want to change and select *Stage changes* once at the end of the tab: all changed settings are staged together, and settings you did not touch are left alone. If nothing changed, nothing is staged.
 | Setting | Meaning |
 | --- | --- |
@@ -10,23 +12,29 @@ On the *Filtering* and *Learning* tabs the settings are tiles in two columns (on
 | `services.postgrey.enabled` | The separate Postgrey greylisting service, on the *Filtering* tab. It does not depend on Rspamd. |
 | `services.clamav.enabled` | ClamAV virus scanning (tile *Virus scanning*), on the *Filtering* tab. It does not depend on Rspamd. |
 
-All four are start settings: you recreate the mail server container after the apply with
-`docker compose up -d --force-recreate mailserver` in the `docker/` directory. A restart is not enough. See
-[Mail server settings](mail-server-settings.md) and [Settings that need a restart](changes-and-drift.md#settings-that-need-a-restart).
+All four are start settings: the executor applies them and restarts the affected services, and each counts as
+effective only when the running mail server confirms it. See
+[Mail server settings](mail-server-settings.md) and [Start settings](changes-and-drift.md#start-settings).
 The two spam settings need the Rspamd service and are refused while it is disabled. The other service switches and the
 DKIM signing engine are not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
 The *Rules* tab shows *Allow lists, block lists and scores* and *Filter rules* with the status *Not supported*; it has no controls. Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.
 ## Logs
 The *Logs* page shows the DMS log events in the categories SMTP, IMAP, Spam and Security, newest first. It reads the
-log directory described in [Mail log access](dashboard-metrics.md#mail-log-access).
+log directory described in [Mail log access](dashboard-metrics.md#mail-log-access). The manager checks at runtime
+whether `mail.log` is readable. The root bootstrap grants that read access automatically; while it is not readable, for
+example on a filesystem without ACL support, the page shows the reason instead of an empty list.
 
 - Each event is one row: the time (`HH:mm:ss` in the time zone of your browser), a badge with its type as text
-  (Success, Warning, Error or Info), a title and a short detail such as `imap-login · No authentication attempted`.
+  (Success, Warning, Error or Info), a title, the component and the client IP when the line has one. On a wide screen
+  the row is one line and long values are shortened with an ellipsis; on a narrow screen it shows the time, the badge
+  and the title only.
   A login that ended without any authentication attempt, for example a probe, is Info; only a failed authentication is
   a Warning.
-- Open a row to see its details: the full time, the component, the address and the log line itself. A line in a format
-  the page does not know is shown as the log line.
+- Open a row to see its details: the full time, the event, the detail such as `imap-login · No authentication
+  attempted`, the component, the address, the client and the log line itself. The country and network of the client IP
+  are shown once, next to the client. A line without a client IP shows them next to the IPs in the log line. A line in a
+  format the page does not know is shown as the log line.
 - Secrets in log lines, such as passwords, `AUTH` values and `Authorization` headers, are masked on the server before
   anything is shown.
 - Search, *Event type* and *Time range* filter on the server, so they cover more than the visible page. There is no
@@ -39,8 +47,35 @@ log directory described in [Mail log access](dashboard-metrics.md#mail-log-acces
   losing events. After an interrupted connection the list catches up once. The list keeps at most 500 rows; a screen
   reader gets a short summary at most every 15 seconds.
 - Reading the log requires the permission to view logs and the Operator role of the adapter, as for the API.
-- A missing or unreadable log source is shown as *Unavailable* or *Unreadable*, never as an empty list.
+- Without log access the adapter genuinely lacks, the page shows *Not supported* with its reason. A missing or unreadable log source of a connected mail server is shown as *Unknown* with its reason. None of them is shown as an empty list.
+- While the mail server is not connected, its version is not confirmed or no adapter fits, the page does not read the log. It shows the shared notice of the connection (for example *Mail server not connected* with *Unavailable*), the reason from the readiness check and the link to the next step.
+
 ## Services
-*System → Services* shows the services of the mail server with their observed state. A service switch that can be
-changed is a start setting and follows the recreate step described in [Mail server settings](mail-server-settings.md).
-The page only reads the switches; the row of a changeable service links to the *Anti-Spam* page, where it is staged.
+
+*System → Services* lists SMTP, Submission and the service switches of the mail server in a table with the columns
+*Service*, *Running*, *Last check* and *Details*. A line above the table counts the rows per state: *Active*,
+*Inactive* and *Unknown*, plus *Analyzing* while the first check of a service is still running.
+
+| Column | Shows |
+| --- | --- |
+| Running | The result of a check in the running container: *Active*, *Inactive*, *Unknown* or *Analyzing*. |
+| Last check | How long ago the check ran (seconds, minutes or hours). *No check yet* before the first result; *n/a* for a service without a runtime check (the cause is under *Details*). |
+| Details | The cause of the state, the value written to the start files, the default, who can change the switch and whether a change is staged. |
+
+Each row has the anchor `#service-<name>`, for example `#service-imap`; the dashboard Services widget links to it. While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection instead of the table, and the *System* page shows the same state in *DMS version*, *Compatibility*, *Configuration writes* and *Service health*. While the first read is outstanding all of them show *Analyzing*.
+
+A check that failed, is older than 2 minutes or is missing reads *Unknown*; the page never keeps the last *Active*
+value. SMTP, Submission, IMAP and Rspamd are checked over the network. ClamAV, Postgrey, OpenDKIM, OpenDMARC, Amavis,
+Fail2ban, Fetchmail and Getmail show the state Supervisord reports for their program in the container: a running program
+is *Active*, a stopped, exited or failed one is *Inactive* (the cause names the Supervisord state), and an answer that
+cannot be read is *Unknown*. A switch that is turned off therefore shows the observed state, normally *Inactive*, not a
+state taken from the start files. POP3, ManageSieve, SpamAssassin and the SPF policy service are not programs of their
+own (Dovecot, Amavis and Postfix run them): they show *Unknown* with the cause *Not observable* under *Details*.
+
+The table updates when the mail server pushes a change of a service state over the live connection (server-sent
+events). It starts no timer to poll. After the connection was lost and restored, the table reloads once. While the
+browser tab is hidden, updates wait until it is visible.
+
+A service switch that can be changed is a start setting and is applied as described in
+[Mail server settings](mail-server-settings.md). The page only reads the switches; the *Details* of a changeable
+service link to the *Anti-Spam* page, where it is staged (for users who may stage changes).

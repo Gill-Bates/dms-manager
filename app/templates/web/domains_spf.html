@@ -16,7 +16,9 @@
 {% endmacro %}
 {% set ov = spf_overview %}
 <div id="spf-panel" data-spf-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/spf-state", ov.domain, spf_wait, ov.state.value) }}{% endif %}>
-{% if not ov %}
+{% if not connection.connected %}
+  <div id="spf-connection-notice">{{ ui.connection_notice(connection) }}</div>
+{% elif not ov %}
   <section class="panel" aria-labelledby="spf-title">
     <h2 id="spf-title">SPF</h2>
     <p class="text-muted" data-spf-no-domain>No managed domain yet. Create a domain first, then its SPF record is checked here.</p>

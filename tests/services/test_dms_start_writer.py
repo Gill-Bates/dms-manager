@@ -9,9 +9,6 @@
 from __future__ import annotations
 
 import errno
-import json
-import os
-import shutil
 import stat
 import threading
 import time
@@ -34,14 +31,8 @@ from app.adapters.v17.start_set import (
 from app.adapters.version_declaration import REVIEWED_RELEASES, SHIPPED_RELEASE, load_shipped_release
 from app.config import volume as volume_module
 from app.config.volume import LockTimeoutError, ManagedVolume
-from app.provisioning.master import (
-    CREDENTIAL_FILE,
-    MASTER_USER,
-    MASTERS_FILE,
-    build_master,
-    store_secret,
-    verify_masters_file,
-)
+from app.executor_link import ExecutorError, ExecutorLink
+from app.provisioning.master import MASTERS_FILE
 from app.provisioning.tls import CERT_FILE, KEY_FILE, validate_pair
 from app.security.dms_password_hash import Sha512CryptHasher
 from app.services import dms_start_writer as writer_module
@@ -52,6 +43,7 @@ from app.services.dms_start_writer import (
     WriterDirectories,
     install_certificate,
 )
+from tests.executor_world import ExecutorWorld
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -62,6 +54,7 @@ CREDENTIAL = "Tr1cky-Postmaster-Pass"
 PREFIX = "{SHA512-CRYPT}"
 PRIVATE_MODE = 0o600
 PUBLIC_MODE = 0o644
+KEY_MODE = 0o400
 
 
 def make_plan(password_hash: str | None = None, *, self_signed: bool = True) -> StartPlan:
@@ -75,12 +68,14 @@ def make_plan(password_hash: str | None = None, *, self_signed: bool = True) -> 
 
 
 @pytest.fixture
-def dirs(tmp_path: Path) -> WriterDirectories:
-    for name in ("managed", "tls", "secrets", "config"):
-        (tmp_path / name).mkdir()
-    # dms-prepare generates the credential before the wizard runs; the manager only reads it.
-    store_secret(tmp_path / "secrets", build_master(), uid=os.getuid(), gid=os.getgid())
-    return WriterDirectories(tmp_path / "managed", tmp_path / "tls", tmp_path / "secrets", tmp_path / "config")
+def dirs(executor_world: ExecutorWorld) -> WriterDirectories:
+    root = executor_world.root
+    return WriterDirectories(executor_world.paths.managed_dir, root / "tls", root / "secrets", root / "config")
+
+
+@pytest.fixture
+def staging(executor_world: ExecutorWorld) -> Path:
+    return executor_world.link.staging_dir
 
 
 def test_the_wizard_password_works_for_the_written_account(dirs: WriterDirectories) -> None:
@@ -90,7 +85,7 @@ def test_the_wizard_password_works_for_the_written_account(dirs: WriterDirectori
     assert sha512_crypt.verify(CREDENTIAL, entry.password_hash.removeprefix(PREFIX))
 
 
-def test_write_and_remove_wait_for_the_volume_lock_and_fail_cleanly_when_it_stays_taken(
+def test_write_waits_for_the_volume_lock_and_fails_cleanly_when_it_stays_taken(
     dirs: WriterDirectories,
 ) -> None:
     plan = make_plan()
@@ -99,14 +94,9 @@ def test_write_and_remove_wait_for_the_volume_lock_and_fail_cleanly_when_it_stay
     writer = DmsStartWriter(dirs, volume=ManagedVolume(dirs.managed, (), lock_timeout=0.1))
     value_dir = dirs.managed / START_VALUE_DIR
     before = {path.name: path.read_text() for path in value_dir.iterdir()}
-    with other.lock():
-        with pytest.raises(StartWriteError, match="could not be locked"):
-            writer.write(plan)
-        with pytest.raises(StartWriteError, match="could not be locked"):
-            writer.remove_value_files()
+    with other.lock(), pytest.raises(StartWriteError, match="could not be locked"):
+        writer.write(plan)
     assert {path.name: path.read_text() for path in value_dir.iterdir()} == before
-    writer.remove_value_files()
-    assert list(value_dir.iterdir()) == []
 
 
 def test_the_writer_holds_the_volume_lock_while_it_writes(dirs: WriterDirectories) -> None:
@@ -125,7 +115,7 @@ def test_the_writer_holds_the_volume_lock_while_it_writes(dirs: WriterDirectorie
     assert seen == [True]
 
 
-def test_after_the_setup_is_completed_no_start_value_file_is_written_or_removed(dirs: WriterDirectories) -> None:
+def test_after_the_setup_is_completed_no_start_value_file_is_written(dirs: WriterDirectories) -> None:
     plan = make_plan()
     DmsStartWriter(dirs).write(plan)
     value_dir = dirs.managed / START_VALUE_DIR
@@ -133,8 +123,6 @@ def test_after_the_setup_is_completed_no_start_value_file_is_written_or_removed(
     done = DmsStartWriter(dirs, setup_completed=lambda: True)
     with pytest.raises(StartWriteError, match="setup is completed"):
         done.write(make_plan())
-    with pytest.raises(StartWriteError, match="setup is completed"):
-        done.remove_value_files()
     assert {path.name: path.read_text() for path in value_dir.iterdir()} == before
 
 
@@ -155,50 +143,17 @@ def test_the_self_signed_certificate_fits_the_host_and_the_key_stays_private(dir
     DmsStartWriter(dirs).write(make_plan())
     assert dirs.tls is not None
     validate_pair((dirs.tls / CERT_FILE).read_bytes(), (dirs.tls / KEY_FILE).read_bytes(), HOSTNAME)
-    assert stat.S_IMODE((dirs.tls / KEY_FILE).stat().st_mode) == PRIVATE_MODE
+    assert stat.S_IMODE((dirs.tls / KEY_FILE).stat().st_mode) == KEY_MODE
 
 
-def _secrets_snapshot(directory: Path) -> dict[str, tuple[bytes, int]]:
-    return {item.name: (item.read_bytes(), item.stat().st_mtime_ns) for item in directory.iterdir()}
-
-
-def test_the_wizard_installs_the_hash_of_exactly_the_prepared_credential(dirs: WriterDirectories) -> None:
+def test_the_writer_never_writes_the_master_file_or_touches_the_credential(dirs: WriterDirectories) -> None:
     assert dirs.manager_secrets is not None
-    before = _secrets_snapshot(dirs.manager_secrets)
-    prepared = json.loads((dirs.manager_secrets / CREDENTIAL_FILE).read_text())
-    plan = make_plan()
-    DmsStartWriter(dirs).write(plan)
-    DmsStartWriter(dirs).write(plan)
-    assert prepared["username"] == MASTER_USER
-    assert verify_masters_file((dirs.managed / MASTERS_FILE).read_bytes(), prepared["password"])
-    # Nothing is generated or written into the secrets directory by the manager.
-    assert _secrets_snapshot(dirs.manager_secrets) == before
-
-
-def test_a_missing_or_unusable_prepared_credential_stops_the_activation_with_a_recovery_hint(
-    dirs: WriterDirectories,
-) -> None:
-    assert dirs.manager_secrets is not None
-    path = dirs.manager_secrets / CREDENTIAL_FILE
-    plan = make_plan()
-    for damage in (path.unlink, lambda: (path.write_text("not json"), path.chmod(0o440))):
-        damage()
-        with pytest.raises(StartWriteError, match="dms-prepare generates it"):
-            DmsStartWriter(dirs).write(plan)
-        assert not (dirs.managed / MASTERS_FILE).exists()
-        assert not (dirs.managed / START_VALUE_DIR).exists()
-        assert [item.name for item in dirs.manager_secrets.iterdir()] in ([], [CREDENTIAL_FILE])
-
-
-def test_an_existing_foreign_master_account_is_refused_and_never_changed(dirs: WriterDirectories) -> None:
-    foreign = build_master().masters_file
-    dirs.managed.mkdir(exist_ok=True)
-    (dirs.managed / MASTERS_FILE).write_bytes(foreign)
-    (dirs.managed / MASTERS_FILE).chmod(PUBLIC_MODE)
-    with pytest.raises(StartWriteError, match="master entry that does not match"):
-        DmsStartWriter(dirs).write(make_plan())
-    assert (dirs.managed / MASTERS_FILE).read_bytes() == foreign
-    assert not (dirs.managed / START_VALUE_DIR).exists()
+    before = {item.name: (item.read_bytes(), item.stat().st_mtime_ns) for item in dirs.manager_secrets.iterdir()}
+    DmsStartWriter(dirs).write(make_plan())
+    assert not (dirs.managed / MASTERS_FILE).exists()
+    assert {
+        item.name: (item.read_bytes(), item.stat().st_mtime_ns) for item in dirs.manager_secrets.iterdir()
+    } == before
 
 
 def test_the_config_root_links_every_managed_file(dirs: WriterDirectories) -> None:
@@ -208,14 +163,14 @@ def test_the_config_root_links_every_managed_file(dirs: WriterDirectories) -> No
         assert (dirs.config / name).readlink().as_posix() == f"managed/{name}"
 
 
-def test_a_repeated_write_keeps_account_certificate_and_master(dirs: WriterDirectories) -> None:
+def test_a_repeated_write_keeps_account_and_certificate(dirs: WriterDirectories) -> None:
     writer = DmsStartWriter(dirs)
     plan = make_plan()
     writer.write(plan)
     assert dirs.tls is not None
-    before = [(dirs.tls / KEY_FILE).read_bytes(), (dirs.managed / MASTERS_FILE).read_bytes()]
+    before = (dirs.tls / KEY_FILE).read_bytes()
     writer.write(plan)
-    assert [(dirs.tls / KEY_FILE).read_bytes(), (dirs.managed / MASTERS_FILE).read_bytes()] == before
+    assert (dirs.tls / KEY_FILE).read_bytes() == before
     assert len(ACCOUNTS_FORMAT.parse((dirs.managed / "postfix-accounts.cf").read_text()).entries) == 1
 
 
@@ -235,15 +190,47 @@ def test_other_accounts_stay_when_the_postmaster_is_added(dirs: WriterDirectorie
     assert [entry.address for entry in entries] == ["alice@acme-corp.de", ADDRESS]
 
 
-def test_the_postmaster_account_file_is_private_when_created_and_when_extended(dirs: WriterDirectories) -> None:
+def test_the_postmaster_goes_through_the_executor_install(
+    dirs: WriterDirectories, executor_world: ExecutorWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[tuple[str, bool]] = []
+    real_call = ExecutorLink.call
+
+    def recording_call(link: ExecutorLink, operation: str, *args: object, **kwargs: object) -> object:
+        if operation == "install-managed":
+            staged = link.managed_staging_dir / "postfix-accounts.cf"
+            calls.append((operation, ADDRESS in staged.read_text()))
+        return real_call(link, operation, *args, **kwargs)
+
+    monkeypatch.setattr(ExecutorLink, "call", recording_call)
+    DmsStartWriter(dirs).write(make_plan())
+    assert calls == [("install-managed", True)]
+    assert ADDRESS in (dirs.managed / "postfix-accounts.cf").read_text()
+    assert not list(executor_world.link.managed_staging_dir.iterdir())
+
+
+def test_a_refused_install_fails_the_write_and_leaves_the_live_file_untouched(
+    dirs: WriterDirectories, monkeypatch: pytest.MonkeyPatch
+) -> None:
     path = dirs.managed / "postfix-accounts.cf"
-    DmsStartWriter(dirs).write(make_plan())
-    assert path.stat().st_mode & 0o777 == PRIVATE_MODE
-    path.unlink()
     path.write_text(f"alice@acme-corp.de|{PREFIX}$6$salt$hash\n")
-    path.chmod(0o644)
-    DmsStartWriter(dirs).write(make_plan())
-    assert path.stat().st_mode & 0o777 == PRIVATE_MODE
+    before = path.read_bytes()
+
+    def refuse(_link: ExecutorLink, _name: str) -> dict[str, object]:
+        message = "refused for the test"
+        raise ExecutorError(message)
+
+    monkeypatch.setattr("app.services.dms_start_writer.install_managed", refuse)
+    with pytest.raises(StartWriteError, match="not installed: refused for the test"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert path.read_bytes() == before
+
+
+def test_a_missing_managed_file_fails_without_being_created(dirs: WriterDirectories) -> None:
+    (dirs.managed / "postfix-virtual.cf").unlink()
+    with pytest.raises(StartWriteError, match=r"postfix-virtual\.cf is missing.*restart the container"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert not (dirs.managed / "postfix-virtual.cf").exists()
 
 
 def _accounts_of_size(size: int) -> bytes:
@@ -272,9 +259,28 @@ def test_an_oversized_account_file_is_refused_and_stays_byte_identical(dirs: Wri
     assert path.read_bytes() == original
 
 
+@pytest.mark.parametrize("kind", ["regular-file", "foreign-link"])
+def test_a_foreign_config_entry_is_refused_before_the_setup_is_marked(
+    kind: str, dirs: WriterDirectories, executor_world: ExecutorWorld, tmp_path: Path
+) -> None:
+    assert dirs.config is not None
+    stale = dirs.config / "postfix-accounts.cf"
+    if kind == "regular-file":
+        stale.write_text("old@acme-corp.de|{SHA512-CRYPT}$6$x$y\n")
+    else:
+        stale.symlink_to(tmp_path / "elsewhere")
+    with pytest.raises(StartWriteError, match=r"postfix-accounts\.cf"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert stale.is_symlink() == (kind == "foreign-link")
+    assert not executor_world.link.setup_marker.exists()
+    assert executor_world.supervisor.starts == 0
+    assert not (dirs.config / MASTERS_FILE).is_symlink()
+
+
 def test_a_symlinked_target_is_refused_and_left_alone(dirs: WriterDirectories, tmp_path: Path) -> None:
     outside = tmp_path / "outside"
     outside.write_text("keep")
+    (dirs.managed / "postfix-accounts.cf").unlink()
     (dirs.managed / "postfix-accounts.cf").symlink_to(outside)
     with pytest.raises(StartWriteError, match="symbolic link"):
         DmsStartWriter(dirs).write(make_plan())
@@ -289,9 +295,7 @@ def test_a_foreign_writable_target_is_refused(dirs: WriterDirectories) -> None:
         DmsStartWriter(dirs).write(make_plan())
 
 
-def _plant_timezone_target(dirs: WriterDirectories, kind: str, tmp_path: Path) -> Path:
-    directory = dirs.managed / START_VALUE_DIR
-    directory.mkdir()
+def _plant_timezone_target(directory: Path, kind: str, tmp_path: Path) -> Path:
     target = directory / "TZ"
     if kind == "symlink":
         outside = tmp_path / "outside-tz"
@@ -314,15 +318,16 @@ def _plant_timezone_target(dirs: WriterDirectories, kind: str, tmp_path: Path) -
         ("foreign-writable", "writable by group or others"),
     ],
 )
-def test_an_unsafe_timezone_value_file_is_refused_and_left_alone(
-    dirs: WriterDirectories, tmp_path: Path, kind: str, message: str
+def test_an_unsafe_staged_timezone_file_is_refused_and_left_alone(
+    dirs: WriterDirectories, staging: Path, tmp_path: Path, kind: str, message: str
 ) -> None:
-    protected = _plant_timezone_target(dirs, kind, tmp_path)
+    protected = _plant_timezone_target(staging, kind, tmp_path)
     before = protected.read_text() if protected.is_file() else None
     with pytest.raises(StartWriteError, match=message):
         DmsStartWriter(dirs).write(make_plan())
     assert (protected.read_text() if protected.is_file() else None) == before
-    assert not (dirs.managed / START_VALUE_DIR / "OVERRIDE_HOSTNAME").exists()
+    assert not (staging / "OVERRIDE_HOSTNAME").exists()
+    assert _value_files(dirs) == set()
 
 
 def test_a_start_plan_with_another_timezone_writes_no_value_file(dirs: WriterDirectories) -> None:
@@ -336,7 +341,7 @@ def test_a_start_plan_with_another_timezone_writes_no_value_file(dirs: WriterDir
     )
     with pytest.raises(StartWriteError, match="TZ must be Etc/UTC"):
         DmsStartWriter(dirs).write(bad)
-    assert not (dirs.managed / START_VALUE_DIR / "TZ").exists()
+    assert "TZ" not in _value_files(dirs)
 
 
 def test_a_missing_tls_mount_names_the_cause(dirs: WriterDirectories) -> None:
@@ -371,13 +376,14 @@ def test_the_commit_order_puts_the_hostname_last_whatever_the_insertion_order() 
         assert len(order) == len(variant)
 
 
-def test_an_interruption_never_leaves_a_hostname_with_missing_dependencies(
-    dirs: WriterDirectories, monkeypatch: pytest.MonkeyPatch
+def test_an_interruption_never_stages_a_hostname_with_missing_dependencies(
+    dirs: WriterDirectories, staging: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     plan = make_plan()
     total = len(plan.variables)
     for position in range(total):
-        shutil.rmtree(dirs.managed / START_VALUE_DIR, ignore_errors=True)
+        for leftover in staging.iterdir():
+            leftover.unlink()
         calls = 0
 
         def fail_at_position(*_args: object, _position: int = position) -> None:
@@ -386,14 +392,17 @@ def test_an_interruption_never_leaves_a_hostname_with_missing_dependencies(
             if calls > _position:
                 raise OSError(errno.EIO, "injected interruption")
 
+        active_before = _value_files(dirs)
         with monkeypatch.context() as patch:
             patch.setattr(writer_module.Path, "replace", _fail_value_rename(fail_at_position))
             with pytest.raises(StartWriteError):
                 DmsStartWriter(dirs).write(plan)
-        present = _value_files(dirs)
+        present = {path.name for path in staging.iterdir()}
         assert "OVERRIDE_HOSTNAME" not in present
-        assert len(present - {"OVERRIDE_HOSTNAME"}) == position
-        assert not [p for p in (dirs.managed / START_VALUE_DIR).iterdir() if p.name.endswith(".tmp")]
+        assert len(present) == position
+        assert not [name for name in present if name.endswith(".tmp")]
+        # The executor was never asked, so the active values stay as they were.
+        assert _value_files(dirs) == active_before
         DmsStartWriter(dirs).write(plan)
         assert _value_files(dirs) == set(plan.variables)
         assert _hostname_file(dirs).read_text() == HOSTNAME
@@ -430,33 +439,43 @@ def test_every_write_commits_the_hostname_file_last_also_when_it_is_replaced(
         assert set(replaced) == set(plan.variables)
 
 
-def test_a_supplied_pair_is_installed_atomically_with_private_key_modes(dirs: WriterDirectories) -> None:
+def test_a_supplied_pair_is_installed_by_the_executor_with_root_only_key(
+    dirs: WriterDirectories, executor_world: ExecutorWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
     assert dirs.tls is not None
+    staged_key_modes: list[int] = []
+    real_call = ExecutorLink.call
+
+    def recording_call(link: ExecutorLink, operation: str, *args: object, **kwargs: object) -> object:
+        if operation == "install-tls":
+            staged_key_modes.append((link.tls_staging_dir / KEY_FILE).stat().st_mode & 0o777)
+        return real_call(link, operation, *args, **kwargs)
+
+    monkeypatch.setattr(ExecutorLink, "call", recording_call)
     cert_pem, key_pem = writer_module.generate_self_signed(HOSTNAME)
-    install_certificate(dirs.tls, cert_pem.decode(), key_pem.decode())
-    assert (dirs.tls / KEY_FILE).stat().st_mode & 0o777 == PRIVATE_MODE
+    install_certificate(cert_pem.decode(), key_pem.decode())
+    assert (dirs.tls / KEY_FILE).stat().st_mode & 0o777 == KEY_MODE
     assert (dirs.tls / CERT_FILE).stat().st_mode & 0o777 == PUBLIC_MODE
     assert not validate_pair((dirs.tls / CERT_FILE).read_bytes(), (dirs.tls / KEY_FILE).read_bytes(), HOSTNAME).expired
     assert not [path for path in dirs.tls.iterdir() if path.name.endswith(".tmp")]
+    assert staged_key_modes == [PRIVATE_MODE]
+    assert not list(executor_world.paths.tls_staging.iterdir())
 
 
-def test_installing_over_a_symlink_is_refused_and_leaves_the_target_alone(
-    dirs: WriterDirectories, tmp_path: Path
-) -> None:
+def test_an_unreadable_pair_is_refused_before_anything_is_staged(dirs: WriterDirectories) -> None:
     assert dirs.tls is not None
-    outside = tmp_path / "elsewhere"
-    outside.write_text("keep")
-    (dirs.tls / KEY_FILE).symlink_to(outside)
-    cert_pem, key_pem = writer_module.generate_self_signed(HOSTNAME)
-    with pytest.raises(StartWriteError):
-        install_certificate(dirs.tls, cert_pem.decode(), key_pem.decode())
-    assert outside.read_text() == "keep"
-    assert not (dirs.tls / CERT_FILE).exists()
+    with pytest.raises(StartWriteError, match="cannot be read"):
+        install_certificate("x", "y")
+    assert not list(dirs.tls.iterdir())
 
 
-def test_installing_without_a_tls_mount_names_the_cause() -> None:
-    with pytest.raises(StartWriteError, match="no TLS directory"):
-        install_certificate(None, "x", "y")
+def test_a_refused_installation_by_the_executor_is_reported_and_installs_nothing(dirs: WriterDirectories) -> None:
+    assert dirs.tls is not None
+    cert_pem, _ = writer_module.generate_self_signed(HOSTNAME)
+    _, other_key = writer_module.generate_self_signed(HOSTNAME)
+    with pytest.raises(StartWriteError, match="does not belong"):
+        install_certificate(cert_pem.decode(), other_key.decode())
+    assert not list(dirs.tls.iterdir())
 
 
 def test_a_writer_waits_for_a_volume_user_in_another_thread_and_writes_after_the_release(
@@ -483,9 +502,76 @@ def test_a_writer_waits_for_a_volume_user_in_another_thread_and_writes_after_the
         thread.start()
         # The writer only polls for the lock after it failed to take it: the signal proves it is waiting.
         assert polling.wait(timeout=10)
-        assert not (dirs.managed / START_VALUE_DIR).exists()
+        assert _value_files(dirs) == set()
         assert finished == []
     thread.join(timeout=30)
     assert not thread.is_alive()
     assert finished == ["written"]
     assert {path.name for path in (dirs.managed / START_VALUE_DIR).iterdir()} == set(plan.variables)
+
+
+def test_the_wizard_stages_the_values_and_never_writes_into_managed_start(
+    dirs: WriterDirectories, executor_world: ExecutorWorld
+) -> None:
+    before_apply: dict[str, list[str]] = {}
+
+    def snapshot() -> None:
+        before_apply["active"] = sorted(_value_files(dirs))
+        before_apply["staging"] = sorted(path.name for path in executor_world.link.staging_dir.iterdir())
+
+    executor_world.executor.after_read = snapshot
+    DmsStartWriter(dirs).write(make_plan())
+    # When the executor has read the staged files, the wizard has put nothing into the active directory yet.
+    assert before_apply["active"] == []
+    assert "OVERRIDE_HOSTNAME" in before_apply["staging"]
+    assert _hostname_file(dirs).read_text() == HOSTNAME
+    assert (dirs.managed / "start" / "TZ").read_text() == "Etc/UTC"
+    assert (dirs.managed / "postfix-accounts.cf").is_file()
+
+
+def test_the_staged_names_are_the_value_file_names_of_the_adapter(
+    dirs: WriterDirectories, executor_world: ExecutorWorld
+) -> None:
+    DmsStartWriter(dirs).write(make_plan())
+    staged = {path.name for path in executor_world.link.staging_dir.iterdir()}
+    assert staged == _value_files(dirs)
+    assert START_VALUE_DIR not in staged
+
+
+def test_the_setup_marker_and_the_dms_start_follow_a_successful_write(
+    dirs: WriterDirectories, executor_world: ExecutorWorld
+) -> None:
+    assert not executor_world.link.setup_marker.exists()
+    writer, plan = DmsStartWriter(dirs), make_plan()
+    writer.write(plan)
+    writer.write(plan)
+    assert executor_world.link.setup_marker.is_file()
+    assert executor_world.supervisor.starts == 1
+
+
+def test_no_setup_marker_when_the_executor_cannot_be_reached(
+    dirs: WriterDirectories, executor_world: ExecutorWorld
+) -> None:
+    executor_world.stop()
+    with pytest.raises(StartWriteError, match="not reachable"):
+        DmsStartWriter(dirs).write(make_plan())
+    assert not executor_world.link.setup_marker.exists()
+    assert executor_world.supervisor.starts == 0
+
+
+def test_no_setup_marker_when_the_executor_refuses_a_value(
+    dirs: WriterDirectories, executor_world: ExecutorWorld
+) -> None:
+    plan = make_plan()
+    refused = StartPlan(
+        variables={**plan.variables, "LOGROTATE_INTERVAL": "hourly"},
+        hostname=plan.hostname,
+        postmaster_address=plan.postmaster_address,
+        postmaster_hash=plan.postmaster_hash,
+        self_signed=plan.self_signed,
+    )
+    with pytest.raises(StartWriteError):
+        DmsStartWriter(dirs).write(refused)
+    assert not executor_world.link.setup_marker.exists()
+    assert _value_files(dirs) == set()
+    assert executor_world.supervisor.starts == 0

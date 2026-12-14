@@ -589,6 +589,21 @@ def test_the_lock_holds_for_the_full_window_after_the_fifth_failure(world: World
     assert world.auth.login("carol", GOOD_LOGIN, source_ip=IP).principal.name == "carol"
 
 
+def test_a_login_keeps_attempts_for_the_configured_retention_and_drops_older_ones(world: World) -> None:
+    world.add_user("carol", "operator")
+    failing_logins(world, "carol", 1)
+    world.database.execute(
+        "INSERT INTO settings_values (key, value, updated_at) VALUES (?, ?, ?)",
+        (service.SETTING_LOGIN_ATTEMPT_DAYS, "30", "2026-11-27T12:00:00+00:00"),
+    )
+    world.clock.advance(days=20)
+    world.login("carol")
+    assert world.database.query_one("SELECT COUNT(*) AS n FROM login_attempts WHERE success = 0")["n"] > 0
+    world.clock.advance(days=20)
+    world.login("carol")
+    assert world.database.query_one("SELECT COUNT(*) AS n FROM login_attempts WHERE success = 0")["n"] == 0
+
+
 def test_rejected_attempts_during_the_lock_do_not_extend_it(world: World) -> None:
     world.add_user("carol", "operator")
     failing_logins(world, "carol", THRESHOLD)
@@ -633,11 +648,47 @@ def test_failures_older_than_the_window_do_not_add_up(world: World) -> None:
 def test_failures_from_one_address_lock_that_address_for_every_account(world: World) -> None:
     world.add_user("carol", "operator")
     for index in range(THRESHOLD):
-        failing_logins(world, f"ghost{index}", 1, ip="10.9.9.9")
+        failing_logins(world, f"ghost{index}", 1, ip="203.0.113.9")
     with pytest.raises(AuthError) as locked:
-        world.auth.login("carol", GOOD_LOGIN, source_ip="10.9.9.9")
+        world.auth.login("carol", GOOD_LOGIN, source_ip="203.0.113.9")
     assert locked.value.code is AuthErrorCode.LOCKED
-    assert world.auth.login("carol", GOOD_LOGIN, source_ip="10.0.0.1").principal.name == "carol"
+    assert world.auth.login("carol", GOOD_LOGIN, source_ip="203.0.113.1").principal.name == "carol"
+
+
+def test_failures_from_one_ipv6_prefix_lock_every_address_of_it(world: World) -> None:
+    world.add_user("carol", "operator")
+    for index in range(THRESHOLD):
+        failing_logins(world, f"ghost{index}", 1, ip=f"2001:db8:1:2::{index + 1}")
+    with pytest.raises(AuthError) as locked:
+        world.auth.login("carol", GOOD_LOGIN, source_ip="2001:db8:1:2:ffff::9")
+    assert locked.value.code is AuthErrorCode.LOCKED
+    assert world.auth.login("carol", GOOD_LOGIN, source_ip="2001:db8:1:3::1").principal.name == "carol"
+
+
+def test_an_ipv4_mapped_address_is_locked_as_its_ipv4_form(world: World) -> None:
+    world.add_user("carol", "operator")
+    for index in range(THRESHOLD):
+        failing_logins(world, f"ghost{index}", 1, ip="::ffff:203.0.113.5")
+    with pytest.raises(AuthError) as locked:
+        world.auth.login("carol", GOOD_LOGIN, source_ip="203.0.113.5")
+    assert locked.value.code is AuthErrorCode.LOCKED
+
+
+@pytest.mark.parametrize("private", ["10.4.4.4", "172.16.0.9", "192.168.1.1", "::ffff:10.4.4.4"])
+def test_failures_from_a_private_address_lock_the_account_only(
+    world: World, caplog: pytest.LogCaptureFixture, private: str
+) -> None:
+    world.add_user("carol", "operator")
+    world.add_user("dave", "operator")
+    with caplog.at_level("INFO", logger=service.__name__):
+        failing_logins(world, "carol", THRESHOLD, ip=private)
+    assert "private=true" in caplog.text
+    with pytest.raises(AuthError) as locked:
+        world.auth.login("carol", GOOD_LOGIN, source_ip=private)
+    assert locked.value.code is AuthErrorCode.LOCKED
+    assert world.auth.login("dave", GOOD_LOGIN, source_ip=private).principal.name == "dave"
+    keys = [row["key"] for row in world.database.query_all("SELECT key FROM login_attempts WHERE success = 0")]
+    assert not any(key.startswith("ip:") for key in keys)
 
 
 def test_failures_against_one_account_lock_it_from_every_address(world: World) -> None:

@@ -6,7 +6,8 @@
 
 """First-start onboarding: state machine, resumable persistence and guarded steps (design 7, decision D6).
 
-The wizard only records input; it creates no desired-state snapshot, no change set and no apply. It uses the
+The wizard records input and installs the chosen certificate files; it creates no desired-state snapshot, no
+change set and no apply. It uses the
 existing administrator, the required password change and re-authentication of the Auth_Module; there is no
 second login. One session may be active at a time; the owner resumes after a browser restart.
 """
@@ -25,6 +26,8 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from pydantic import BaseModel, ConfigDict, SecretStr
 
 from app.adapters.capability_matrix import load_matrix
+from app.adapters.registry import real_adapter_spec
+from app.adapters.version_declaration import SHIPPED_RELEASE, Declaration, LockState, declaration_lock
 from app.auth.passwords import PasswordPolicyError, check_password_policy
 from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import (
@@ -68,6 +71,7 @@ _MAX_PASSWORD = 256
 
 
 class OnboardingStep(StrEnum):
+    VERSION = "version"
     IDENTITY = "identity"
     TLS = "tls"
     PROFILE = "profile"
@@ -120,8 +124,12 @@ class IdentityInput(BaseModel):
 
     hostname: str
     mail_domain: str
-    postmaster_address: str
     postmaster_password: SecretStr
+
+    @property
+    def postmaster_address(self) -> str:
+        """Never entered: the postmaster address is always postmaster@<mail domain>."""
+        return f"{POSTMASTER_LOCAL}@{self.mail_domain}"
 
 
 @dataclass(frozen=True)
@@ -132,6 +140,10 @@ class IdentitySummary:
     postmaster_password_set: bool = True
 
 
+def _shipped_declaration() -> Declaration:
+    return Declaration(SHIPPED_RELEASE.version, SHIPPED_RELEASE.digest)
+
+
 @dataclass(frozen=True)
 class OnboardingOptions:
     """Optional collaborators: the key source of the recovery package, the matrix and a trust anchor for tests."""
@@ -139,7 +151,19 @@ class OnboardingOptions:
     key_ring: Callable[[], KeyRing] | None = None
     matrix: Callable[[], CapabilityMatrix] = load_matrix
     tls_trust_cafile: Path | None = None
-    tls_dir: Path | None = None
+    declaration: Callable[[], Declaration] = _shipped_declaration
+
+
+@dataclass(frozen=True)
+class VersionCheck:
+    """Step 1: what the manager knows about the DMS release; the running container is never measured here."""
+
+    expected_version: str
+    expected_digest: str
+    declared_version: str
+    declared_digest: str
+    supported: bool
+    reason: str | None = None
 
 
 @dataclass(frozen=True)
@@ -197,11 +221,6 @@ def validate_identity(data: IdentityInput) -> dict[str, str]:
         if reason:
             problems[field] = reason
     address = data.postmaster_address
-    expected = f"{POSTMASTER_LOCAL}@{data.mail_domain}"
-    if address != expected:
-        problems["postmaster_address"] = f"the postmaster address must be {expected}"
-    elif "mail_domain" in problems:
-        problems["postmaster_address"] = "the postmaster domain is not a real mail domain"
     password = data.postmaster_password.get_secret_value()
     reason = _password_problem(password, address)
     if reason:
@@ -243,7 +262,7 @@ class OnboardingService:
         self._key_ring: Callable[[], KeyRing] | None = None
         self._matrix: Callable[[], CapabilityMatrix] = load_matrix
         self._trust_cafile: Path | None = None
-        self._tls_dir: Path | None = None
+        self._declaration: Callable[[], Declaration] = _shipped_declaration
         self._db = database
         self._auth = auth
         self._audit = audit
@@ -260,8 +279,26 @@ class OnboardingService:
         self._key_ring = options.key_ring
         self._matrix = options.matrix
         self._trust_cafile = options.tls_trust_cafile
-        self._tls_dir = options.tls_dir
+        self._declaration = options.declaration
         return self
+
+    def version_check(self) -> VersionCheck:
+        """Whether this manager has an adapter for the declared DMS release; reads no container and no secret."""
+        declaration = self._declaration()
+        lock = declaration_lock(declaration, None)
+        reason: str | None = None
+        if lock is not None and lock.state is not LockState.UNREACHABLE:
+            reason = lock.reason
+        elif real_adapter_spec(declaration.version) is None:
+            reason = f"this manager has no adapter for DMS version {declaration.version or 'none'}"
+        return VersionCheck(
+            SHIPPED_RELEASE.version,
+            SHIPPED_RELEASE.digest,
+            declaration.version,
+            declaration.image_digest,
+            reason is None,
+            reason,
+        )
 
     def suggested_hostname(self) -> str | None:
         """The host name of this server as a pre-selection for the identity step; None when it gives no valid name."""
@@ -312,17 +349,48 @@ class OnboardingService:
                 self._record(principal, "onboarding.start", "success")
             return _progress(record)
 
-    def progress(self, principal: Principal) -> Progress:
-        self._gate(principal, "onboarding.progress")
+    def progress(self, principal: Principal, *, action: str = "onboarding.progress") -> Progress:
+        self._gate(principal, action)
         with self._db.transaction():
-            record = self._owned(principal, "onboarding.progress")
+            record = self._owned(principal, action)
             record = self._touch(record)
+            return _progress(record)
+
+    def require_owner(self, principal: Principal, action: str, *, refresh: bool = True) -> bool:
+        """Enforce the owner of an active wizard without requiring it to stay offered; a read passes refresh=False."""
+        self._gate(principal, action, require_offer=False)
+        with self._db.transaction():
+            record = self._load()
+            if record is None or record["step"] is None:
+                return False
+            record = self._owned(principal, action)
+            if refresh:
+                self._touch(record)
+        return True
+
+    def submit_version(self, principal: Principal) -> Progress:
+        """Step 1: continue only when an adapter exists for the declared release; no input is recorded."""
+        self._gate(principal, "onboarding.version")
+        record = self._owned_read(principal, "onboarding.version")
+        self._require_between(record, principal, "onboarding.version", OnboardingStep.VERSION)
+        check = self.version_check()
+        if not check.supported:
+            self._record(principal, "onboarding.version", "rejected: unsupported_version")
+            problems = {"version": check.reason or "the DMS version is not supported"}
+            raise OnboardingError(OnboardingErrorCode.INVALID_INPUT, "the DMS version is not supported", problems)
+        with self._db.transaction():
+            record = self._owned(principal, "onboarding.version")
+            self._require_between(record, principal, "onboarding.version", OnboardingStep.VERSION)
+            if record["step"] == OnboardingStep.VERSION:
+                record = {**record, "step": OnboardingStep.IDENTITY.value}
+            record = self._touch(record)
+            self._record(principal, "onboarding.version", "success")
             return _progress(record)
 
     def submit_identity(self, principal: Principal, data: IdentityInput) -> Progress:
         self._gate(principal, "onboarding.identity")
         record = self._owned_read(principal, "onboarding.identity")
-        if _ORDER.index(OnboardingStep(record["step"])) >= _ORDER.index(OnboardingStep.CONFIRMED):
+        if not _identity_open(record):
             self._deny(principal, "onboarding.identity", OnboardingErrorCode.WRONG_STEP)
         problems = validate_identity(data)
         if problems:
@@ -332,7 +400,7 @@ class OnboardingService:
         self._pending.remember(data.postmaster_address, password_hash, data.postmaster_password.get_secret_value())
         with self._db.transaction():
             record = self._owned(principal, "onboarding.identity")
-            if record["step"] == OnboardingStep.CONFIRMED:
+            if not _identity_open(record):
                 self._deny(principal, "onboarding.identity", OnboardingErrorCode.WRONG_STEP)
             record = self._touch(
                 {
@@ -396,13 +464,13 @@ class OnboardingService:
     def _take_over_certificate(self, data: TlsInput) -> StartWriteError | None:
         """Write the validated pair into the TLS directory now; the database never holds the key."""
         try:
-            install_certificate(self._tls_dir, data.certificate_pem, data.private_key_pem.get_secret_value())
+            install_certificate(data.certificate_pem, data.private_key_pem.get_secret_value())
         except StartWriteError as error:
             return error
         return None
 
     def submit_profile(self, principal: Principal) -> Progress:
-        """Step 3: take over the secure minimal baseline; only a value the matrix proves unsupported refuses it."""
+        """Step 4: take over the secure minimal baseline; only a value the matrix proves unsupported refuses it."""
         self._gate(principal, "onboarding.profile")
         record = self._owned_read(principal, "onboarding.profile")
         self._require_between(record, principal, "onboarding.profile", OnboardingStep.PROFILE)
@@ -509,7 +577,7 @@ class OnboardingService:
             return _progress(record)
 
     def postmaster_hash(self, principal: Principal) -> str:
-        """The salted hash for the later provisioning step; the plaintext is not kept anywhere."""
+        """Return the persisted salted hash without exposing the pending plaintext password."""
         self._gate(principal, "onboarding.postmaster_hash")
         record = self._owned_read(principal, "onboarding.postmaster_hash")
         identity = record["identity"]
@@ -530,7 +598,7 @@ class OnboardingService:
         address = str(identity["postmaster_address"])
         return address, self._pending.password_for(address, str(identity["postmaster_hash"]))
 
-    def _gate(self, principal: Principal, action: str) -> None:
+    def _gate(self, principal: Principal, action: str, *, require_offer: bool = True) -> None:
         if principal.kind != "session" or principal.user_id is None:
             raise OnboardingError(OnboardingErrorCode.SESSION_REQUIRED, "a user session is required")
         try:
@@ -542,7 +610,7 @@ class OnboardingService:
         user = self._users.get(principal.user_id)
         if user is None or not user["active"] or user["must_change_password"]:
             self._deny(principal, action, OnboardingErrorCode.ACCOUNT_SETUP_PENDING)
-        if action != "onboarding.cancel" and not self.offer().offered:
+        if require_offer and action != "onboarding.cancel" and not self.offer().offered:
             self._deny(principal, action, OnboardingErrorCode.NOT_OFFERED)
 
     def _owned_read(self, principal: Principal, action: str) -> dict[str, Any]:
@@ -579,7 +647,7 @@ class OnboardingService:
 
     def _new_record(self, principal: Principal, now: datetime) -> dict[str, Any]:
         return {
-            "step": OnboardingStep.IDENTITY.value,
+            "step": OnboardingStep.VERSION.value,
             "owner": principal.name,
             "owner_id": principal.user_id,
             "lease_until": _iso(now + LEASE),
@@ -594,7 +662,6 @@ class OnboardingService:
         return value if isinstance(value, dict) else None
 
     def _store(self, record: dict[str, Any]) -> None:
-        json.dumps(record)
         self._settings.set(SETTING_KEY, record)
 
     def _record(self, principal: Principal, action: str, result: str) -> None:
@@ -607,6 +674,11 @@ class OnboardingService:
 
 def _iso(value: datetime) -> str:
     return value.isoformat()
+
+
+def _identity_open(record: dict[str, Any]) -> bool:
+    index = _ORDER.index(OnboardingStep(record["step"]))
+    return _ORDER.index(OnboardingStep.IDENTITY) <= index < _ORDER.index(OnboardingStep.CONFIRMED)
 
 
 def _lease(record: dict[str, Any]) -> datetime:

@@ -32,7 +32,7 @@ from app.adapters.base import (
 )
 from app.adapters.contract import OperationStatus, Role, VersionResult
 from app.db.sqlite.repositories import utc_now
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 from app.schemas.domain import ObservationState, SettingValue
 from app.services.actual_state import ActualState
 
@@ -214,6 +214,10 @@ class SnapshotAdapter:
             self.read_live_counters = real.read_live_counters
         if hasattr(real, "unsupported_capabilities"):
             self.unsupported_capabilities = real.unsupported_capabilities
+        if hasattr(real, "unsupported_reasons"):
+            self.unsupported_reasons = real.unsupported_reasons
+        if hasattr(real, "unreadable_reasons"):
+            self.unreadable_reasons = real.unreadable_reasons
         if hasattr(real, "service_status_pending"):
             self.service_status_pending = real.service_status_pending
 

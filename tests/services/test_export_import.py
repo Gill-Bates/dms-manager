@@ -433,8 +433,16 @@ def test_a_failing_audit_write_takes_back_every_management_change(monkeypatch: p
     assert "role.set_permissions" not in [row["action"] for row in rows(setup, AUDIT)]
 
 
+class _RealLikeAdapter(SimulatedDmsAdapter):
+    """Reports its version lock like a real adapter; otherwise the connection stays pending."""
+
+    @staticmethod
+    def version_lock_reason() -> None:
+        return None
+
+
 def build_with_lifecycle(first_object_in_change_set: bool) -> Setup:
-    adapter = SimulatedDmsAdapter()
+    adapter = _RealLikeAdapter()
     adapter.simulated = first_object_in_change_set
     services = build_in_memory_services(ServiceParts(adapter=adapter), fast_options())
     services.auth.create_initial_administrator("root", LOGIN)

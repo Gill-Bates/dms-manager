@@ -23,6 +23,7 @@ from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY
 from app.apply.model import ApplyConfirmation, ApplyError
 from app.auth.roles import Role
 from app.db.sqlite.repositories import MetricSample, MetricSampleRepository
+from app.runtime.startup_phase import STARTUP
 from app.schemas.domain import AliasKind
 from app.services import drift as drift_module
 from app.services.drift import (
@@ -120,7 +121,6 @@ def test_the_initial_takeover_creates_a_bootstrap_snapshot_without_touching_dms(
     assert world.drift.is_initialized()
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
 def test_values_that_cannot_be_observed_stay_marked_unknown_in_the_baseline(world: World) -> None:
     world.initialize()
 
@@ -128,8 +128,8 @@ def test_values_that_cannot_be_observed_stay_marked_unknown_in_the_baseline(worl
     payload = json.loads(snapshot["payload"])
     assert "dkim.signing.engine" in payload["unknown"]  # not readable: no default is assumed
     assert "dkim.signing.engine" not in payload["values"]
-    package = world.engine.prepare(ADMIN, world.stage({"dkim.signing.engine": "rspamd"}))
-    assert not package.ready
+    with pytest.raises(StagingError):  # an unsupported setting cannot be staged on an assumed default
+        world.stage({"dkim.signing.engine": "rspamd"})
 
 
 ONBOARDED = {"anna@example.org", "bob@example.org"}
@@ -361,6 +361,14 @@ def test_an_unknown_state_stays_unknown_and_is_not_reported_as_drift(initialized
     assert report.configuration_drift == []
 
 
+def test_manager_only_keys_leave_the_drift_read(initialized: World) -> None:
+    tracked = initialized.drift._tracked(None)  # noqa: SLF001
+    assert not {"metrics.retention.raw_days", "metrics.retention.aggregate_days"} & set(tracked)
+    report = initialized.drift.check("start")
+    assert report is not None
+    assert not [key for key in report.unknown if key.startswith("metrics.retention.")]
+
+
 def test_a_failing_read_makes_the_check_incomplete_and_invents_no_default() -> None:
     adapter = FaultyAdapter(SimulatedDmsAdapter())
     prepared = build_world(adapter)
@@ -384,6 +392,22 @@ def test_operational_drift_is_separate_and_independent_of_the_variable(initializ
     assert [item.key for item in report.operational_drift] == ["services.rspamd.enabled"]
     assert report.operational_drift[0].kind == "operational"
     assert report.configuration_drift == []
+
+
+def test_an_inactive_service_in_the_startup_phase_is_unknown_and_stores_no_finding(initialized: World) -> None:
+    initialized.adapter.state.operational["rspamd"] = "inactive"
+    STARTUP.begin()
+    try:
+        during = initialized.drift.check("start")
+    finally:
+        STARTUP.end()
+    after = initialized.drift.check("start")
+
+    assert during is not None
+    assert during.operational_drift == []
+    assert "services.rspamd.enabled" in during.unknown
+    assert after is not None
+    assert [item.key for item in after.operational_drift] == ["services.rspamd.enabled"]
 
 
 def test_a_service_without_a_state_observation_is_unknown_not_drift(initialized: World) -> None:
@@ -838,6 +862,19 @@ def test_the_loop_checks_on_the_interval_and_after_a_detected_restart_without_ch
     assert initialized.adapter.state.snapshot() == before
     assert configuration_calls(initialized.adapter) == []
     assert len(initialized.snapshots()) == 1
+
+
+def test_the_first_round_is_pending_until_one_round_has_finished(initialized: World) -> None:
+    service = scheduled(initialized)
+    assert service.first_round_pending
+
+    async def scenario() -> None:
+        stop = asyncio.Event()
+        stop.set()
+        await asyncio.wait_for(service.run(stop, lambda: False), timeout=10)
+
+    asyncio.run(scenario())
+    assert not service.first_round_pending
 
 
 def test_a_failing_round_is_logged_and_the_loop_continues(initialized: World, caplog: pytest.LogCaptureFixture) -> None:

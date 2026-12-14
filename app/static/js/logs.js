@@ -38,6 +38,7 @@
 		let pending = false;
 		let disposed = false;
 		let reloading = false;
+		let held = false;
 		let unseen = 0;
 		let queuedCount = 0;
 		let lastAnnounce = -Infinity;
@@ -144,9 +145,7 @@
 			if (disposed || reloading) {
 				return;
 			}
-			if (batch && batch.more && !peeking && !paused) {
-				run();
-			} else if (pending) {
+			if ((batch && batch.more && !peeking && !paused) || pending) {
 				run();
 			}
 		}
@@ -154,7 +153,7 @@
 			if (disposed || reloading) {
 				return;
 			}
-			if (inFlight) {
+			if (held || inFlight) {
 				pending = true;
 				return;
 			}
@@ -197,9 +196,20 @@
 			},
 			isPaused: () => paused,
 			isResuming: () => resuming,
+			// While a request replaces the view, a fetch started now would only be cancelled when the view is disposed.
+			hold() {
+				held = true;
+			},
+			release() {
+				if (held) {
+					held = false;
+					if (pending) {
+						run();
+					}
+				}
+			},
 			dispose() {
 				disposed = true;
-				deps.cancelLoad?.();
 				unsubscribe();
 				unwatch();
 			},
@@ -213,7 +223,6 @@
 		return;
 	}
 	let active = null;
-	let activeLoadController = null;
 
 	// The scroll owner changes with the layout (page content on wide screens, the app shell on phones), so it is resolved on every use.
 	function ownerOf(list) {
@@ -374,21 +383,16 @@
 				live ? live.subscribe(["logs.changed"], onHint, { resync: onResync }) : () => {},
 			load(after, peek) {
 				// Not htmx.ajax: its settle events would consume the focus key that a user request left for the page.
-				activeLoadController?.abort();
+				// A disposed tail lets its last fetch finish; only the request timeout aborts.
 				const controller = new root.AbortController();
-				activeLoadController = controller;
 				const timeout = root.setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 				return root.fetch(query(after, peek), { credentials: "same-origin", cache: "no-store", headers: { Accept: "text/html" }, signal: controller.signal })
 					.then((response) => (response.ok ? response.text() : null))
 					.then((text) => (text === null ? null : readBatch(text)))
 					.finally(() => {
 						root.clearTimeout(timeout);
-						if (activeLoadController === controller) {
-							activeLoadController = null;
-						}
 					});
 			},
-			cancelLoad: () => activeLoadController?.abort(),
 			now: () => Date.now(),
 			view,
 		});
@@ -407,6 +411,14 @@
 		show.addEventListener("click", () => tail.resume());
 		listen(list, "toggle", (event) => event.target.open && tail.pause(), true);
 		listen(list, "focusin", () => tail.pause());
+		// A request that targets the view starts before the history push and ends with the sync of the new view.
+		listen(doc, "htmx:beforeRequest", (event) => {
+			const target = event.detail && event.detail.target;
+			if (target && (section.contains(target) || target.contains(section))) {
+				tail.hold();
+			}
+		});
+		listen(doc, "htmx:afterRequest", (event) => event.detail && !event.detail.successful && tail.release());
 		listen(doc, "selectionchange", () => view.interacting() && tail.pause());
 		// Scroll events do not bubble; one capturing listener sees whichever element or the document owns scrolling.
 		listen(doc, "scroll", (event) => {
@@ -439,6 +451,7 @@
 		bar.hidden = false;
 		return {
 			section,
+			release: () => tail.release(),
 			dispose() {
 				tail.dispose();
 				if (topbarObserver) {
@@ -454,6 +467,7 @@
 	function sync() {
 		const section = doc.querySelector("[data-logs-view][data-live='true']");
 		if (active && active.section === section && section.isConnected) {
+			active.release();
 			return;
 		}
 		if (active) {

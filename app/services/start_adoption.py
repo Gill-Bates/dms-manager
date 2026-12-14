@@ -7,12 +7,11 @@
 """Adoption of written start settings by the running mail server (Requirements 3.4, 3.5, 3.8).
 
 `evaluate_adoption` is pure. It states per Logical_Key whether the running mail server shows the written
-value (Effective), does not show it yet (Recreate_Pending) or has no observable value at all
-(Applied_Unverified). A recreation of the container is never assumed and never claimed: the only inputs are
-the recorded generation, the stored value and a measurement taken after the write.
+value (Effective) or cannot confirm it (Unknown): no observable value, an unreadable server or no
+measurement newer than the write. Nothing is assumed: the only inputs are the recorded generation, the stored
+value and a measurement taken after the write.
 
-The service around it reads through the adapter only, writes nothing but one audit event and never talks
-to Docker. The operator step it shows is text for the operator; the manager does not run it.
+The service around it reads through the adapter only, writes nothing and never talks to Docker.
 """
 
 from __future__ import annotations
@@ -35,17 +34,8 @@ from app.adapters.contract import (
     RunningSettingReading,
     StartSettingReading,
 )
-from app.apply.model import OperatorStep
-from app.apply.plan import (
-    OPERATOR_RECREATE_COMMAND,
-    OPERATOR_RECREATE_DIRECTORY,
-    OPERATOR_RECREATE_KIND,
-    OPERATOR_RECREATE_NOTE,
-)
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import (
-    AuditEvent,
-    AuditLogRepository,
     GenerationTarget,
     Record,
     StartGenerationRepository,
@@ -53,11 +43,10 @@ from app.db.sqlite.repositories import (
 )
 from app.schemas.domain import Adoption, ValueSource
 from app.services.actual_state import ActualStateReader, Observed
-from app.services.ports import Actor, AuditSink, PermissionChecker
+from app.services.ports import Actor, PermissionChecker
 from app.services.staging import (
     LABEL_LAST_APPROVED,
     OPEN_STATUSES,
-    PERMISSION_APPLY,
     PERMISSION_VIEW,
     ChangeItemKind,
     StagingService,
@@ -76,14 +65,10 @@ logger = logging.getLogger(__name__)
 OBSERVATION_NONE = "none"
 OBSERVATION_UNREADABLE = "unreadable"
 MEASUREMENT_INTERVAL = timedelta(seconds=30)
-AUDIT_RECREATE_REPORTED = "mail_server.recreate_reported"
-AUDIT_RESULT_REPORTED = "reported"
-AUDIT_TARGET = "mail-server"
 NOTE_UNCONFIRMED = "adoption not confirmed"
+NOTE_UNREADABLE = f"{NOTE_UNCONFIRMED}: the running mail server could not be read"
 NOTE_PENDING = "the running mail server does not show the written value yet"
 NOTE_EFFECTIVE = "the running mail server shows the written value"
-NOTE_DIFFERS = "the written value differs from the last recorded write"
-NOTE_REPORTED = "reported by the operator, not proven"
 # DMS announces a bare SIZE without a number for a limit of 0 (RFC 1870), which the reader maps to Unknown.
 UNOBSERVABLE_VALUES: Mapping[str, frozenset[Any]] = {KEY_MESSAGE_SIZE_LIMIT: frozenset({0})}
 NOTE_UNOBSERVABLE_VALUE = f"{NOTE_UNCONFIRMED}: the running mail server shows no number for this value"
@@ -129,20 +114,6 @@ class AdoptionView(BaseModel):
     observed_at: datetime | None
     covers: str | None
     note: str
-    operator_step: OperatorStep | None
-
-
-def recreate_step(written_at: datetime, *, unconfirmed: bool = False) -> OperatorStep:
-    """The step the operator runs by hand; it is shown, never executed (Requirement 3.2)."""
-    note = f"{OPERATOR_RECREATE_NOTE} Run it after {written_at.isoformat()}."
-    if unconfirmed:
-        note += " The adoption stays unconfirmed because the running mail server shows no value for this setting."
-    return OperatorStep(
-        kind=OPERATOR_RECREATE_KIND,
-        working_directory=OPERATOR_RECREATE_DIRECTORY,
-        command=OPERATOR_RECREATE_COMMAND,
-        note=note,
-    )
 
 
 def _same_value(left: Any, right: Any) -> bool:
@@ -207,8 +178,7 @@ def _evaluate_key(
     target = generation.target
     expected = target.value if target.present else contract.default
 
-    def view(state: Adoption, note: str, *, observed: Observation | None = None, step: bool = False) -> AdoptionView:
-        unconfirmed = state is Adoption.APPLIED_UNVERIFIED
+    def view(state: Adoption, note: str, *, observed: Observation | None = None) -> AdoptionView:
         return AdoptionView(
             key=generation.key,
             state=state,
@@ -217,25 +187,20 @@ def _evaluate_key(
             observed_at=None if observed is None else observed.observed_at,
             covers=contract.covers if state is Adoption.EFFECTIVE else None,
             note=note,
-            operator_step=recreate_step(generation.written_at, unconfirmed=unconfirmed) if step else None,
         )
 
     if contract.observation == OBSERVATION_NONE:
-        return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNCONFIRMED, step=True)
+        return view(Adoption.UNKNOWN, NOTE_UNCONFIRMED)
     if any(_same_value(expected, value) for value in contract.unobservable):
-        return view(Adoption.APPLIED_UNVERIFIED, NOTE_UNOBSERVABLE_VALUE, step=True)
+        return view(Adoption.UNKNOWN, NOTE_UNOBSERVABLE_VALUE)
+    if contract.observation == OBSERVATION_UNREADABLE:
+        return view(Adoption.UNKNOWN, NOTE_UNREADABLE)
+    # An observation counts only if DMS produces it solely in _setup(), so a plain restart cannot fake it;
+    # a running daemon never counts.
     evidence = _current_evidence(observations, generation.written_at, now)
     if evidence is not None and _same_value(evidence.value, expected):
         return view(Adoption.EFFECTIVE, NOTE_EFFECTIVE, observed=evidence)
-    return view(Adoption.RECREATE_PENDING, NOTE_PENDING, step=True)
-
-
-class ReportedRecreate(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
-
-    actor: str
-    reported_at: datetime
-    note: str = NOTE_REPORTED
+    return view(Adoption.UNKNOWN, f"{NOTE_UNCONFIRMED}: {NOTE_PENDING}")
 
 
 class AdoptionSummary(BaseModel):
@@ -246,10 +211,7 @@ class AdoptionSummary(BaseModel):
     writing: bool
     settings: dict[str, AdoptionView | None]
     differing: list[str]
-    operator_step: OperatorStep | None
     last_written_at: datetime | None
-    recreate_evidence: None = None
-    reported_recreate: ReportedRecreate | None
 
 
 @dataclass(frozen=True)
@@ -258,7 +220,6 @@ class AdoptionDependencies:
     registry: SettingsRegistry
     adapter: DmsAdapter
     permissions: PermissionChecker
-    audit: AuditSink
     writing: Callable[[], bool]
 
 
@@ -284,7 +245,6 @@ class StartAdoptionService:
         self._deps = dependencies
         self._options = options or AdoptionOptions()
         self._generations = StartGenerationRepository(dependencies.database)
-        self._audit_log = AuditLogRepository(dependencies.database)
         self._reader = ActualStateReader(dependencies.adapter, dependencies.registry, self._options.clock)
         self._lock = threading.Lock()
         self._measurement: _Measurement | None = None
@@ -293,16 +253,13 @@ class StartAdoptionService:
         """The adoption state of every written start setting; the permission is checked before any read."""
         self._deps.permissions.require(actor, PERMISSION_VIEW)
         generations = self._load_generations()
-        reported = self._last_report()
         last_written = max((g.written_at for g in generations.values()), default=None)
         if self._deps.writing():
             return AdoptionSummary(
                 writing=True,
                 settings={},
                 differing=[],
-                operator_step=None,
                 last_written_at=last_written,
-                reported_recreate=reported,
             )
         keys = sorted(generations)
         written = self._reader.read(keys).values if keys else {}
@@ -311,31 +268,12 @@ class StartAdoptionService:
         contract = self._contract(generations, measurement)
         observations = {} if measurement is None else measurement.observations
         views = evaluate_adoption(generations, written, observations, contract, now=now)
-        steps = [view.operator_step for view in views.values() if view is not None and view.operator_step]
         return AdoptionSummary(
             writing=False,
             settings=views,
             differing=[key for key, view in views.items() if view is None],
-            operator_step=steps[0] if steps else None,
             last_written_at=last_written,
-            reported_recreate=reported,
         )
-
-    def report_recreated(self, actor: Actor) -> ReportedRecreate:
-        """Records the operator's statement; no adoption state changes (Requirement 3.8)."""
-        self._deps.permissions.require(actor, PERMISSION_APPLY)
-        event = AuditEvent(
-            actor=actor.name,
-            action=AUDIT_RECREATE_REPORTED,
-            result=AUDIT_RESULT_REPORTED,
-            target=AUDIT_TARGET,
-            source_ip=actor.source_ip,
-        )
-        self._deps.audit.record(event)
-        reported = self._last_report()
-        if reported is None:
-            return ReportedRecreate(actor=actor.name, reported_at=self._options.clock())
-        return reported
 
     def _load_generations(self) -> dict[str, Generation]:
         result: dict[str, Generation] = {}
@@ -347,12 +285,6 @@ class StartAdoptionService:
                 continue
             result[key] = _generation(key, record)
         return result
-
-    def _last_report(self) -> ReportedRecreate | None:
-        rows = self._audit_log.query(action=AUDIT_RECREATE_REPORTED, newest_first=True, limit=1)
-        if not rows:
-            return None
-        return ReportedRecreate(actor=rows[0]["actor"], reported_at=datetime.fromisoformat(rows[0]["ts_utc"]))
 
     def _contract(
         self, generations: Mapping[str, Generation], measurement: _Measurement | None
@@ -384,19 +316,11 @@ class StartAdoptionService:
             return self._measurement
 
     def _take(self, keys: list[str], signature: tuple[tuple[str, int], ...], now: datetime) -> _Measurement:
-        call = OperationCall(operation="read-running-settings", parameters={"keys": keys}, role=Role.READ_ONLY)
-        try:
-            result = self._deps.adapter.run_operation(call)
-        except Exception:
-            logger.warning("reading the running start settings failed", exc_info=True)
-            return _Measurement(signature, now)
-        if result.status is OperationStatus.UNSUPPORTED:
+        readings, unsupported = self.read_running(keys)
+        if unsupported:
             return _Measurement(signature, now, observed=dict.fromkeys(keys, OBSERVATION_NONE))
-        if result.status is not OperationStatus.SUCCEEDED:
-            return _Measurement(signature, now)
         measurement = _Measurement(signature, now)
-        readings: list[RunningSettingReading] = list(result.data or ())
-        for reading in readings:
+        for reading in (readings or {}).values():
             measurement.observed[reading.key] = (
                 OBSERVATION_NONE if reading.state == "not_observable" else reading.source or "observed"
             )
@@ -525,7 +449,7 @@ _NO_GROUP = "other"
 
 
 def is_start_setting(definition: SettingDefinition) -> bool:
-    return definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE
+    return definition.apply_class is ApplyClass.MAIL_SERVER_RESTART
 
 
 def wire_value(definition: SettingDefinition, value: Any) -> Any:

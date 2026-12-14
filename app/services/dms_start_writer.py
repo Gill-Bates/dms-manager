@@ -5,16 +5,18 @@
 #
 
 """Manager-side writer of everything DMS needs for its first start (decision D1, file-based settings).
-After the wizard is confirmed the manager writes the postmaster account with the wizard's password hash, the
-empty managed files, the self-signed certificate, the quota master account and one value file per start
-variable. The value files go last: DMS reads them through its `NAME__FILE` pointers at its next container start,
-so every file they refer to exists by then. Nothing here starts a container.
+After the wizard is confirmed the manager stages the postmaster account with the wizard's password hash for the
+executor's install-managed and writes the self-signed certificate; the managed files and the quota master file belong
+to the root bootstrap. The start
+values go last: the manager stages one file per variable and the Privileged_Executor validates and activates them
+(`managed/start/` is root-owned), so every file they refer to exists by then. A finished write sets the Setup_Marker
+and starts DMS.
 """
 
 from __future__ import annotations
 
 import contextlib
-import json
+import hashlib
 import logging
 import os
 import secrets
@@ -31,8 +33,16 @@ from app.adapters.formats import ACCOUNTS_FORMAT, AccountEntry, ConfigFormatErro
 from app.adapters.v17 import MANAGED_FILES
 from app.adapters.v17.start_set import START_VALUE_DIR, render_value_files
 from app.config.volume import LockTimeoutError, ManagedVolume
-from app.provisioning.master import CREDENTIAL_FILE, MASTER_USER, MASTERS_FILE, build_master, verify_masters_file
-from app.provisioning.tls import CERT_FILE, KEY_FILE, CertificateError, generate_self_signed, validate_pair
+from app.executor_link import (
+    ExecutorError,
+    ExecutorLink,
+    ensure_started,
+    install_managed,
+    mark_setup_complete,
+    read_tls_state,
+)
+from app.provisioning.master import MASTERS_FILE
+from app.provisioning.tls import CERT_FILE, KEY_FILE, generate_self_signed
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
@@ -82,6 +92,7 @@ class DmsStartWriter:
         *,
         volume: ManagedVolume | None = None,
         setup_completed: Callable[[], bool] | None = None,
+        link: ExecutorLink | None = None,
     ) -> None:
         """``volume`` supplies the lock (default: the lock file of the managed directory, which apply uses too).
 
@@ -90,16 +101,13 @@ class DmsStartWriter:
         self._dirs = directories
         self._volume = volume if volume is not None else ManagedVolume(directories.managed, ())
         self._setup_completed = setup_completed
+        self._link = link if link is not None else ExecutorLink.from_environment()
 
     def write(self, plan: StartPlan) -> None:
         """Write every file of the plan; safe to repeat, never overwrites a different postmaster password."""
         with self._exclusive():
             self._write(plan)
-
-    def remove_value_files(self) -> None:
-        """Remove the start values again; DMS keeps running with the values it already read."""
-        with self._exclusive():
-            self._remove_value_files()
+            self._finish_setup()
 
     @contextlib.contextmanager
     def _exclusive(self) -> Iterator[None]:
@@ -121,29 +129,44 @@ class DmsStartWriter:
         except ValueError as error:
             message = f"the start settings are invalid: {error}"
             raise StartWriteError(message) from error
-        managed = self._dirs.managed
-        self._ensure_accounts(plan)
         for name in MANAGED_FILES:
-            if name != ACCOUNTS_FILE and _lstat(managed / name) is None:
-                _write_file(managed, name, b"", _PUBLIC_FILE)
+            if _lstat(self._dirs.managed / name) is None:
+                path = self._dirs.managed / name
+                message = f"{path} is missing; the image bootstrap creates it, restart the container"
+                raise StartWriteError(message)
+        self._ensure_accounts(plan)
         if plan.self_signed:
             self._ensure_certificate(plan.hostname)
         elif plan.certificate_required:
             self._require_certificate(plan.hostname)
-        self._ensure_master()
         self._link_config()
-        # render_value_files fixes the commit order (hostname last); do not reorder.
-        for name, value in values.items():
-            _write_file(managed, name, value.encode(), _PUBLIC_FILE)
+        self._apply_start_values(values)
 
-    def _remove_value_files(self) -> None:
-        directory = self._dirs.managed / START_VALUE_DIR
-        if _lstat(directory) is None:
-            return
-        _require_directory(directory)
-        for entry in directory.iterdir():
-            _require_regular(entry)
-            entry.unlink()
+    def _apply_start_values(self, values: Mapping[str, str]) -> None:
+        """Stage one file per variable and let the executor validate and activate them (hostname last)."""
+        names = []
+        for relative, value in values.items():
+            name = relative.removeprefix(f"{START_VALUE_DIR}/")
+            _write_file(self._link.staging_dir, name, value.encode(), _PUBLIC_FILE)
+            names.append(name)
+        try:
+            self._link.call("apply-start-settings", {"variables": names})
+        except ExecutorError as error:
+            message = f"the start values were not applied: {error}"
+            raise StartWriteError(message) from error
+
+    def _finish_setup(self) -> None:
+        """The wizard is done once the start values are active: set the Setup_Marker, then start DMS."""
+        try:
+            mark_setup_complete(self._link)
+        except OSError as error:
+            message = f"the setup marker could not be written: {error.strerror}; check the manager data directory"
+            raise StartWriteError(message) from error
+        try:
+            ensure_started(self._link, after_failure=True)
+        except ExecutorError as error:
+            message = f"DMS could not be started: {error}"
+            raise StartWriteError(message) from error
 
     def _ensure_accounts(self, plan: StartPlan) -> None:
         path = self._dirs.managed / ACCOUNTS_FILE
@@ -164,37 +187,58 @@ class DmsStartWriter:
             return
         line = ACCOUNTS_FORMAT.print_entry(AccountEntry(plan.postmaster_address, plan.postmaster_hash)) + "\n"
         separator = "" if not existing or existing.endswith("\n") else "\n"
-        _write_file(self._dirs.managed, ACCOUNTS_FILE, f"{existing}{separator}{line}".encode(), _PRIVATE_FILE)
+        content = f"{existing}{separator}{line}".encode()
+        _write_file(self._link.managed_staging_dir, ACCOUNTS_FILE, content, _PRIVATE_FILE)
+        try:
+            observed = install_managed(self._link, ACCOUNTS_FILE)
+        except ExecutorError as error:
+            message = f"the postmaster account was not installed: {error}"
+            raise StartWriteError(message) from error
+        if observed.get("sha256") != hashlib.sha256(content).hexdigest():
+            message = f"the executor installed {ACCOUNTS_FILE} with other content than staged; retry the setup"
+            raise StartWriteError(message)
+
+    def _observe_certificate(self, hostname: str) -> dict[str, object]:
+        directory = _require_tls_dir(self._dirs.tls)
+        try:
+            state = read_tls_state(self._link, hostname)
+        except ExecutorError as error:
+            message = f"the certificate in {directory} cannot be checked because the executor did not answer: {error}"
+            raise StartWriteError(message) from error
+        return state
 
     def _ensure_certificate(self, hostname: str) -> None:
         directory = _require_tls_dir(self._dirs.tls)
-        cert, key = _read_bytes(directory / CERT_FILE), _read_bytes(directory / KEY_FILE)
-        if cert is not None and key is not None:
-            try:
-                if not validate_pair(cert, key, hostname).expired:
-                    return
-            except CertificateError:
-                pass
+        state = self._observe_certificate(hostname)
+        cert, key = state.get("cert_present"), state.get("key_present")
+        if cert is True and key is True:
+            if (
+                state.get("pair_valid") is True
+                and state.get("hostname_match") is True
+                and state.get("expired") is False
+            ):
+                return
             message = (
                 f"{directory} holds a certificate that does not fit {hostname}; "
-                f"remove {CERT_FILE} and {KEY_FILE} there, then retry"
+                f"remove {CERT_FILE} and {KEY_FILE} there as root, then retry"
             )
             raise StartWriteError(message)
-        if cert is not None or key is not None:
+        if cert is True or key is True:
             message = f"{directory} holds only one of {CERT_FILE} and {KEY_FILE}; remove it, then retry"
             raise StartWriteError(message)
+        if state.get("error") is not None or cert is not False or key is not False:
+            message = f"the certificate in {directory} cannot be checked: {state.get('error') or 'unknown state'}"
+            raise StartWriteError(message)
         cert_pem, key_pem = generate_self_signed(hostname)
-        _write_file(directory, KEY_FILE, key_pem, _PRIVATE_FILE)
-        _write_file(directory, CERT_FILE, cert_pem, _PUBLIC_FILE)
+        _install_pair(self._link, cert_pem, key_pem)
 
     def _require_certificate(self, hostname: str) -> None:
         """The wizard took over a supplied pair earlier; it must still be there, valid and fit the host name."""
         directory = _require_tls_dir(self._dirs.tls)
-        cert, key = _read_bytes(directory / CERT_FILE), _read_bytes(directory / KEY_FILE)
-        usable = False
-        if cert is not None and key is not None:
-            with contextlib.suppress(CertificateError):
-                usable = not validate_pair(cert, key, hostname).expired
+        state = self._observe_certificate(hostname)
+        usable = (
+            state.get("pair_valid") is True and state.get("hostname_match") is True and state.get("expired") is False
+        )
         if not usable:
             message = (
                 f"{directory} does not hold a valid certificate and key for {hostname}; "
@@ -202,66 +246,44 @@ class DmsStartWriter:
             )
             raise StartWriteError(message)
 
-    def _ensure_master(self) -> None:
-        """Install the hash of the credential dms-prepare generated; never generate or replace a credential here."""
-        secrets_dir = self._dirs.manager_secrets
-        if secrets_dir is None:
-            log.warning("no manager secrets directory: the quota master account is not provisioned")
-            return
-        password = _prepared_password(secrets_dir / CREDENTIAL_FILE)
-        material = build_master(password)
-        path = self._dirs.managed / MASTERS_FILE
-        existing = _read_bytes(path)
-        if existing is not None and existing.strip():
-            if not verify_masters_file(existing, password):
-                message = (
-                    f"{path} already holds a Dovecot master entry that does not match the prepared credential; "
-                    "the manager never changes it. Remove that entry or restore the credential, then retry"
-                )
-                raise StartWriteError(message)
-            return
-        _write_file(self._dirs.managed, MASTERS_FILE, material.masters_file, _PUBLIC_FILE)
-
     def _link_config(self) -> None:
         """DMS reads its config root, so each managed file is linked from there when the manager may write it."""
         config = self._dirs.config
         if config is None or not os.access(config, os.W_OK | os.X_OK):
             return
+        missing = []
         for name in (*MANAGED_FILES, MASTERS_FILE):
             link = config / name
-            if _lstat(link) is None:
-                link.symlink_to(f"{LINK_DIR}/{name}")
+            expected = f"{LINK_DIR}/{name}"
+            info = _lstat(link)
+            if info is None:
+                missing.append((link, expected))
+            elif not stat.S_ISLNK(info.st_mode) or link.readlink().as_posix() != expected:
+                message = (
+                    f"{link} is not the link to {expected} that DMS must read; remove or move that file, then retry"
+                )
+                raise StartWriteError(message)
+        for link, expected in missing:
+            try:
+                link.symlink_to(expected)
+            except OSError as error:
+                message = f"cannot link {link}: {error.strerror}; check that the manager may write there"
+                raise StartWriteError(message) from error
 
 
-def _prepared_password(path: Path) -> str:
-    """The password dms-prepare stored for the manager; a missing or unusable file stops the activation."""
-    recovery = (
-        "dms-prepare generates it on a fresh installation: remove the manager and DMS data directories of this "
-        "unused installation and run docker compose up again, or see the quota master section of docs/first-start.md"
-    )
+def _install_pair(link: ExecutorLink, certificate_pem: bytes, private_key_pem: bytes) -> None:
+    """Stage the pair in the manager's staging directory; the executor validates it and installs it for root."""
+    _write_file(link.tls_staging_dir, KEY_FILE, private_key_pem, _PRIVATE_FILE)
+    _write_file(link.tls_staging_dir, CERT_FILE, certificate_pem, _PUBLIC_FILE)
     try:
-        data = _read_bytes(path)
-    except StartWriteError as error:
-        message = f"{error}; {recovery}"
+        link.call("install-tls")
+    except ExecutorError as error:
+        message = f"the certificate was not installed: {error}"
         raise StartWriteError(message) from error
-    if data is None:
-        message = f"the quota master credential {path} is missing; {recovery}"
-        raise StartWriteError(message)
-    try:
-        content = json.loads(data)
-        username, password = content["username"], content["password"]
-    except (ValueError, KeyError, TypeError) as error:
-        message = f"the quota master credential {path} is not readable as a credential; {recovery}"
-        raise StartWriteError(message) from error
-    if username != MASTER_USER or not isinstance(password, str) or not password:
-        message = f"the quota master credential {path} does not hold the expected master user; {recovery}"
-        raise StartWriteError(message)
-    return password
 
 
-def install_certificate(tls_dir: Path | None, certificate_pem: str, private_key_pem: str) -> None:
-    """Take over a supplied chain and key: normalized PEM, key (mode 0600) before chain, atomic, no symlinks."""
-    tls_dir = _require_tls_dir(tls_dir)
+def install_certificate(certificate_pem: str, private_key_pem: str, link: ExecutorLink | None = None) -> None:
+    """Take over a supplied chain and key: normalized PEM, staged for the executor, which installs it."""
     try:
         chain = x509.load_pem_x509_certificates(certificate_pem.encode())
         key = serialization.load_pem_private_key(private_key_pem.encode(), None)
@@ -272,8 +294,7 @@ def install_certificate(tls_dir: Path | None, certificate_pem: str, private_key_
     key_pem = key.private_bytes(
         serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
     )
-    _write_file(tls_dir, KEY_FILE, key_pem, _PRIVATE_FILE)
-    _write_file(tls_dir, CERT_FILE, chain_pem, _PUBLIC_FILE)
+    _install_pair(link if link is not None else ExecutorLink.from_environment(), chain_pem, key_pem)
 
 
 def _require_tls_dir(directory: Path | None) -> Path:

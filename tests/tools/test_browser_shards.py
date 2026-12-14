@@ -78,10 +78,10 @@ def test_failed_flaky_or_empty_shard_fails(
     assert message in error
 
 
-def _add_skipped_test(results: Path, browser: str, file: str) -> None:
+def _add_skipped_test(results: Path, browser: str, file: str, title: str = "") -> None:
     path = _report_path(results, browser, 1)
     report = json.loads(path.read_text(encoding="utf-8"))
-    skipped = {"file": file, "specs": [{"tests": [{"projectName": browser, "status": "skipped"}]}]}
+    skipped = {"file": file, "specs": [{"title": title, "tests": [{"projectName": browser, "status": "skipped"}]}]}
     report["suites"].append(skipped)
     report["stats"]["skipped"] = 1
     path.write_text(json.dumps(report), encoding="utf-8")
@@ -97,6 +97,24 @@ def test_undeclared_skip_fails(results: Path, capsys: pytest.CaptureFixture[str]
 def test_declared_engine_skip_passes(results: Path, browser: str) -> None:
     _add_skipped_test(results, browser, "design-contract/layout-rules.spec.mjs")
     assert main([str(results), *ARGS]) == 0
+
+
+DECLARED_DIAGNOSTICS_TITLE = (
+    "a live-tail fetch aborted on its own is reported at once by Chromium even when a navigation follows directly"
+)
+
+
+def test_declared_skip_of_a_named_test_passes(results: Path) -> None:
+    _add_skipped_test(results, "webkit", "diagnostics.spec.mjs", DECLARED_DIAGNOSTICS_TITLE)
+
+    assert main([str(results), *ARGS]) == 0
+
+
+def test_unexpected_skip_in_a_file_with_declared_skips_fails(results: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    _add_skipped_test(results, "webkit", "diagnostics.spec.mjs", "a console error is recorded")
+
+    assert main([str(results), *ARGS]) == EXIT_INCOMPLETE
+    assert "skipped tests outside the declared engine skips: diagnostics.spec.mjs" in capsys.readouterr().err
 
 
 def test_run_level_errors_fail(results: Path, capsys: pytest.CaptureFixture[str]) -> None:

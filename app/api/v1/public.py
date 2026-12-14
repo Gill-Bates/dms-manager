@@ -17,13 +17,11 @@ from typing import Any
 from pydantic import Field
 
 from app.adapters.contract import OPERATION_WRITE_START_SETTINGS
-from app.apply.deployment_export import DeploymentExport
 from app.apply.model import (
     ApplyOutcome,
     Conflict,
     ExecutionPlan,
     ModelBase,
-    OperatorStep,
     PlanStep,
     PreflightResult,
     ReviewPackage,
@@ -58,8 +56,6 @@ class PublicPlan(ModelBase):
     steps: list[PublicPlanStep]
     apply_classes: list[str]
     affected_components: list[str]
-    recreations: list[str]
-    operator_steps: list[OperatorStep]
     interruption_expected: bool
     requires_management_backup: bool
     last_verified_dms_backup: str | None = None
@@ -89,9 +85,7 @@ class PublicApplyOutcome(ModelBase):
     reconciliation_offer: bool = False
     message: str = ""
     run_id: int | None = None
-    deployment_export: DeploymentExport | None = None
     affected_keys: list[str] = Field(default_factory=list)
-    operator_steps: list[OperatorStep] = Field(default_factory=list)
 
 
 def _wire(registry: SettingsRegistry, key: str, value: Any) -> Any:
@@ -102,13 +96,15 @@ def _wire(registry: SettingsRegistry, key: str, value: Any) -> Any:
     return wire_value(definition, value) if is_start_setting(definition) else value
 
 
+def _wired_values(registry: SettingsRegistry, entry: ChangeItemView | DiffEntry) -> dict[str, Any]:
+    return {
+        "old_value": _wire(registry, entry.logical_key, entry.old_value),
+        "new_value": _wire(registry, entry.logical_key, entry.new_value),
+    }
+
+
 def item(registry: SettingsRegistry, view: ChangeItemView) -> ChangeItemView:
-    return view.model_copy(
-        update={
-            "old_value": _wire(registry, view.logical_key, view.old_value),
-            "new_value": _wire(registry, view.logical_key, view.new_value),
-        }
-    )
+    return view.model_copy(update=_wired_values(registry, view))
 
 
 def change_set(registry: SettingsRegistry, view: ChangeSetView) -> ChangeSetView:
@@ -116,15 +112,7 @@ def change_set(registry: SettingsRegistry, view: ChangeSetView) -> ChangeSetView
 
 
 def diff(registry: SettingsRegistry, entries: list[DiffEntry]) -> list[DiffEntry]:
-    return [
-        entry.model_copy(
-            update={
-                "old_value": _wire(registry, entry.logical_key, entry.old_value),
-                "new_value": _wire(registry, entry.logical_key, entry.new_value),
-            }
-        )
-        for entry in entries
-    ]
+    return [entry.model_copy(update=_wired_values(registry, entry)) for entry in entries]
 
 
 def _expected(registry: SettingsRegistry, step: PlanStep) -> dict[str, Any]:
@@ -168,5 +156,5 @@ def review(registry: SettingsRegistry, package: ReviewPackage) -> PublicReview:
     )
 
 
-def outcome(source: ApplyOutcome, operator_steps: list[OperatorStep]) -> PublicApplyOutcome:
-    return PublicApplyOutcome(**source.model_dump(), operator_steps=operator_steps)
+def outcome(source: ApplyOutcome) -> PublicApplyOutcome:
+    return PublicApplyOutcome(**source.model_dump())

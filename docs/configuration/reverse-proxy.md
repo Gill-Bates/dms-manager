@@ -44,6 +44,18 @@ Only for a trusted direct peer does the manager use `X-Forwarded-Proto` (HTTPS a
 right counts. The proxy must set these headers itself and must not pass on foreign values. `X-Forwarded-Host`,
 `X-Real-IP` and `Forwarded` are not evaluated.
 
+### Warning about an unlisted proxy
+
+If a request from a private IPv4 peer (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) carries `X-Forwarded-For` or
+`Forwarded` and the peer is not trusted, the manager logs one warning per process:
+
+```text
+request from private peer 172.18.0.1 carries X-Forwarded-For or Forwarded, but the peer is not trusted; all clients behind it share one rate limit. Add the proxy to DMS_MANAGER_TRUSTED_PROXIES
+```
+
+All users then share one [rate limit](../security/rate-limiting.md). The manager still ignores the header. List the
+proxy in `DMS_MANAGER_TRUSTED_PROXIES` and restart the manager.
+
 ## Origin check behind TLS
 
 State-changing session requests need a valid `Origin` header and CSRF token, also behind a proxy. The manager compares

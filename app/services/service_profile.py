@@ -106,10 +106,10 @@ class ServiceProfileService:
     def profile(self, actor: Actor) -> ServiceProfile:
         self._deps.permissions.require(actor, PERMISSION_VIEW)
         definitions = [self._deps.registry.lookup(item.key)[0] for item in SERVICE_DEFINITIONS]
-        stored = self._deps.adoption.read_stored([d.key for d in definitions])
+        keys = [d.key for d in definitions]
+        stored = self._deps.adoption.read_stored(keys)
         adoption = self._deps.adoption.summary(actor).settings
         staged = self._staged(actor)
-        keys = [d.key for d in definitions]
         approved_values = self._deps.staging.approved_values(actor, keys)
         conflicting = self._deps.staging.keys_with_overlapping_changes(actor)
         entries = []

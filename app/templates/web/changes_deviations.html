@@ -1,4 +1,5 @@
 {% import "components/ui.html" as ui %}
+{% set blocked = not connection.connected %}
 <div id="changes-deviations" class="view-body" hx-get="/ui/changes/deviations" hx-trigger="dms-drift-changed from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
   {% if deviations %}
   <section class="panel" aria-labelledby="deviations-title">
@@ -11,7 +12,7 @@
         <td>{{ row.desired }}</td><td>{{ row.actual }}</td>
         <td>{{ row.cause }}{% if row.known %}<p class="text-muted">{{ ui.tag("Kept", "info") }} {{ row.known.reason }} ({{ row.known.actor }})</p>{% endif %}</td>
         <td>{% if access.decide %}<div class="button-row">
-          {% if row.restorable and access.stage %}{{ ui.button("Restore", size="compact", aria_label="Restore: " ~ row.title, hx_post="/ui/changes/deviations/restore", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"keys": row.key}|tojson|forceescape) }}{% endif %}
+          {% if row.restorable and access.stage %}{{ ui.button("Restore", size="compact", aria_label="Restore: " ~ row.title, hx_post="/ui/changes/deviations/restore", hx_target="#view-body", hx_swap="outerHTML", hx_vals={"keys": row.key}|tojson|forceescape, disabled=blocked or none, aria_describedby=("changes-connection-notice" if blocked else none)) }}{% endif %}
           {{ ui.dialog_open("keep-dialog", "Keep", size="compact", data_fill_key=row.key, aria_label="Keep: " ~ row.title) }}
         </div>{% else %}{{ ui.tag("Permission required") }}{% endif %}</td>
       </tr>

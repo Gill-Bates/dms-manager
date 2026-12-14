@@ -7,7 +7,7 @@
 // the tiered contrast of text, icons and control boundaries (DMS-A11Y-001, DMS-COLOR-002) in both themes.
 import { measureContrast, measureControlBoundaries, measureFocus, themeSnapshot } from "./a11y-measure.mjs";
 import { expect, isolatedTest as test } from "./fixtures.mjs";
-import { animationsSettled, expectContrastTiers, layoutIssues, overflowsHorizontally, resetTheme, setTheme } from "./support.mjs";
+import { CONTROL_URL, animationsSettled, expectContrastTiers, layoutIssues, overflowsHorizontally, resetTheme, setTheme } from "./support.mjs";
 
 const HEIGHT = 900;
 const CONTRAST_PAGES = ["/ui/dashboard", "/ui/mailboxes", "/ui/changes", "/ui/system"];
@@ -137,6 +137,13 @@ test("a data table that scrolls sideways is a named, keyboard reachable region w
 	const table = regions.find((region) => region.selector.includes("table-wrap"));
 	expect(table, `scroll regions: ${regions.map((region) => region.selector).join(", ")}`).toMatchObject({ named: true, tabbable: true, reachable: true, inViewport: true });
 });
+test("a page with tabs opens at its top on a narrow screen", async ({ page }) => {
+	await page.setViewportSize({ width: 320, height: HEIGHT });
+	await page.goto("/ui/mailboxes");
+	await page.waitForFunction(() => document.readyState === "complete");
+	await expect(page.getByRole("heading", { level: 1 })).toBeInViewport();
+	expect(await page.evaluate(() => document.querySelector(".app-shell").scrollTop)).toBe(0);
+});
 test("contrast measurements sample text and control boundaries on an ambient gradient", async ({ page }) => {
 	await page.setViewportSize({ width: 200, height: 100 });
 	await page.setContent(`
@@ -173,6 +180,21 @@ test("contrast measurements sample text and control boundaries on an ambient gra
 	expect(Number(boundaries.findings[0].match(/: ([\d.]+):1$/)?.[1])).toBeLessThan(3);
 });
 
+/** What covers the focused close button and what its toast animates, sampled at the point measureFocus uses. */
+function describeCover() {
+	const element = document.activeElement;
+	const box = element.getBoundingClientRect();
+	const x = (Math.max(box.left, 0) + Math.min(box.right, window.innerWidth)) / 2;
+	const y = (Math.max(box.top, 0) + Math.min(box.bottom, window.innerHeight)) / 2;
+	const hit = document.elementFromPoint(x, y);
+	const toast = element.closest(".ui-toast");
+	return {
+		box: { left: box.left, top: box.top, width: box.width, height: box.height },
+		point: { x, y },
+		hit: hit && `${hit.tagName.toLowerCase()}${hit.id ? `#${hit.id}` : ""}${hit.className ? `.${String(hit.className).split(/\s+/).join(".")}` : ""}`,
+		animations: (toast?.getAnimations() ?? []).map((animation) => ({ name: animation.animationName ?? animation.constructor.name, playState: animation.playState, currentTime: animation.currentTime })),
+	};
+}
 for (const [viewport, theme] of [{ width: 320, height: 640 }, { width: 375, height: 812 }].flatMap((size) => ["light", "dark"].map((choice) => [size, choice]))) {
 	test(`persistent toast stacks stay reachable without covering controls at 200% text and ${viewport.width}px in the ${theme} theme`, async ({ page }) => {
 		await page.setViewportSize(viewport);
@@ -199,6 +221,7 @@ for (const [viewport, theme] of [{ width: 320, height: 640 }, { width: 375, heig
 			const region = page.locator(".ui-toast-region");
 			const closeButtons = region.locator(".ui-toast-close");
 			await expect(region.locator(".ui-toast")).toHaveCount(3);
+			await animationsSettled(page);
 			expect(await region.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
 			expect(await region.evaluate((element) => element.getBoundingClientRect().bottom)).toBeLessThanOrEqual(viewport.height);
 
@@ -209,7 +232,8 @@ for (const [viewport, theme] of [{ width: 320, height: 640 }, { width: 375, heig
 				expect(await close.evaluate((element) => element.tabIndex)).toBe(0);
 				await close.focus();
 				await expect(close).toBeFocused();
-				expect((await page.evaluate(measureFocus)).covered).toBe(false);
+				const closeFocus = await page.evaluate(measureFocus);
+				expect(closeFocus.covered, JSON.stringify({ index, closeFocus, ...(closeFocus.covered && (await page.evaluate(describeCover))) })).toBe(false);
 			}
 		} finally {
 			await resetTheme(page);
@@ -368,6 +392,20 @@ for (const { width, theme, zoom } of FOOTER_CASES) {
 	});
 }
 // DMS-BTN-005 and DMS-BTN-006: the primary page action is the right end of the header row and leads with the plus icon.
+// Task 33.2: Domains and System at 200 % text keep the page free of sideways scrolling and of layout findings.
+for (const [href, name] of [["/ui/domains", "Domains"], ["/ui/system", "System"]]) {
+	for (const width of [375, 1280]) {
+		test(`${name} stays inside the viewport and free of layout findings at ${width} px and 200% text`, async ({ page }) => {
+			await page.setViewportSize({ width, height: HEIGHT });
+			await page.goto(href);
+			await page.evaluate(() => { document.documentElement.style.fontSize = "200%"; });
+			await expect.poll(() => page.evaluate(() => Number.parseFloat(getComputedStyle(document.documentElement).fontSize))).toBeGreaterThan(30);
+			expect(await overflowsHorizontally(page)).toBe(false);
+			const { lines } = await layoutIssues(page, { label: `${name} (${width} px, 200%)` });
+			expect(lines).toEqual([]);
+		});
+	}
+}
 const ACTION_PAGES = [["/ui/domains", "Create domain"], ["/ui/aliases", "Create alias"], ["/ui/mailboxes", "Create mailbox"]];
 for (const width of [320, 375, 1280]) {
 	for (const [href, label] of ACTION_PAGES) {
@@ -433,17 +471,111 @@ for (const width of [375, 1280]) {
 	}
 }
 
+// DMS-AREA-001: the two stored-data tiles sit side by side above the shell breakpoint and stack below it.
+for (const [width, columns] of [[1280, 2], [375, 1]]) {
+	test(`the Administration Data tiles use ${columns} column(s) at ${width} px without overflow`, async ({ page }) => {
+		await page.setViewportSize({ width, height: HEIGHT });
+		await page.goto("/ui/administration");
+		await page.getByRole("tab", { name: "Data" }).click();
+		const tiles = page.locator("#admin-data-pane .tile-grid > .panel");
+		await expect(tiles).toHaveCount(2);
+		await expect(tiles.first()).toBeVisible();
+		const boxes = await tiles.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()).map(({ left, top, width: w }) => ({ left, top, width: w })));
+		if (columns === 2) {
+			expect(Math.abs(boxes[0].top - boxes[1].top), "tiles share a row").toBeLessThanOrEqual(1);
+			expect(boxes[1].left, "second tile right of the first").toBeGreaterThan(boxes[0].left + boxes[0].width - 1);
+			expect(Math.abs(boxes[0].width - boxes[1].width), "equal widths").toBeLessThanOrEqual(1);
+		} else {
+			expect(Math.abs(boxes[0].left - boxes[1].left), "tiles share a column").toBeLessThanOrEqual(1);
+			expect(boxes[1].top, "second tile below the first").toBeGreaterThan(boxes[0].top);
+		}
+		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+}
+
+// DMS-AREA-001: the four About tiles form a 2 x 2 grid on a desktop width and stack in one column on a phone.
+for (const [width, columns] of [[1280, 2], [375, 1]]) {
+	test(`the About tiles use ${columns} column(s) at ${width} px without overflow`, async ({ page }) => {
+		await page.setViewportSize({ width, height: HEIGHT });
+		await page.goto("/ui/about");
+		const tiles = page.locator("main .tile-grid > .panel, #view-body .tile-grid > .panel");
+		await expect(tiles).toHaveCount(4);
+		await expect(tiles.first()).toBeVisible();
+		const boxes = await tiles.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()).map(({ left, top, width: w }) => ({ left, top, width: w })));
+		const lefts = new Set(boxes.map((box) => Math.round(box.left)));
+		const tops = new Set(boxes.map((box) => Math.round(box.top)));
+		expect(lefts.size, "distinct columns").toBe(columns);
+		expect(tops.size, "distinct rows").toBe(4 / columns);
+		if (columns === 2) {
+			expect(Math.abs(boxes[0].top - boxes[1].top), "first row shares a top").toBeLessThanOrEqual(1);
+			expect(Math.abs(boxes[2].top - boxes[3].top), "second row shares a top").toBeLessThanOrEqual(1);
+			expect(Math.abs(boxes[0].left - boxes[2].left), "columns line up").toBeLessThanOrEqual(1);
+		}
+		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+}
+
+// DMS-AREA-001: the System tiles form two columns with one gap in both directions above the shell breakpoint, one column below it.
+for (const [width, columns] of [[1280, 2], [375, 1]]) {
+	test(`the System tiles use ${columns} column(s) at ${width} px, tables scroll inside their wrapper, nothing overflows`, async ({ page }) => {
+		await page.setViewportSize({ width, height: HEIGHT });
+		await page.goto("/ui/system");
+		const tiles = page.locator("#view-body .tile-grid > .panel");
+		await expect(tiles.first()).toBeVisible();
+		expect(await tiles.count()).toBeGreaterThanOrEqual(4);
+		const boxes = await tiles.evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect()).map(({ left, top, width: w, right, bottom }) => ({ left, top, width: w, right, bottom })));
+		const lefts = new Set(boxes.map((box) => Math.round(box.left)));
+		expect(lefts.size, "distinct columns").toBe(columns);
+		if (columns === 2) {
+			const columnGap = boxes[1].left - boxes[0].right;
+			const rowGap = boxes[2].top - Math.max(boxes[0].bottom, boxes[1].bottom);
+			expect(Math.abs(boxes[0].top - boxes[1].top), "first row shares a top").toBeLessThanOrEqual(1);
+			expect(Math.abs(boxes[0].width - boxes[1].width), "equal widths").toBeLessThanOrEqual(1);
+			expect(columnGap, "a gap separates the columns").toBeGreaterThan(0);
+			expect(Math.abs(columnGap - rowGap), "column gap equals row gap").toBeLessThanOrEqual(1);
+		} else {
+			for (let index = 1; index < boxes.length; index += 1) expect(boxes[index].top, `tile ${index} below the previous one`).toBeGreaterThan(boxes[index - 1].bottom - 1);
+		}
+		const wrappers = page.locator("#view-body .tile-grid .table-wrap");
+		for (let index = 0; index < await wrappers.count(); index += 1) {
+			const wrapper = wrappers.nth(index);
+			expect(await wrapper.evaluate((node) => getComputedStyle(node).overflowX), "a wide table scrolls in its wrapper").not.toBe("visible");
+			expect(await wrapper.evaluate((node) => node.getBoundingClientRect().right <= document.documentElement.clientWidth + 1)).toBe(true);
+		}
+		expect(await overflowsHorizontally(page)).toBe(false);
+	});
+}
 // DMS-TABLE-004: a data table column wraps between words, never inside a word, at a normal desktop width.
-test("the services table breaks no word and keeps the Default cell on one line at 1280 px", async ({ page }) => {
+test("the services table breaks no word and keeps the Default line of an opened row on one line at 1280 px", async ({ page, request }) => {
+	// Only rows with an Unknown check carry Details; the pinned time keeps a live reload from closing them.
+	expect((await request.post(`${CONTROL_URL}/external/services?checked=stale`)).ok()).toBe(true);
 	await page.setViewportSize({ width: 1280, height: HEIGHT });
 	await page.goto("/ui/system/services");
 	const table = page.locator("main .ui-table");
 	await expect(table.locator("tbody tr").first()).toBeVisible();
-	await expect(table.locator("thead th")).toHaveText(["Service", "Description", "Default", "Written", "Running", "Access"]);
+	await expect(table.locator("thead th")).toHaveText(["Service", "Running", "Last check", "Details"]);
+	const summaries = table.locator("tbody details > summary");
+	const count = await summaries.count();
+	expect(count).toBeGreaterThan(0);
+	for (let index = 0; index < count; index += 1) await summaries.nth(index).click();
+	await expect(table.locator("tbody details[open]")).toHaveCount(count);
 	const measured = await table.evaluate((element) => {
-		const cells = [...element.querySelectorAll("tbody th, tbody td")];
+		// Text of different sizes shares one line when the boxes overlap vertically; their tops differ.
+		const lineTops = (root) => {
+			const tops = [];
+			const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+				for (const match of node.data.matchAll(/\S+/g)) {
+					const range = document.createRange();
+					range.setStart(node, match.index);
+					range.setEnd(node, match.index + match[0].length);
+					tops.push(...[...range.getClientRects()].map((rect) => ({ top: rect.top, bottom: rect.bottom })));
+				}
+			}
+			return tops;
+		};
 		const brokenWords = [];
-		for (const cell of cells) {
+		for (const cell of element.querySelectorAll("tbody th, tbody td")) {
 			const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
 			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
 				for (const match of node.data.matchAll(/\S+/g)) {
@@ -454,30 +586,19 @@ test("the services table breaks no word and keeps the Default cell on one line a
 				}
 			}
 		}
-		const column = [...element.querySelectorAll("thead th")].findIndex((header) => header.textContent.trim() === "Default");
-		const defaults = [...element.querySelectorAll("tbody tr")].map((row) => {
-			const cell = row.children[column];
-			const tops = [];
-			const walker = document.createTreeWalker(cell, NodeFilter.SHOW_TEXT);
-			for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-				for (const match of node.data.matchAll(/\S+/g)) {
-					const range = document.createRange();
-					range.setStart(node, match.index);
-					range.setEnd(node, match.index + match[0].length);
-					tops.push(...[...range.getClientRects()].map((rect) => rect.top));
-				}
-			}
-			const singleLine = tops.length > 0 && Math.max(...tops) - Math.min(...tops) <= 1;
-			return { fits: cell.scrollWidth <= cell.clientWidth + 1, singleLine };
-		});
+		const defaults = [...element.querySelectorAll("tbody details li")]
+			.filter((item) => item.querySelector("strong")?.textContent.trim() === "Default:")
+			.map((item) => {
+				const tops = lineTops(item);
+				return { fits: item.scrollWidth <= item.clientWidth + 1, singleLine: tops.length > 0 && tops.every((rect) => rect.top < tops[0].bottom && rect.bottom > tops[0].top) };
+			});
 		return { brokenWords, defaults, scrolls: element.parentElement.scrollWidth > element.parentElement.clientWidth + 1 };
 	});
 	expect(measured.brokenWords).toEqual([]);
 	expect(measured.defaults.length).toBeGreaterThan(0);
-	for (const cell of measured.defaults) expect(cell).toEqual({ fits: true, singleLine: true });
+	for (const line of measured.defaults) expect(line).toEqual({ fits: true, singleLine: true });
 	expect(measured.scrolls).toBe(false);
 });
-
 test("the services table scrolls inside its container at 375 px instead of widening the page", async ({ page }) => {
 	await page.setViewportSize({ width: 375, height: HEIGHT });
 	await page.goto("/ui/system/services");
@@ -489,3 +610,37 @@ test("the services table scrolls inside its container at 375 px instead of widen
 	}));
 	expect(measured).toEqual({ containerScrolls: true, pageScrolls: false });
 });
+
+// Compact Anti-Spam tiles: a tile row shares one height, the switch stays a touch target and nothing overflows.
+for (const theme of ["light", "dark"]) {
+	for (const width of [320, 375, 1280]) {
+		test(`the Anti-Spam Filtering and Learning tiles are compact and contained at ${width} px in the ${theme} theme`, async ({ page }) => {
+			await page.setViewportSize({ width, height: HEIGHT });
+			await page.goto("/ui/antispam");
+			await setTheme(page, theme);
+			for (const name of ["Filtering", "Learning"]) {
+				await page.getByRole("tab", { name }).click();
+				const form = page.getByRole("form", { name: `${name} settings`, exact: true });
+				const tiles = form.locator(".tile-grid > section");
+				await expect(tiles.first()).toBeVisible();
+				const boxes = await tiles.evaluateAll((nodes) => nodes.map((node) => {
+					const { top, height, bottom } = node.getBoundingClientRect();
+					return { top: Math.round(top), height, bottom };
+				}));
+				for (const box of boxes) expect(box.height, `${name} tile height`).toBeLessThan(width === 1280 ? 200 : 260);
+				for (const box of boxes) {
+					const sameRow = boxes.filter((other) => Math.abs(other.top - box.top) <= 1);
+					for (const other of sameRow) expect(Math.abs(other.height - box.height), `${name} row heights`).toBeLessThanOrEqual(1);
+				}
+				const switchBox = await form.getByRole("switch").first().evaluate((node) => {
+					const { width: w, height: h } = node.getBoundingClientRect();
+					return { w, h };
+				});
+				expect(switchBox.w).toBeGreaterThanOrEqual(24);
+				expect(switchBox.h).toBeGreaterThanOrEqual(24);
+				expect(await overflowsHorizontally(page)).toBe(false);
+			}
+			await resetTheme(page);
+		});
+	}
+}

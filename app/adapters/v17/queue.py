@@ -6,9 +6,9 @@
 
 """Read the Postfix queue counts from the showq socket; counts only, never a request.
 
-The parser is the one proven by tools/integration-gate/queue/showq.py. The reader only connects and
-receives: it has no send, write or process code. Every failure is ``QueueUnknownError`` with a fixed
-reason token: an unreadable queue is Unknown, never 0, and no entry data (address, id, subject) is kept.
+The reader only connects and receives: it has no send, write or process code. Every failure is
+``QueueUnknownError`` with a fixed reason token: an unreadable queue is Unknown, never 0, and no entry data
+(address, id, subject) is kept.
 """
 
 from __future__ import annotations

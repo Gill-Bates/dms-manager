@@ -47,7 +47,7 @@ def _blocks(project: Any) -> Iterator[tuple[Any, Any]]:
 
 
 def check_z_scale(project: Any) -> list[Hit]:
-    """DMS-ELEV-004: the four z-index tokens exist in tokens.css and rise in the named order."""
+    """DMS-ELEV-004: the five z-index tokens exist in tokens.css and rise in the named order."""
     if project.tokens is None:
         return []
     values: dict[str, tuple[int | None, int]] = {}
@@ -126,6 +126,23 @@ def check_viewport_meta(project: Any) -> list[Hit]:
     return hits
 
 
+def _overscroll_axes(decls: Any) -> dict[str, str]:
+    """Per-axis overscroll-behavior after the one- and two-value shorthand and the longhands, in cascade order."""
+    state = {"x": "auto", "y": "auto"}
+    for decl in decls:
+        parts = decl.value.replace("!important", "").split()
+        if decl.name == "overscroll-behavior":
+            if len(parts) == 1:
+                state["x"] = state["y"] = parts[0]
+            elif len(parts) == len(state):
+                state["x"], state["y"] = parts
+            else:
+                state["x"] = state["y"] = "invalid"
+        elif decl.name in {"overscroll-behavior-x", "overscroll-behavior-y"}:
+            state[decl.name[-1]] = parts[0] if len(parts) == 1 else "invalid"
+    return state
+
+
 def check_overscroll(project: Any) -> list[Hit]:
     """DMS-SCROLL-003: a scrolling region sets overscroll-behavior: contain for its scrolling axis."""
     hits: list[Hit] = []
@@ -137,15 +154,9 @@ def check_overscroll(project: Any) -> list[Hit]:
                 axes["x"], axes["y"] = parts[0], parts[-1]
             elif decl.name in {"overflow-x", "overflow-y"}:
                 axes[decl.name[-1]] = decl.value.strip()
-        contained = {
-            axis: any(
-                d.name in {"overscroll-behavior", f"overscroll-behavior-{axis}"} and "contain" in d.value
-                for d in block.decls
-            )
-            for axis in "xy"
-        }
+        overscroll = _overscroll_axes(block.decls)
         for axis, value in axes.items():
-            if value in _SCROLLING and not contained[axis]:
+            if value in _SCROLLING and overscroll[axis] != "contain":
                 line = next((d.line for d in block.decls if d.name.startswith("overflow")), block.line)
                 hits.append(
                     (

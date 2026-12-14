@@ -11,8 +11,10 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
+from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.provisioning.inputs import directories
 from app.services.diagnostics import DnsExpectations, DnsReport
+from app.services.dkim_keygen import DkimKeyError, staged_record
 from app.services.dms_views import DmsUnavailableError, NotSupportedError
 from app.services.dns_status import DNS_CACHE, DNS_REFRESHER, dns_verdict
 from app.services.drift import StateView
@@ -22,6 +24,7 @@ from app.services.ports import PermissionDeniedError
 from app.services.provisioning_status import prepared_status
 from app.services.readiness import Readiness, ReadinessFacts, assess
 from app.web.support import read_view
+from app.web.text import STARTING_POINT_DEFAULT, STARTING_POINT_REASONS
 
 if TYPE_CHECKING:
     from app.web.support import WebContext
@@ -66,6 +69,7 @@ def collect_facts(ctx: WebContext) -> ReadinessFacts:
         prepared=prepared,
         dms_reachable=reachable,
         version_confirmed=_version_confirmed(ctx),
+        adapter_selected=not isinstance(ctx.services.adapter, IncompatibleDmsAdapter),
     )
     return with_activation(ctx, facts)
 
@@ -117,9 +121,35 @@ def dns_lookup(ctx: WebContext, domain: str, hostname: str) -> DnsReport:
     view, _ = read_view(lambda: ctx.services.views.dkim_status(ctx.actor, domain))
     selector = None if view is None else view.data.selector
     return ctx.services.diagnostics.check_dns(
-        ctx.actor, domain, DnsExpectations(mx_hosts=(hostname,), dkim_selector=selector)
+        ctx.actor,
+        domain,
+        DnsExpectations(mx_hosts=(hostname,), dkim_selector=selector, dkim_record=_staged_dkim(ctx, domain, selector)),
     )
+
+
+def _staged_dkim(ctx: WebContext, domain: str, selector: str | None) -> str | None:
+    """The public record of the key staged for this selector, the only thing a published key may be compared with."""
+    root = ctx.services.dkim_managed_dir
+    if root is None or not selector:
+        return None
+    try:
+        staged = staged_record(root, domain, selector)
+    except DkimKeyError:
+        return None
+    return None if staged is None else staged.record_value
 
 
 def readiness_view(ctx: WebContext) -> Readiness | None:
     return assess(collect_facts(ctx)) if ctx.access.view else None
+
+
+def starting_point_reason(ctx: WebContext) -> str:
+    """Why the starting point is missing: the stored refusal of the setup, else the default text."""
+    service = ctx.services.activation
+    if service is None:
+        return STARTING_POINT_DEFAULT
+    try:
+        refusal = service.starting_point_refusal(ctx.principal)
+    except PermissionDeniedError, ActivationError:
+        return STARTING_POINT_DEFAULT
+    return STARTING_POINT_REASONS.get(refusal or "", STARTING_POINT_DEFAULT)

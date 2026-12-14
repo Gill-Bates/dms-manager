@@ -122,6 +122,8 @@ def test_exit_code_arguments_and_run_cores_reach_the_command(tmp_path: Path) -> 
     assert (
         _run(tmp_path, "sh", "-c", 'echo "$DMS_MANAGER_TEST_RUN_CORES"').stdout == f"{PINNED_BUDGET['coresPerRun']}\n"
     )
+    workers = _run(tmp_path, "sh", "-c", 'echo "$DMS_MANAGER_TEST_WORKERS"').stdout
+    assert int(workers) >= 1
 
 
 def test_signal_stops_the_command_and_frees_the_slot(tmp_path: Path, holder: subprocess.Popen[bytes]) -> None:

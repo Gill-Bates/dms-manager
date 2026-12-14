@@ -34,7 +34,6 @@
 .wizard-step[data-state="current"] { background: var(--color-surface-muted); color: var(--color-text); }
 .wizard-step[data-state="current"] .wizard-step-marker { border-color: var(--color-action-primary-bg); background: var(--color-action-primary-bg); color: var(--color-action-primary-fg); }
 
-.wizard-warning-list { padding-left: var(--space-5); }
 
 /* TLS certificate source: three selection cards. */
 .wizard-modes { border: 0; padding: 0; margin: 0 0 var(--space-3); min-width: 0; }
@@ -49,6 +48,8 @@
 .wizard-overview { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-4); margin: 0; }
 .wizard-overview dd { margin: 0; overflow-wrap: anywhere; }
 .wizard-checks { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
+.wizard-checks li { display: grid; grid-template-columns: 5.5rem minmax(0, 1fr); align-items: center; gap: var(--space-3); }
+.wizard-checks .ui-status { justify-self: start; }
 
 .wizard-actions { margin-top: var(--space-3); padding-block: var(--space-3); border-top: 1px solid var(--color-divider); }
 
@@ -113,6 +114,7 @@
 @media (width > 48rem) {
   .wizard-with-progress { grid-template-columns: 15rem minmax(0, 1fr); align-items: start; gap: var(--space-5); }
   .wizard-with-progress .wizard-progress { position: sticky; top: 0; }
+  .wizard-with-progress .wizard-failure { grid-column: 1 / -1; }
   .wizard-choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 

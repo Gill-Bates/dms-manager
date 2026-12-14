@@ -15,10 +15,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import time
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Any
 
 from app import __version__
 from app.adapters.base import DmsAdapter
@@ -32,21 +34,24 @@ from app.adapters.imap_quota import ImapQuotaUsageReader, config_from_environmen
 from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.registry import build_real_adapter
 from app.adapters.simulated import CounterQueryError, CounterSnapshot, SimulatedDmsAdapter
+from app.adapters.tls_trust import optional_path
 from app.adapters.v17.logcursor import SqliteCursorStore
-from app.adapters.version_declaration import SHIPPED_RELEASE
+from app.adapters.version_declaration import SHIPPED_RELEASE, declaration_from_environment
 from app.apply.engine import DEFAULT_HANDLER_END_WAIT, ApplyDependencies, ApplyEngine, ApplyOptions
 from app.apply.verify import LoginVerification
 from app.audit.service import AuditLog, AuditService
 from app.auth.bootstrap import CREDENTIAL_FILE
 from app.auth.roles import Role as AuthRole
 from app.auth.service import AuthOptions, AuthService
+from app.config.runtime_defaults import CONFIG_DIR_ENV, MANAGED_DIR_ENV, TLS_DIR_ENV, with_internal_defaults
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import CapabilityRepository, ConfigSnapshotRepository
 from app.db.sqlite.schema import initialize_schema
+from app.executor_link import ExecutorLink, read_dms_state
 from app.metrics.takeover import import_metric_samples
 from app.metrics.tsdb import MetricStore
 from app.provisioning.state import config_state
-from app.runtime_defaults import CONFIG_DIR_ENV, MANAGED_DIR_ENV, TLS_DIR_ENV, with_internal_defaults
+from app.runtime.startup_phase import when_setup_completes
 from app.schemas.capabilities import Capability
 from app.security.crypto import KeyFormatError, MissingKeyError, load_keyring
 from app.security.dms_password_hash import DEFAULT_ROUNDS, Sha512CryptHasher
@@ -56,8 +61,11 @@ from app.services.backup_actions import BackupActions
 from app.services.compatibility import CompatibilityService
 from app.services.dashboard import DashboardDependencies, DashboardService
 from app.services.dashboard_layout import DashboardLayoutService
+from app.services.data_retention import DataRetentionService
 from app.services.deployment_probe import SMTP_PORT, ProbeEndpoints, SocketDeploymentProbe
 from app.services.diagnostics import DiagnosticsDependencies, DiagnosticsService
+from app.services.dkim_reuse import DkimReuse, DkimReuseResult
+from app.services.dms_connection import observe_connection
 from app.services.dms_views import DmsViewService
 from app.services.dns_resolver import DnspythonResolver
 from app.services.drift import DriftDependencies, DriftError, DriftOptions, DriftService
@@ -71,6 +79,7 @@ from app.services.onboarding import OnboardingOptions, OnboardingService
 from app.services.onboarding_activation import (
     ACTIVATION_EVENT,
     ACTIVATION_MONITOR_SECONDS,
+    RETRYABLE_REFUSAL,
     ActivationOptions,
     ActivationService,
 )
@@ -78,15 +87,20 @@ from app.services.onboarding_verification import CheckName
 from app.services.pending_passwords import PendingPasswords
 from app.services.ports import Actor, PermissionDeniedError
 from app.services.quota_usage import QuotaUsageSource
+from app.services.readiness import DmsConnection
 from app.services.setting_status import SettingStatus, setting_statuses
 from app.services.staging import StagingDependencies, StagingOptions, StagingService
 from app.services.theme_preference import ThemePreferenceService
 from app.services.timeseries import TimeseriesService
 from app.services.tls_probe import SocketTlsProbe
+from app.services.update_check import UpdateCheckService
 from app.settings.registry import default_registry
 from app.startup import SECRETS_DIR_ENV, StartupError, parse_port
 
 logger = logging.getLogger(__name__)
+
+STARTING_POINT_ATTEMPTS = 3
+STARTING_POINT_PAUSE = 2.0
 DATABASE_ENV = "DMS_MANAGER_DATABASE"
 TSDB_DIRECTORY = "tsdb"
 BACKUP_DIR_ENV = "DMS_MANAGER_BACKUP_DIR"
@@ -134,22 +148,42 @@ class Services:
     notifications: ChangeNotifications
     snapshot: ActualSnapshotStore
     log_tail: LogTailService
+    data_retention: DataRetentionService
     bootstrap_password_file: Path | None = None
     quota_usage: QuotaUsageSource | None = None
     onboarding: OnboardingService | None = None
     activation: ActivationService | None = None
     dkim_managed_dir: Path | None = None
     dkim_config_dir: Path | None = None
+    update_check: UpdateCheckService | None = None
 
     metric_store: MetricStore | None = None
+
+    def reuse_dkim_key(self, actor: Actor, domain: str, selector: str) -> DkimReuseResult:
+        return self._dkim_reuse().reuse(actor, domain, selector)
+
+    def dkim_reuse_offered(self, actor: Actor, domain: str, selector: str) -> bool:
+        return self._dkim_reuse().offered(actor, domain, selector)
+
+    def _dkim_reuse(self) -> DkimReuse:
+        return DkimReuse(self.auth, self.audit_log, self.dkim_config_dir)
 
     def use_metric_store(self, store: MetricStore) -> None:
         """Route samples and time-series reads to the embedded store and take over the old SQLite rows once."""
         import_metric_samples(self.database, store)
         self.metric_store = store
         self.sampler.attach_store(store)
+        self.data_retention.attach_store(store)
         self.timeseries.attach_store(store)
         self.dashboard.use_metric_store(store)
+
+    def dms_connection(self) -> DmsConnection:
+        """The DMS connection signal of this request; answered from cached facts, it never asks DMS."""
+        offered = None if self.onboarding is None else self.onboarding.offer().offered
+        if offered and self.activation is not None and self.activation.setup_finished():
+            # A finished wizard is not offered again; the notice names the connection state, not "Start setup".
+            offered = False
+        return observe_connection(self.adapter, self.snapshot, setup_offered=offered)
 
     def setting_statuses(self, actor: Actor) -> list[SettingStatus]:
         """Availability of every managed setting for the active adapter and the current detection."""
@@ -175,6 +209,14 @@ class Services:
                 raise
         return self.engine.shutdown(timeout=timeout, close_database=True)
 
+    def setup_complete(self) -> bool:
+        """The setup gate of the background reads: no wizard, or a Desired_State_Snapshot exists."""
+        return self.onboarding is None or self.drift.is_initialized()
+
+    async def await_setup(self, stop: asyncio.Event) -> bool:
+        """Wait for the setup gate; False when ``stop`` came first. Opening it restarts the start-up phase."""
+        return await when_setup_completes(stop, lambda: asyncio.to_thread(self.setup_complete))
+
     async def run_sampler(self, stop: asyncio.Event) -> None:
         logger.debug("metrics sampler loop start")
         await self.sampler.run(stop)
@@ -194,11 +236,15 @@ class Services:
         """Observe queue and services once for all browsers and announce changes over the event stream."""
         emit = self.notifications.emit
         logger.debug("live watch loops start")
-        await asyncio.gather(
-            run_live_watch(self.views.observe_live, emit, stop),
-            run_live_watch(self.log_tail.observe, emit, stop, interval=LOG_TAIL_SECONDS),
-        )
+        async with asyncio.TaskGroup() as loops:
+            loops.create_task(run_live_watch(self.views.observe_live, emit, stop))
+            loops.create_task(run_live_watch(self.log_tail.observe, emit, stop, interval=LOG_TAIL_SECONDS))
         logger.debug("live watch loops stop")
+
+    async def run_update_check(self, stop: asyncio.Event) -> None:
+        """The background refresh of the update check; absent in tests and demos, so they never reach GitHub."""
+        if self.update_check is not None:
+            await self.update_check.run(stop)
 
     async def run_activation_monitor(self, stop: asyncio.Event) -> None:
         """Continue an authorized activation and announce each visible progress change."""
@@ -303,6 +349,7 @@ def build_services(
             clock=options.clock,
             changed=lambda: notifications.emit("changes.pending", "dashboard.changed"),
             remember_password=None if pending is None else pending.remember,
+            connection=lambda: observe_connection(dms, snapshot),
         ),
     )
     drift = DriftService(
@@ -359,7 +406,12 @@ def build_services(
         layouts=DashboardLayoutService(database, audit_log),
         theme_preferences=ThemePreferenceService(database, audit_log),
         views=views,
-        dashboard=DashboardService(DashboardDependencies(database, cached, loaded, views, auth), options.sampler),
+        dashboard=DashboardService(
+            DashboardDependencies(
+                database, cached, loaded, views, auth, first_drift_round_pending=lambda: drift.first_round_pending
+            ),
+            options.sampler,
+        ),
         timeseries=TimeseriesService(database, cached, auth, options.sampler, clock=options.clock),
         sampler=sampler,
         compatibility=CompatibilityService(loaded),
@@ -372,6 +424,7 @@ def build_services(
         notifications=notifications,
         snapshot=snapshot,
         log_tail=LogTailService(dms, views, options.clock),
+        data_retention=DataRetentionService(database, auth, audit_log, options.clock),
         bootstrap_password_file=bootstrap_password_file,
     )
 
@@ -422,14 +475,19 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
         metric_store = MetricStore(Path(path).parent / TSDB_DIRECTORY)
         services.use_metric_store(metric_store)
         backup.attach_metrics(metric_store)
-    dkim_root = environ.get(MANAGED_DIR_ENV, "").strip()
-    services.dkim_managed_dir = Path(dkim_root) if dkim_root else None
-    services.dkim_config_dir = Path(config_dir) if config_dir else None
+    services.update_check = UpdateCheckService(lambda: APP_VERSION, lambda: SHIPPED_RELEASE.version)
+    services.dkim_managed_dir = _optional_path(environ, MANAGED_DIR_ENV)
+    services.dkim_config_dir = _optional_path(environ, CONFIG_DIR_ENV)
     if config_dir:
         # Without a readable config root the wizard is not offered (fail closed).
         services.onboarding = OnboardingService(
             database, services.auth, services.audit_log, lambda: config_state(Path(config_dir))
-        ).with_options(OnboardingOptions(key_ring=lambda: keyring, tls_dir=_optional_path(environ, TLS_DIR_ENV)))
+        ).with_options(
+            OnboardingOptions(
+                key_ring=lambda: keyring,
+                declaration=lambda: declaration_from_environment(environ),
+            )
+        )
         services.activation = ActivationService(
             database,
             services.auth,
@@ -439,6 +497,7 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
                 artifact_dir=Path(managed_dir),
                 staging=services.staging,
                 deployment_probe=_deployment_probe(environ),
+                dms_state=_dms_state_reader(),
                 not_measured=_NOT_MEASURED,
                 endpoint=environ.get(DMS_HOST_ENV, "").strip() or "the mail server",
                 declared_version=SHIPPED_RELEASE.version,
@@ -447,7 +506,11 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
                 manager_secrets_dir=_optional_path(environ, SECRETS_DIR_ENV),
                 config_dir=Path(config_dir),
                 on_verified=lambda actor, address, recorder: create_starting_point(
-                    services.drift, actor, address, recorder
+                    services.drift,
+                    actor,
+                    address,
+                    recorder,
+                    refresh_version=getattr(real_adapter, "refresh_version", None),
                 ),
             ),
         )
@@ -465,6 +528,10 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
 
 # Image version, digest and an approved target are not observable without the Docker socket.
 _NOT_MEASURED = frozenset({CheckName.VERSION, CheckName.IMAGE_DIGEST, CheckName.TARGET_STATE})
+
+
+def _dms_state_reader() -> Callable[[], dict[str, Any] | None] | None:
+    return read_dms_state if ExecutorLink.from_environment().available else None
 
 
 def _deployment_probe(environ: Mapping[str, str]) -> SocketDeploymentProbe | None:
@@ -498,17 +565,38 @@ def check_database_setting(environ: Mapping[str, str]) -> None:
         raise StartupError(message)
 
 
-def create_starting_point(drift: DriftService, actor: Actor, address: str, recorder: str | None = None) -> str | None:
+def create_starting_point(
+    drift: DriftService,
+    actor: Actor,
+    address: str,
+    recorder: str | None = None,
+    *,
+    refresh_version: Callable[[], None] | None = None,
+) -> str | None:
     """The refusal code of the starting point after a verified setup, None when it exists."""
-    try:
-        drift.initialize_after_onboarding(actor, {address}, recorder=recorder)
-    except DriftError as error:
-        return error.code
-    except PermissionDeniedError:
-        return "permission_denied"
-    return None
+    # The version lock is a cached background result; while it says "unreachable" every inventory read is refused
+    # (actual_incomplete). Refresh it before each try and retry that one code a bounded number of times.
+    refused: str | None = None
+    for attempt in range(STARTING_POINT_ATTEMPTS):
+        if attempt:
+            time.sleep(STARTING_POINT_PAUSE * attempt)
+        if refresh_version is not None:
+            try:
+                refresh_version()
+            except Exception:
+                logger.warning("refreshing the DMS version before the starting point failed", exc_info=True)
+        try:
+            drift.initialize_after_onboarding(actor, {address}, recorder=recorder)
+        except DriftError as error:
+            refused = error.code
+            if refused != RETRYABLE_REFUSAL:
+                return refused
+        except PermissionDeniedError:
+            return "permission_denied"
+        else:
+            return None
+    return refused
 
 
 def _optional_path(environ: Mapping[str, str], name: str) -> Path | None:
-    value = environ.get(name, "").strip()
-    return Path(value) if value else None
+    return optional_path(environ.get(name, ""))

@@ -9,11 +9,11 @@
 from __future__ import annotations
 
 ANTISPAM_SETTINGS: tuple[tuple[str, str, str], ...] = (
-    ("spam.greylisting.enabled", "Greylisting", "Rspamd temporarily defers unknown senders."),
+    ("spam.greylisting.enabled", "Greylisting", "Rspamd defers mail from unknown senders."),
     (
         "spam.learning.auto.enabled",
         "Automatic learning",
-        "Training any mailbox affects the shared learning database. Enable this only after testing.",
+        "Affects the shared learning database; test first.",
     ),
 )
 
@@ -23,13 +23,13 @@ ANTISPAM_SERVICE_SWITCHES: tuple[tuple[str, str, str, str], ...] = (
         "services.postgrey.enabled",
         "Postgrey greylisting",
         "Enable Postgrey greylisting",
-        "The separate Postgrey service, independent of the Rspamd greylisting.",
+        "Separate service, independent of Rspamd greylisting.",
     ),
     (
         "services.clamav.enabled",
         "Virus scanning",
         "Enable ClamAV virus scanning",
-        "ClamAV scans mail for viruses.",
+        "Uses ClamAV.",
     ),
 )
 SERVICE_NAMES: dict[str, str] = {
@@ -54,6 +54,26 @@ _LABELS = {
     "mail.message_size_limit": "Message size limit (bytes)",
     "mail.mailbox_size_limit": "Mailbox size limit (bytes)",
     "dkim.signing.engine": "DKIM signing engine",
+    "security.sender_spoof_protection.enabled": "Sender spoofing protection",
+    "tls.level": "TLS security level",
+    "smtp.dnsbl.enabled": "DNS block list check",
+    "smtp.postscreen.action": "Postscreen action",
+    "relay.default_host": "Outgoing mail relay (smarthost)",
+    "forwarding.srs.enabled": "Rewrite the sender of forwarded mail (SRS)",
+    "forwarding.srs.exclude_domains": "Domains excluded from SRS",
+    "forwarding.srs.sender_classes": "Sender addresses SRS rewrites",
+    "reports.pflogsumm.trigger": "Mail log summary report",
+    "reports.pflogsumm.recipient": "Mail log summary recipients",
+    "reports.pflogsumm.sender": "Mail log summary sender",
+    "reports.logwatch.interval": "Logwatch report interval",
+    "reports.logwatch.recipient": "Logwatch report recipients",
+    "reports.logwatch.sender": "Logwatch report sender",
+    "reports.recipient": "Report recipient (all reports)",
+    "reports.sender": "Report sender (all reports)",
+    "logs.rotation.interval": "Log rotation interval",
+    "logs.rotation.count": "Rotated log files kept",
+    "spam.move_to_junk.enabled": "Move spam to Junk folder",
+    "spam.check_authenticated.enabled": "Spam check for authenticated senders",
     "metrics.retention.raw_days": "Raw metrics retention (days)",
     "metrics.retention.aggregate_days": "Aggregated metrics retention (days)",
 }

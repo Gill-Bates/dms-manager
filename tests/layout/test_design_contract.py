@@ -13,6 +13,7 @@ violation to a copy of the project and assert the gate reports it, so the checks
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -23,6 +24,7 @@ from design_contract_css import Block, parse_css
 from design_contract_status import (
     Demonstration,
     StatusInputs,
+    _demonstrate,
     apply_demonstration,
     build_status,
     load_demonstrations,
@@ -662,3 +664,45 @@ def test_rule_status_attributes_a_manual_rule_to_the_manual_layer_not_to_a_test_
     inputs = StatusInputs(tmp_path, {"ZZZ-001": 1}, {"ZZZ-001": (level, "note")}, set(), [], lambda _: [], {})
     (record,) = build_status(inputs)
     assert record["implemented"] == implemented, record
+
+
+def test_demonstration_copy_leaves_out_symlinks_that_leave_the_project(tmp_path: Path) -> None:
+    outside = tmp_path / "outside.txt"
+    outside.write_text("secret", encoding="utf-8")
+    project = tmp_path / "project"
+    css = project / "app/static/css"
+    css.mkdir(parents=True)
+    (project / "DESIGN.md").write_text("design", encoding="utf-8")
+    (css / "a.css").write_text("a{}", encoding="utf-8")
+    (css / "leak.css").symlink_to(outside)
+    (project / "app/static/vendor").mkdir()
+    (project / "app/static/vendor/v.css").symlink_to(outside)
+    seen: list[set[str]] = []
+
+    def run(copy: Path) -> list[gate.Finding]:
+        seen.append({path.relative_to(copy).as_posix() for path in copy.rglob("*") if path.is_file()})
+        return []
+
+    demo = Demonstration("TOK-001", "app/static/css/a.css", "b{}")
+    _demonstrate(project, demo, run)
+    assert seen[0] == {"DESIGN.md", "app/static/css/a.css"}
+
+
+@pytest.mark.parametrize(
+    ("entry", "id_text"),
+    [
+        pytest.param({"file": "a", "append": "no separator", "mode": "replace"}, "needs a value", id="replace-no-bar"),
+        pytest.param({"file": "a", "append": "x", "mode": "swap"}, "needs a value", id="swap-no-bar"),
+        pytest.param({"file": "a", "append": "x", "mode": "bogus"}, "is unknown", id="unknown-mode"),
+    ],
+)
+def test_invalid_demonstration_is_reported_with_its_id_and_never_crashes(
+    tmp_path: Path, entry: dict[str, str], id_text: str
+) -> None:
+    path = tmp_path / "demos.json"
+    path.write_text(json.dumps({"DMS-TOK-001": entry}), encoding="utf-8")
+    recorded, problem = load_demonstrations(path)
+    assert problem is not None
+    assert "DMS-TOK-001" in problem
+    assert id_text in problem
+    assert id_text in (apply_demonstration(tmp_path, recorded["TOK-001"]) or "")

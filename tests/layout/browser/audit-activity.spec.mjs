@@ -39,6 +39,26 @@ async function openActivity(page, request) {
 
 test.use({ viewport: { width: 1440, height: 900 } });
 
+test("a hydrated source IP spaces the flag, the country and the separators by exactly one space token", async ({ page, request }) => {
+	for (const row of ROWS) expect((await request.post(`${CONTROL_URL}/external/audit?${new URLSearchParams(row)}`)).ok()).toBe(true);
+	await page.route("**/ui/ip-enrichment", (route) => route.fulfill({ json: { data: { "203.0.113.7": { global: true, country: "DE", asn: 3320, provider: "Example Net" } } } }));
+	await page.goto("/ui/administration");
+	await page.getByRole("tab", { name: "Activity" }).click();
+	const meta = activity(page).locator('.ip-enrichment-meta[data-ip-for="203.0.113.7"]');
+	await expect(meta.locator("img.ip-enrichment-flag")).toBeVisible();
+	const gaps = await meta.evaluate((node) => {
+		const token = parseFloat(getComputedStyle(node).getPropertyValue("--space-1")) * parseFloat(getComputedStyle(document.documentElement).fontSize);
+		const range = document.createRange();
+		const edges = (target) => { range.selectNode(target); const box = range.getBoundingClientRect(); return { left: box.left, right: box.right }; };
+		const flag = edges(node.querySelector("img"));
+		const country = edges(node.querySelector("img").nextSibling);
+		const separator = edges(node.childNodes[1]);
+		return { token, flagToCountry: country.left - flag.right, countryToSeparator: separator.left - country.right };
+	});
+	expect(gaps.flagToCountry).toBeCloseTo(gaps.token, 0);
+	expect(gaps.countryToSeparator).toBeCloseTo(gaps.token, 0);
+});
+
 test("the Activity table has six labelled columns and each hydrated row shows its source IP exactly once", async ({ page, request }) => {
 	await openActivity(page, request);
 	const table = activity(page).locator("table");

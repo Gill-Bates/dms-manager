@@ -20,25 +20,22 @@ from dataclasses import dataclass, replace
 from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Response
 from fastapi.responses import HTMLResponse, RedirectResponse
 
-from app.apply.deployment_export import DeploymentExportError
 from app.apply.model import ApplyConfirmation, ApplyError, ApplyOutcome, ExecutionPlan, Finding, ReviewPackage
+from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.services.drift import TRIGGER_VIEW, DriftError, DriftItem
-from app.services.onboarding_activation import ActivationError
 from app.services.ports import PermissionDeniedError
 from app.services.staging import (
     CONFLICT_DEPENDENCY,
     CONFLICT_OVERLAP,
     CONFLICT_STALE,
     STATUS_APPLYING,
-    STATUS_AWAITING_EXTERNAL,
     STATUS_CONFLICTED,
     STATUS_FAILED,
     STATUS_PARTIAL,
     STATUS_SUCCEEDED,
-    ChangeItemKind,
     ChangeSetView,
     ConflictView,
 )
@@ -54,6 +51,7 @@ from app.web.change_results import (
 )
 from app.web.change_text import Operation, edit_url, format_value, group_changes, subject_title
 from app.web.forms import confirmation as confirmed_flag
+from app.web.readiness import starting_point_reason
 from app.web.support import (
     CHANGES_URL,
     OPEN_STATUSES,
@@ -108,10 +106,8 @@ MAILDATA_NOTE = (
 )
 LEARNING_NOTE = "Training any mailbox affects the shared global learning database."
 LEARNING_KEY = "spam.learning.auto.enabled"
-RECREATE_ELSEWHERE = "The DMS container has to be recreated outside DMS Manager."
-RECREATE_NOTE = (
-    "The DMS container has to be recreated, which DMS Manager cannot do itself. "
-    "The change takes effect only after you recreate it."
+START_SETTING_NOTE = (
+    "A start setting is applied by the executor and counts as effective only when the running mail server confirms it."
 )
 CLASS_HINTS = {
     "service_reload": (
@@ -119,18 +115,9 @@ CLASS_HINTS = {
         "Reload",
         "A service is reloaded when this is applied; connections may drop briefly.",
     ),
-    "container_recreate": ("pending", "Restart", RECREATE_NOTE),
+    "mail_server_restart": ("pending", "Start setting", START_SETTING_NOTE),
     "unsupported": ("unsupported", None, "The current adapter cannot apply this change."),
 }
-STARTING_POINT_REASONS = {
-    "foreign_configuration": "The mail server already holds mailboxes or aliases that the setup did not create.",
-    "volume_changed": "Managed files on the mail server volume were changed outside DMS Manager.",
-    "apply_running": "Another apply was running when the setup finished.",
-    "actual_incomplete": "Part of the mail server state could not be read when the setup finished.",
-    "volume_unreadable": "The managed files on the mail server volume could not be read.",
-    "permission_denied": "The setup was not allowed to save the starting point.",
-}
-STARTING_POINT_DEFAULT = "No starting point has been saved for this mail server yet."
 SUMMARY_LIMIT = 200
 
 
@@ -245,21 +232,17 @@ def _starting_point(ctx: Ctx) -> dict[str, Any] | None:
     drift = ctx.services.drift
     if drift.is_initialized():
         return None
-    reason = STARTING_POINT_DEFAULT
-    activation = ctx.services.activation
-    if activation is not None:
-        try:
-            refusal = activation.starting_point_refusal(ctx.principal)
-        except PermissionDeniedError, ActivationError:
-            refusal = None
-        reason = STARTING_POINT_REASONS.get(refusal or "", reason)
-    info: dict[str, Any] = {"reason": reason, "preview": None, "problem": None, "can_save": False}
+    reason = starting_point_reason(ctx)
+    info: dict[str, Any] = {"reason": reason, "preview": None, "problem": None, "can_save": False, "reading": False}
     if not ctx.access.decide:
         return info
+    # Without a connected DMS the state is not read yet; the shared notice names why, so no read error is claimed.
+    reading = not ctx.services.dms_connection().connected
     try:
         preview = drift.preview_baseline(ctx.actor, cached=True)
     except (DriftError, PermissionDeniedError) as error:
-        info["problem"] = error_text(error)
+        info["reading"] = reading
+        info["problem"] = None if reading else error_text(error)
         return info
     info["preview"] = {
         "digest": preview.digest,
@@ -272,15 +255,19 @@ def _starting_point(ctx: Ctx) -> dict[str, Any] | None:
     }
     info["can_save"] = preview.complete and bool(preview.values)
     if not info["can_save"]:
-        info["problem"] = "The mail server state could not be read completely, so it cannot be saved yet."
+        info["reading"] = reading
+        info["problem"] = (
+            None if reading else "The mail server state could not be read completely, so it cannot be saved yet."
+        )
     return info
 
 
 def _cart_context(ctx: Ctx) -> dict[str, Any]:
     staging = ctx.services.staging
+    connection = ctx.services.dms_connection()
     if not ctx.access.view:
-        return {"blocks": [], "own_count": 0, "other_count": 0, "starting_point": None}
-    everything = staging.list_change_sets(ctx.actor, (*OPEN_STATUSES, STATUS_AWAITING_EXTERNAL))
+        return {"blocks": [], "own_count": 0, "other_count": 0, "starting_point": None, "connection": connection}
+    everything = staging.list_change_sets(ctx.actor, OPEN_STATUSES)
     editable = sorted((c for c in everything if c.status in OPEN_STATUSES and c.items), key=lambda c: c.id)
     own = [c for c in editable if c.creator == ctx.actor.name]
     descriptions = _descriptions(ctx, editable)
@@ -295,6 +282,7 @@ def _cart_context(ctx: Ctx) -> dict[str, Any]:
         "own_count": sum(len(group_changes(c.items)) for c in own),
         "other_count": sum(len(group_changes(c.items)) for c in editable if c.creator != ctx.actor.name),
         "starting_point": _starting_point(ctx),
+        "connection": connection,
     }
 
 
@@ -316,7 +304,7 @@ def _deviation_row(item: DriftItem) -> dict[str, Any]:
 def _deviation_context(ctx: Ctx) -> dict[str, Any]:
     """The last drift report of this process and the digest-bound offer to adopt the mail server's values."""
     drift = ctx.services.drift
-    empty: dict[str, Any] = {"deviations": None}
+    empty: dict[str, Any] = {"deviations": None, "connection": ctx.services.dms_connection()}
     if not ctx.access.view or not drift.is_initialized():
         return empty
     report = drift.latest_report(ctx.actor)
@@ -331,13 +319,14 @@ def _deviation_context(ctx: Ctx) -> dict[str, Any]:
         if preview is not None and preview.complete:
             adopt = {"digest": preview.digest, "count": len(preview.values)}
     return {
+        "connection": empty["connection"],
         "deviations": {
             "rows": [_deviation_row(item) for item in (*report.configuration_drift, *report.operational_drift)],
             "complete": report.complete,
             "unknown": len(report.unknown),
             "checked_at": report.checked_at,
             "adopt": adopt,
-        }
+        },
     }
 
 
@@ -345,18 +334,10 @@ def _deviation_context(ctx: Ctx) -> dict[str, Any]:
 
 
 def _result_entry(ctx: Ctx, change_set: ChangeSetView) -> dict[str, Any]:
-    """One change set with its journal-based outcome; the export is shown only to those who may apply."""
+    """One change set with its journal-based outcome."""
     engine = ctx.services.engine
-    export, export_problem = None, False
-    if change_set.status == STATUS_AWAITING_EXTERNAL and ctx.access.apply:
-        try:
-            export = engine.export_of(change_set.id)
-        except DeploymentExportError:
-            export_problem = True
     return {
         "run": describe_run(change_set, engine.history_of(ctx.actor, change_set.id)),
-        "export": export,
-        "export_problem": export_problem,
         "can_check": ctx.access.apply and change_set.status in {STATUS_PARTIAL, STATUS_FAILED},
         "can_update": ctx.access.stage
         and change_set.creator == ctx.actor.name
@@ -377,10 +358,11 @@ def _results_context(ctx: Ctx) -> dict[str, Any]:
     Everything comes from SQLite: the change sets and the journal. A failed or partly applied set stays in front until
     a later apply succeeded, and the last apply stays until the next one; older ones move on into the history.
     """
+    connection = ctx.services.dms_connection()
     if not ctx.access.view:
-        return {"results": None}
+        return {"results": None, "connection": connection}
     staging = ctx.services.staging
-    running = staging.list_change_sets(ctx.actor, (STATUS_APPLYING, STATUS_AWAITING_EXTERNAL))
+    running = staging.list_change_sets(ctx.actor, (STATUS_APPLYING,))
     finished = staging.list_change_sets(ctx.actor, FINISHED_STATUSES, newest=FINISHED_WINDOW)
     shown = shown_results(finished)
     entries = [_result_entry(ctx, change_set) for change_set in (*running, *shown)]
@@ -388,7 +370,10 @@ def _results_context(ctx: Ctx) -> dict[str, Any]:
     entries = [entry for entry in entries if not is_verified_success(entry["run"])]
     shown = [item for item in shown if item.id in {entry["run"].change_set.id for entry in entries}]
     history = [_history_with_details(ctx, row) for row in compact_history(finished, shown)]
-    return {"results": {"entries": entries, "history": history} if entries or history else None}
+    return {
+        "results": {"entries": entries, "history": history} if entries or history else None,
+        "connection": connection,
+    }
 
 
 def _applied_text(ctx: Ctx, outcome: ApplyOutcome) -> str:
@@ -405,10 +390,6 @@ def _apply_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
     """The one sentence after a confirmed apply; the results below carry the detail."""
     texts = {
         STATUS_SUCCEEDED: ("success", _applied_text(ctx, outcome) if outcome.status == STATUS_SUCCEEDED else ""),
-        STATUS_AWAITING_EXTERNAL: (
-            "warning",
-            ("The changes are saved and exported, but they are not effective yet. " + RECREATE_ELSEWHERE),
-        ),
         STATUS_PARTIAL: (
             "warning",
             "Some changes were applied and others were not. Nothing is repeated or undone automatically.",
@@ -421,21 +402,6 @@ def _apply_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
     }
     kind, text = texts.get(outcome.status, ("info", f"Apply finished with status {display_text(outcome.status)}."))
     return Notice(kind, "Apply", text)
-
-
-def _external_notice(ctx: Ctx, outcome: ApplyOutcome) -> Notice:
-    """The answer of the check against the export; an unfinished check names what is not effective yet."""
-    if outcome.status == STATUS_SUCCEEDED:
-        return Notice(
-            "success", "Verification", "The running configuration matches the export. The changes are effective."
-        )
-    if outcome.status != STATUS_AWAITING_EXTERNAL:
-        return _apply_notice(ctx, outcome)
-    return Notice(
-        "warning",
-        "Verification",
-        "The changes are not effective yet. Apply the export and recreate the mailserver using the instructions below.",
-    )
 
 
 def _body_checked(ctx: Ctx, notice: Notice) -> HTMLResponse:
@@ -509,6 +475,8 @@ def _review(ctx: Ctx, change_set_id: int, notice: Notice | None, package: Review
     context: dict[str, Any] = {
         "package": package,
         "change_set_id": change_set_id,
+        "connection": ctx.services.dms_connection(),
+        "waiting": ctx.access.view and ctx.services.staging.get_change_set(ctx.actor, change_set_id).blocked,
     }
     if package is not None:
         context["operation_count"] = len(group_changes(package.change_set.items))
@@ -530,7 +498,6 @@ def _applies_directly(plan: ExecutionPlan) -> bool:
         and all(step.operation in DIRECT_APPLY_OPERATIONS for step in plan.steps)
         and not plan.requires_risk_confirmation
         and not plan.interruption_expected
-        and not plan.recreations
         and not plan.requires_management_backup
     )
 
@@ -554,7 +521,7 @@ def prepare(change_set_id: int, ctx: Ctx) -> HTMLResponse:
             content_digest=plan.content_digest, base_revision=plan.base_revision, plan_id=plan.plan_id
         )
         result["outcome"] = ctx.services.engine.apply(ctx.actor, change_set_id, confirmation)
-        return f"Apply finished with status {display_text(result['outcome'].status)}."
+        return ""
 
     notice = _run(work, "Review")
     if result.get("applying"):
@@ -571,7 +538,7 @@ def prepare(change_set_id: int, ctx: Ctx) -> HTMLResponse:
     return _review(ctx, change_set_id, notice, package)
 
 
-@router.post("/changes/{change_set_id}/confirm")
+@router.post("/changes/{change_set_id}/confirm", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
     result: dict[str, Any] = {}
 
@@ -584,7 +551,7 @@ def confirm(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
             risk_acknowledged=confirmed_flag(values, "risk_acknowledged"),
         )
         result["outcome"] = ctx.services.engine.apply(ctx.actor, change_set_id, confirmation)
-        return f"Apply finished with status {display_text(result['outcome'].status)}."
+        return ""
 
     notice = _run(work, "Apply")
     if "outcome" in result:
@@ -597,9 +564,7 @@ def discard(change_set_id: int, ctx: Ctx) -> Response:
     """Remove every staged change of a change set; DMS stays unchanged."""
 
     def work() -> str:
-        change_set = ctx.services.staging.get_change_set(ctx.actor, change_set_id)
-        if change_set.status != STATUS_AWAITING_EXTERNAL:
-            _own_open_set(ctx, change_set_id)
+        _own_open_set(ctx, change_set_id)
         ctx.services.staging.discard_change_set(ctx.actor, change_set_id)
         return "The staged changes were removed."
 
@@ -633,7 +598,7 @@ def discard_items(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLRespo
     return _body(ctx, notice)
 
 
-@router.post("/changes/{change_set_id}/rebase")
+@router.post("/changes/{change_set_id}/rebase", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def rebase(change_set_id: int, ctx: Ctx) -> HTMLResponse:
     def work() -> str:
         _own_open_set(ctx, change_set_id, conflicted=True)
@@ -644,58 +609,25 @@ def rebase(change_set_id: int, ctx: Ctx) -> HTMLResponse:
     return _body(ctx, notice)
 
 
-@router.post("/changes/{change_set_id}/split")
-def split(change_set_id: int, ctx: Ctx) -> HTMLResponse:
-    """Move the Container_Recreate changes into a second step of the same administrator (Requirement 49.9)."""
+@router.post("/changes/{change_set_id}/recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
+def recheck(change_set_id: int, ctx: Ctx) -> HTMLResponse:
+    """Check again: re-validate one change set against the real state; nothing is applied."""
 
     def work() -> str:
-        staging, actor = ctx.services.staging, ctx.actor
-        with staging.atomic_changes():
-            change_set = _own_open_set(ctx, change_set_id)
-            moved = [item for item in change_set.items if item.apply_class == "container_recreate"]
-            if not moved or len(moved) == len(change_set.items):
-                message = "These changes contain only one apply class; there is nothing to split."
-                raise ValueError(message)
-            if any(item.sensitive for item in moved):
-                message = "Secret values cannot be moved. Remove them first."
-                raise ValueError(message)
-            new_id = staging.create_change_set(actor).id
-            for item in moved:
-                if item.kind is ChangeItemKind.RESET:
-                    staging.stage_reset(actor, new_id, item.logical_key)
-                else:
-                    staging.stage_change(actor, new_id, item.logical_key, item.new_value)
-            for item in moved:
-                staging.discard_change(actor, change_set_id, item.id)
-        return (
-            "Your changes are now applied in two steps: first the other changes, then the one that recreates "
-            "the DMS container."
-        )
+        _own_open_set(ctx, change_set_id)
+        result = ctx.services.staging.recheck_change_set(ctx.actor, change_set_id)
+        if result.valid:
+            return "The changes were checked again and are still valid."
+        return "The changes were checked again. Some of them need attention before they can be applied."
 
-    notice = _run(work, "Two steps")
+    notice = _run(work, "Checked")
     return _body(ctx, notice)
 
 
 # Verification of a finished apply; neither route executes an operation again
 
 
-@router.post("/changes/{change_set_id}/verify-external")
-def verify_external(change_set_id: int, ctx: Ctx, values: FormValues) -> HTMLResponse:
-    result: dict[str, ApplyOutcome] = {}
-
-    def work() -> str:
-        result["outcome"] = ctx.services.engine.verify_external_apply(
-            change_set_id, actor=ctx.actor, reported_applied=confirmed_flag(values, "reported_applied")
-        )
-        return ""
-
-    notice = _run(work, "Verification")
-    if "outcome" in result:
-        notice = _external_notice(ctx, result["outcome"])
-    return _body(ctx, notice)
-
-
-@router.post("/changes/{change_set_id}/reverify")
+@router.post("/changes/{change_set_id}/reverify", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def reverify(change_set_id: int, ctx: Ctx) -> HTMLResponse:
     """Compare the mail server with the finished apply again; the engine repeats the verify phase only."""
     result: dict[str, bool] = {}
@@ -727,7 +659,7 @@ def starting_point(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _body_checked(ctx, notice)
 
 
-@router.post("/changes/deviations/adopt")
+@router.post("/changes/deviations/adopt", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def deviations_adopt(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         result = ctx.services.drift.adopt_actual_state(ctx.actor, first(values, "digest"))
@@ -737,7 +669,7 @@ def deviations_adopt(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _body_checked(ctx, notice)
 
 
-@router.post("/changes/deviations/keep")
+@router.post("/changes/deviations/keep", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def deviations_keep(ctx: Ctx, values: FormValues) -> HTMLResponse:
     def work() -> str:
         key, reason = first(values, "key"), first(values, "reason")
@@ -751,7 +683,7 @@ def deviations_keep(ctx: Ctx, values: FormValues) -> HTMLResponse:
     return _body_checked(ctx, notice)
 
 
-@router.post("/changes/deviations/restore")
+@router.post("/changes/deviations/restore", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
 def deviations_restore(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Stage the saved values into the own cart; nothing is replaced before review and confirmation."""
 

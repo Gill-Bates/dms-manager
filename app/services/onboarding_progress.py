@@ -24,9 +24,7 @@ from app.services.onboarding_verification import Check, CheckName, CheckResult
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
-DNS_ADVISORY = (
-    "DNS records (MX, SPF, DKIM, DMARC) are looked up after the setup and counted on the dashboard; PTR is not checked."
-)
+DNS_ADVISORY = "The DNS check covers MX, SPF, DKIM, and DMARC; reverse DNS (PTR) is not checked."
 LOGIN_PROMPT = (
     "The mail server is ready for its final authentication check. Enter the postmaster password once to continue."
 )
@@ -173,6 +171,15 @@ _STAGE_LABELS = {
 }
 _REACHABLE = (CheckName.SERVICE_AVAILABLE, CheckName.SMTP, CheckName.IMAP)
 _AUTHENTICATION = (CheckName.POSTMASTER, CheckName.AUTH_ACCEPTED, CheckName.AUTH_REJECTED)
+_TLS_REQUIRED = (
+    CheckName.TLS_HOSTNAME,
+    CheckName.TLS_CERTIFICATE,
+    CheckName.START_PARAMETERS,
+    CheckName.VERSION,
+    CheckName.IMAGE_DIGEST,
+    CheckName.TARGET_STATE,
+)
+_AUTHENTICATION_REQUIRED = _AUTHENTICATION
 _TLS_PRIORITY = (
     CheckName.TLS_HOSTNAME,
     CheckName.TLS_CERTIFICATE,
@@ -181,38 +188,46 @@ _TLS_PRIORITY = (
     CheckName.IMAGE_DIGEST,
     CheckName.TARGET_STATE,
 )
-_NOT_STARTED = {None, "not_activated", "restored"}
+_NOT_STARTED = {None, "not_activated"}
 _REFUSED_FLAG = "login_refused"
+_PENDING_TEXT = "Waiting for the summary to be confirmed. Until then the mail server restarts without configuration."
+
+
+@dataclass(frozen=True)
+class Display:
+    """What the page shows beside the stored stages: the login prompt and the measured DNS verdict."""
+
+    login_needed: bool = False
+    dns_status: tuple[bool | None, str] | None = None
 
 
 def build_progress(
     record: Mapping[str, Any] | None,
     *,
     endpoint: str,
-    login_needed: bool = False,
+    display: Display | None = None,
     window_seconds: float = 0.0,
     window_remaining: float | None = None,
 ) -> ActivationProgress:
     """The items for one stored activation record; ``endpoint`` is the host the measurements ran against."""
+    display = display or Display()
+    login_needed = display.login_needed
     state = (record or {}).get("state")
     if not record or state in _NOT_STARTED:
         return _assemble(
             record,
-            login_needed,
-            (_item(ItemName.CONFIGURATION_WRITTEN, ItemState.PENDING, _pending_text(state)),),
+            display,
+            (_item(ItemName.CONFIGURATION_WRITTEN, ItemState.PENDING, _PENDING_TEXT),),
         )
     if record.get("failed_stage") == StageName.CONFIGURATION_WRITTEN.value:
         problem = StageProblem(
             "The start files could not be written",
             str(record.get("target", "the managed directory")),
-            "Make the managed directory writable for the manager, then press Try again.",
-            (
-                str(record.get("reason", "")),
-                "Run `docker compose up -d` again so the prepare job fixes the ownership.",
-            ),
+            "Check that the configured staging directory exists and is writable by the manager, then try again.",
+            (str(record.get("reason", "")),),
         )
         failed = (_item(ItemName.CONFIGURATION_WRITTEN, ItemState.FAILED, "", problem),)
-        return _assemble(record, login_needed, failed)
+        return _assemble(record, display, failed)
     checks = record_checks(record)
     timed_out = state == "failed"
     items = [_item(ItemName.CONFIGURATION_WRITTEN, ItemState.PASSED, "The start files are in place.")]
@@ -220,7 +235,7 @@ def build_progress(
     for name, build in _BUILDERS:
         ready = all(item.state is ItemState.PASSED for item in items)
         items.append(build(context) if ready else _item(name, ItemState.PENDING, ""))
-    progress = _assemble(record, login_needed, tuple(items), checks, timed_out=timed_out)
+    progress = _assemble(record, display, tuple(items), checks, timed_out=timed_out)
     return replace(progress, window_remaining_seconds=_remaining(window_remaining, progress))
 
 
@@ -249,12 +264,6 @@ def record_checks(record: Mapping[str, Any]) -> tuple[Check, ...]:
 
 def _item(name: ItemName, state: ItemState, detail: str, problem: StageProblem | None = None) -> ProgressItem:
     return ProgressItem(name, _LABELS[name], state, detail, problem)
-
-
-def _pending_text(state: object) -> str:
-    if state == "restored":
-        return "The start values were removed; confirm the summary again to write them."
-    return "Waiting for the summary to be confirmed. Until then the mail server restarts without configuration."
 
 
 def _all_passed(group: list[Check]) -> bool:
@@ -301,7 +310,9 @@ def _ports(checks: list[Check]) -> str:
 def _tls_configuration(context: _Context) -> ProgressItem:
     name = ItemName.TLS_CONFIGURATION
     group = context.tls()
-    if group and _all_passed(group):
+    not_measured = {CheckName(value) for value in context.record.get("not_measured", ())}
+    required = set(_TLS_REQUIRED) - not_measured
+    if {check.name for check in group} >= required and _all_passed(group):
         return _item(name, ItemState.PASSED, "The certificate, hostname and running configuration match.")
     open_checks = [check for check in group if check.result is not CheckResult.PASSED]
     if context.timed_out:
@@ -330,8 +341,8 @@ def _tls_problem(open_checks: list[Check], context: _Context) -> StageProblem:
         return StageProblem(
             f"The running mail server does not use the wizard's values ({measured}: {detail})",
             hostname,
-            "Remove any hostname setting from docker-compose.yml, restart the mail server and press Try again.",
-            (*_technical(open_checks), "Run `docker compose up -d` so DMS reads the new files."),
+            "The hostname and mail domain come only from the wizard; press Try again to apply the staged values again.",
+            _technical(open_checks),
         )
     label = "the configuration" if lead is None else lead.name.value
     return StageProblem(
@@ -346,7 +357,7 @@ def _authentication(context: _Context) -> ProgressItem:
     name = ItemName.POSTMASTER_AUTHENTICATION
     group = context.group(_AUTHENTICATION)
     address = str(context.record.get("expected", {}).get("POSTMASTER_ADDRESS", ""))
-    if group and _all_passed(group):
+    if {check.name for check in group} >= set(_AUTHENTICATION_REQUIRED) and _all_passed(group):
         return _item(name, ItemState.PASSED, "The postmaster login works and a wrong password is refused.")
     if context.timed_out:
         return _item(name, ItemState.FAILED, "", _authentication_problem(group, address))
@@ -389,9 +400,9 @@ _BUILDERS = (
 )
 
 
-def ready_for_login(checks: tuple[Check, ...]) -> bool:
-    """Whether every check before the postmaster login passed, so the login is the only open step."""
-    context = _Context(checks, {}, "", timed_out=False, login_needed=False, window_seconds=0.0)
+def ready_for_login(checks: tuple[Check, ...], record: Mapping[str, Any] | None = None) -> bool:
+    """Whether every measured check before the postmaster login passed."""
+    context = _Context(checks, record or {}, "", timed_out=False, login_needed=False, window_seconds=0.0)
     return _reachable(context).state is ItemState.PASSED and _tls_configuration(context).state is ItemState.PASSED
 
 
@@ -454,12 +465,13 @@ def _problems(items: list[ProgressItem]) -> tuple[StageProblem, ...]:
 
 def _assemble(
     record: Mapping[str, Any] | None,
-    login_needed: bool,
+    display: Display,
     items: tuple[ProgressItem, ...],
     checks: tuple[Check, ...] = (),
     *,
     timed_out: bool = False,
 ) -> ActivationProgress:
+    login_needed = display.login_needed
     full = tuple(_pending_item(name) for name in ItemName)[len(items) :]
     items = (*items, *full)
     failed = any(item.state is ItemState.FAILED for item in items)
@@ -481,6 +493,13 @@ def _assemble(
         blockers.append(
             f"No starting point was saved after the setup ({refused}); review the changes page before applying changes."
         )
+    dns_configured, dns_detail = display.dns_status or (None, "")
+    if running and dns_configured is not True:
+        if dns_configured is False:
+            detail = f" {dns_detail}." if dns_detail else ""
+            blockers.append(f"The DNS records do not match the mail server.{detail} Check DNS on the Domains page.")
+        else:
+            blockers.append("DNS records have not been verified. Check DNS on the Domains page.")
     if finished:
         phase, mail_server = Phase.SUCCEEDED, MailServerState.RUNNING
     elif failed or any(item.state is ItemState.ACTION_REQUIRED for item in items):

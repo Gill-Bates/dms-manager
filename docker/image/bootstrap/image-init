@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+# Script: image-init
+# Description: Root bootstrap of the unified image; starts the executor and manager.
+DEPENDENCIES=(install supervisorctl)
+SCRIPT_NAME=$(basename "$0")
+MANAGED_DIR="${DMS_MANAGER_DMS_MANAGED_DIR:-/tmp/docker-mailserver/managed}"
+DATA_DIR=/var/lib/dms-manager
+BACKUP_DIR=/var/backups/dms-manager
+TLS_DIR="${DMS_MANAGER_DMS_TLS_DIR:-/etc/dms-certs}"
+STAGING_DIR="${DATA_DIR}/executor-staging/start"
+RUN_DIR=/run/dms-executor
+PYTHON=/opt/dms-manager/venv/bin/python
+SUPERVISOR_CONF=/etc/supervisor/supervisord.conf
+MANAGER_ID=10001
+function usage() {
+    cat <<EOM
+Prepares the directories of the manager and the executor, then starts dms-executor and dms-manager.
+usage: ${SCRIPT_NAME}
+dependencies: ${DEPENDENCIES[*]}
+EOM
+    exit 1
+}
+function exit_on_missing_tools() {
+    local tool
+    for tool in "$@"; do
+        if ! command -v "${tool}" >/dev/null 2>&1; then
+            echo "${SCRIPT_NAME}: missing required tool '${tool}'" >&2
+            exit 127
+        fi
+    done
+}
+# The manager owns the parent directories, so a link it left there must never be followed as root.
+function ensure_directory() {
+    local path="$1" owner="$2" group="$3" mode="$4"
+    if [[ -L "${path}" ]] || { [[ -e "${path}" ]] && [[ ! -d "${path}" ]]; }; then
+        echo "${SCRIPT_NAME}: ${path} is a symbolic link or not a directory; remove it on the volume and start again" >&2
+        return 1
+    fi
+    install -d -o "${owner}" -g "${group}" -m "${mode}" "${path}"
+}
+function prepare_directories() {
+    # Owners and modes are documented in docs/security/overview.md.
+    ensure_directory "${DATA_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
+    ensure_directory "${BACKUP_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
+    ensure_directory "${MANAGED_DIR}" root "${MANAGER_ID}" 1775 || return 1
+    ensure_directory "${TLS_DIR}" root root 0755 || return 1
+    ensure_directory "${MANAGED_DIR}/start" root root 0755 || return 1
+    ensure_directory "${DATA_DIR}/executor-staging" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
+    ensure_directory "${DATA_DIR}/executor-staging/tls" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
+    ensure_directory "${DATA_DIR}/executor-staging/managed" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
+    ensure_directory "${STAGING_DIR}" "${MANAGER_ID}" "${MANAGER_ID}" 0700 || return 1
+    ensure_directory "${RUN_DIR}" root "${MANAGER_ID}" 0750 || return 1
+    # dms-failure.json stays: the executor restores the pristine trees before the next DMS start only while it exists.
+}
+function main() {
+    (( $# == 0 )) || usage
+    exit_on_missing_tools "${DEPENDENCIES[@]}"
+    if ! "${PYTHON}" -m app.provisioning bootstrap; then
+        echo "${SCRIPT_NAME}: root bootstrap (keys, quota master credential, links) failed; the manager and the executor stay stopped" >&2
+        exit 3
+    fi
+    if ! prepare_directories; then
+        echo "${SCRIPT_NAME}: directory setup failed; the manager and the executor stay stopped" >&2
+        exit 4
+    fi
+    if ! supervisorctl -c "${SUPERVISOR_CONF}" start dms-executor dms-manager; then
+        echo "${SCRIPT_NAME}: starting dms-executor or dms-manager failed" >&2
+        exit 5
+    fi
+    echo "${SCRIPT_NAME}: bootstrap complete"
+}
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    cd /opt/dms-manager || exit 1
+    main "$@"
+fi

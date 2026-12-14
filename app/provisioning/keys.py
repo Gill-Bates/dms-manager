@@ -26,7 +26,8 @@ from app.config.volume import LOCK_NAME
 from app.security.crypto import KEY_FILE_ENV, KEY_FILE_NAME, CryptoError, generate_key_text, load_keyring
 from app.startup import MIN_SESSION_KEY_LENGTH, SESSION_KEY_FILE_ENV, StartupError, load_session_key
 
-from .prepare import MANAGER_GID, MANAGER_UID
+from .master import HASH_PREFIX, MASTER_USER, MASTERS_FILE
+from .prepare import MANAGER_GID, MANAGER_UID, POSTFIX_MANAGED_FILES
 from .rspamd import COMMANDS_FILE
 from .service import ProvisioningError, StorageError, log
 
@@ -36,10 +37,12 @@ if TYPE_CHECKING:
 SESSION_KEY_FILE = "session-key"
 BACKUP_KEY_FILE = KEY_FILE_NAME
 MARKER_FILE = ".keys-initializing"
-_SECRET_MODE = 0o400
-# Exactly these modes are accepted on an existing key; 0660 or 0644 would let a foreign reader or writer in.
-_ACCEPTED_MODES = frozenset({0o400, 0o600, 0o440})
+KEY_OWNER_UID = 0
+# Root owns the keys and the manager group reads them: the manager can neither replace nor rewrite a key.
+_SECRET_MODE = 0o440
+_ACCEPTED_MODES = frozenset({_SECRET_MODE})
 _SESSION_KEY_BYTES = 48
+_MASTERS_MAX_BYTES = 1024
 
 
 class KeysMissingError(ProvisioningError):
@@ -71,24 +74,44 @@ def installation_is_new(directories: Iterable[Path]) -> bool:
 
 
 def _is_prepared_quota_file(entry: os.DirEntry[str]) -> bool:
-    """The empty quota file, the Rspamd hashes file and the manager's own lock file are no evidence of use."""
+    """The empty quota and Postfix files, the master entry, the Rspamd hashes file and the lock file show no use."""
     try:
         if entry.name in (COMMANDS_FILE, LOCK_NAME):
             return entry.is_file(follow_symlinks=False)
-        return entry.name == QUOTAS_FILE and entry.is_file(follow_symlinks=False) and entry.stat().st_size == 0
+        if entry.name == MASTERS_FILE:
+            return _is_bootstrap_masters_file(entry)
+        return (
+            entry.name in (QUOTAS_FILE, *POSTFIX_MANAGED_FILES)
+            and entry.is_file(follow_symlinks=False)
+            and entry.stat().st_size == 0
+        )
     except OSError:
         return False
 
 
-def provision_keys(directory: Path, *, fresh: bool, uid: int | None = None, gid: int | None = None) -> list[str]:
-    """Create the missing key files when allowed and return their names; idempotent, never overwrites."""
+def _is_bootstrap_masters_file(entry: os.DirEntry[str]) -> bool:
+    """The bootstrap writes the master entry itself before the wizard, so it shows no use either."""
+    if not entry.is_file(follow_symlinks=False) or entry.stat(follow_symlinks=False).st_size > _MASTERS_MAX_BYTES:
+        return False
+    with Path(entry.path).open("rb") as stream:
+        return stream.read().startswith(f"{MASTER_USER}|{HASH_PREFIX}".encode())
+
+
+def provision_keys(
+    directory: Path, *, fresh: bool, uid: int | None = None, gid: int | None = None, owner: int | None = None
+) -> list[str]:
+    """Create the missing key files when allowed and return their names; idempotent, never overwrites.
+
+    `uid` and `gid` are the manager's identity; the files belong to `owner` (root) and the group `gid`.
+    """
     uid = MANAGER_UID if uid is None else uid
     gid = MANAGER_GID if gid is None else gid
+    owner = KEY_OWNER_UID if owner is None else owner
     generators = {SESSION_KEY_FILE: _session_key, BACKUP_KEY_FILE: generate_key_text}
     missing = [name for name in generators if not _exists(directory / name)]
     for name in generators:
         if name not in missing:
-            _require_usable(directory / name, uid, gid)
+            _require_usable(directory / name, owner, gid)
     marker = directory / MARKER_FILE
     resuming = _exists(marker)
     if not missing:
@@ -102,10 +125,10 @@ def provision_keys(directory: Path, *, fresh: bool, uid: int | None = None, gid:
         )
         raise KeysMissingError(message)
     # The marker lets an interrupted first start continue after the data directories are in use.
-    _create_exclusive(marker, b"", uid, gid)
+    _create_exclusive(marker, b"", owner, gid)
     created = []
     for name in missing:
-        if _create_exclusive(directory / name, (generators[name]() + "\n").encode("ascii"), uid, gid):
+        if _create_exclusive(directory / name, (generators[name]() + "\n").encode("ascii"), owner, gid):
             created.append(name)
             log.info("created key file %s", directory / name)
     marker.unlink(missing_ok=True)
@@ -127,27 +150,22 @@ def _exists(path: Path) -> bool:
     return True
 
 
-def _require_usable(path: Path, uid: int, gid: int) -> None:
+def _require_usable(path: Path, owner: int, gid: int) -> None:
     """Refuse an existing key the manager cannot use or others can reach; the file itself is never touched."""
     info = os.lstat(path)
-    if not _readable_by(info, uid, gid):
-        problem = f"mode {stat.S_IMODE(info.st_mode):04o} of {info.st_uid}:{info.st_gid} is unreadable for {uid}:{gid}"
-    elif unsafe := _unsafe_permissions(info, uid, gid):
+    if unsafe := _unsafe_permissions(info, owner, gid):
         message = (
             f"existing key file {path} has unsafe permissions ({unsafe}): run "
-            f'"chmod 0400 {path} && chown {uid}:{gid} {path}" on the host for both key files and start again; '
+            f'"chown {owner}:{gid} {path} && chmod 0440 {path}" on the host for both key files and start again; '
             "the key content is kept and no new key is generated. A key that others could already read stays "
             "exposed after the chmod: rotate it only with a recovery plan, because a rotated backup key "
             "cannot decrypt older backups"
         )
         raise KeysInvalidError(message)
-    elif not os.access(path, os.R_OK):
-        # The job runs as root with only CAP_CHOWN and cannot read a 0600 key the manager owns; the manager
-        # validates the content itself at its start, so the metadata check above is all this job can prove.
+    # A root job reads every key; an unprivileged caller that cannot is left to the manager's own start check.
+    if not os.access(path, os.R_OK):
         return
-    else:
-        problem = _content_problem(path)
-    if problem:
+    if problem := _content_problem(path):
         message = (
             f"existing key file {path} is unusable ({problem}): "
             "restore it from the recovery copy; no new key is generated"
@@ -155,24 +173,15 @@ def _require_usable(path: Path, uid: int, gid: int) -> None:
         raise KeysInvalidError(message)
 
 
-def _unsafe_permissions(info: os.stat_result, uid: int, gid: int) -> str | None:
+def _unsafe_permissions(info: os.stat_result, owner: int, gid: int) -> str | None:
     mode = stat.S_IMODE(info.st_mode)
     if mode not in _ACCEPTED_MODES:
-        return f"mode {mode:04o}; only 0400, 0600 and 0440 are accepted"
-    if info.st_uid not in (uid, 0):
-        return f"owner {info.st_uid}; only {uid} or root may own it"
-    if mode & stat.S_IRGRP and info.st_gid != gid:
-        return f"group {info.st_gid}; a group-readable key must belong to the manager group {gid}"
+        return f"mode {mode:04o}; only 0440 is accepted"
+    if info.st_uid != owner:
+        return f"owner {info.st_uid}; only {owner} may own it"
+    if info.st_gid != gid:
+        return f"group {info.st_gid}; the key must belong to the manager group {gid}"
     return None
-
-
-def _readable_by(info: os.stat_result, uid: int, gid: int) -> bool:
-    """Whether the manager's identity reads the file under the classic owner, group, other order."""
-    if info.st_uid == uid:
-        return bool(info.st_mode & stat.S_IRUSR)
-    if info.st_gid == gid:
-        return bool(info.st_mode & stat.S_IRGRP)
-    return bool(info.st_mode & stat.S_IROTH)
 
 
 def _content_problem(path: Path) -> str | None:

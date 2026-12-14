@@ -13,10 +13,16 @@ from collections.abc import Iterator
 from http import HTTPStatus
 
 import pytest
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 
+from app.api import events as events_api
 from app.api.csp_report import MAX_REPORT_BYTES
+from app.api.v1 import changes as changes_api
+from app.api.v1 import drift as drift_api
+from app.api.v1 import errors
+from app.api.v1 import system as system_api
 from app.auth.cookies import SESSION_COOKIE
 from app.main import ALLOWED_ORIGINS_ENV, MAX_BODY_ENV, TRUSTED_PROXIES_ENV, create_app
 from app.middleware import rate_limit
@@ -29,8 +35,16 @@ from app.middleware.rate_limit import (
     group_of,
     rules_from_environment,
 )
+from app.middleware.route_limit import SPEC_ATTRIBUTE
+from app.middleware.route_limit import rate_limit as route_rate_limit
 from app.middleware.security_headers import enforced_policy, report_only_policy
 from app.startup import StartupError
+from app.web.views import changes as changes_view
+from app.web.views import domains as domains_view
+from app.web.views import ip_enrichment as ip_enrichment_view
+from app.web.views import onboarding as onboarding_view
+from app.web.views import system as system_view
+from tests.api.support import build_world
 
 KEY = "k8Qz3vN7xW1bT5mY9pL2cD6hJ4sR0aFe"
 ORIGIN = "http://testserver"
@@ -395,6 +409,21 @@ def test_an_overlong_content_length_gets_413(client: TestClient) -> None:
     assert response.status_code == HTTPStatus.CONTENT_TOO_LARGE
 
 
+@pytest.mark.parametrize(
+    ("declared", "expected"),
+    [
+        ("0" * 5000, HTTPStatus.OK),
+        ("0" * 5000 + "1", HTTPStatus.OK),
+        ("0" * 5000 + str(1024 * 1024), HTTPStatus.OK),
+        ("0" * 5000 + str(1024 * 1024 + 1), HTTPStatus.CONTENT_TOO_LARGE),
+    ],
+)
+def test_a_zero_padded_content_length_is_judged_by_its_value(
+    client: TestClient, declared: str, expected: HTTPStatus
+) -> None:
+    assert client.post("/echo", content=b"x", headers={"Content-Length": declared}).status_code == expected
+
+
 def test_a_malformed_content_length_is_a_client_error(client: TestClient) -> None:
     response = client.post("/echo", content=b"x", headers={"Content-Length": "12abc"})
     assert response.status_code in {HTTPStatus.BAD_REQUEST, HTTPStatus.UNPROCESSABLE_ENTITY}
@@ -453,13 +482,126 @@ def test_the_window_slides() -> None:
     assert limiter.check("a", "api") == pytest.approx(4)
 
 
-def test_the_tracked_clients_stay_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_full_client_table_refuses_new_clients_and_keeps_live_counters(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", TRACK_LIMIT)
     ticker = Ticker()
-    limiter = SlidingWindowLimiter({"api": RateRule(5, 60)}, ticker)
-    for index in range(500):
+    limiter = SlidingWindowLimiter({"api": RateRule(2, 60)}, ticker)
+    assert limiter.check("active", "api") is None
+    assert limiter.check("active", "api") is None
+    for index in range(TRACK_LIMIT - 1):
         limiter.check(f"client-{index}", "api")
-    assert limiter.tracked_keys() <= TRACK_LIMIT + TRACK_LIMIT // 10 + 1
+    for index in range(500):
+        with pytest.raises(rate_limit.CapacityExhaustedError) as full:
+            limiter.check(f"flood-{index}", "api")
+        assert 1 <= full.value.retry_after <= rate_limit.MAX_RETRY_AFTER_SECONDS
+    assert limiter.tracked_keys() == TRACK_LIMIT
+    assert limiter.check("active", "api") == pytest.approx(60)  # the counter survived and still refuses
+    ticker.now += 61
+    assert limiter.check("flood-0", "api") is None  # expired counters are swept, then a new client fits
+
+
+def test_the_sweep_of_a_full_table_runs_at_most_once_per_second(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", TRACK_LIMIT)
+    ticker = Ticker()
+    limiter = SlidingWindowLimiter({"api": RateRule(2, 0.5)}, ticker)
+    for index in range(TRACK_LIMIT):
+        limiter.check(f"client-{index}", "api")
+    ticker.now += 0.6  # all expired, but the table was never swept: the first full-table check sweeps
+    assert limiter.check("new-1", "api") is None
+    for index in range(TRACK_LIMIT - 1):
+        assert limiter.check(f"again-{index}", "api") is None
+    ticker.now += 0.6  # expired again, yet less than a second since the sweep
+    with pytest.raises(rate_limit.CapacityExhaustedError):
+        limiter.check("new-2", "api")
+    ticker.now += 0.5
+    assert limiter.check("new-2", "api") is None
+
+
+def test_a_full_client_table_answers_429_with_a_capped_retry_after(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", TRACK_LIMIT)
+    app = build({"DMS_MANAGER_RATE_LIMIT_LOGIN": "2/3600"})
+    with TestClient(app, client=("198.51.100.1", 1000)) as active:
+        assert active.post("/login").status_code == HTTPStatus.OK
+        for index in range(TRACK_LIMIT):
+            with TestClient(app, client=(f"203.0.113.{index}", 1000)) as other:
+                other.get("/health")
+        flooded = active.get("/page")  # a new (client, group) pair while the table is full
+        assert flooded.status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert 1 <= int(flooded.headers["retry-after"]) <= int(rate_limit.MAX_RETRY_AFTER_SECONDS)
+        assert active.post("/login").status_code == HTTPStatus.OK  # the live login counter was not reset
+        assert active.post("/login").status_code == HTTPStatus.TOO_MANY_REQUESTS  # and still refuses over budget
+
+
+def test_an_internal_limiter_error_answers_429_and_is_logged_once_per_minute(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    def broken(*_args: object) -> float | None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(SlidingWindowLimiter, "check", broken)
+    ticker = Ticker()
+    app = FastAPI()
+    app.add_middleware(rate_limit.RateLimitMiddleware, clock=ticker)
+    with caplog.at_level(logging.ERROR, logger=rate_limit.__name__), TestClient(app) as client:
+        assert [client.get("/page").status_code for _ in range(2)] == [HTTPStatus.TOO_MANY_REQUESTS] * 2
+        ticker.now += 30
+        assert client.get("/page").status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert len(caplog.records) == 1
+        ticker.now += 31
+        assert client.get("/page").status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert len(caplog.records) == 1 + 1
+
+
+def test_two_addresses_of_one_ipv6_prefix_share_a_budget() -> None:
+    app = build({"DMS_MANAGER_RATE_LIMIT_API": "1/60"})
+    with (
+        TestClient(app, client=("2001:db8:1:2::1", 1000)) as first,
+        TestClient(app, client=("2001:db8:1:2:ffff::9", 1000)) as same_prefix,
+        TestClient(app, client=("2001:db8:1:3::1", 1000)) as other_prefix,
+    ):
+        assert first.post("/api/v1/echo").status_code == HTTPStatus.OK
+        assert same_prefix.post("/api/v1/echo").status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert other_prefix.post("/api/v1/echo").status_code == HTTPStatus.OK
+
+
+def test_an_ipv4_mapped_address_shares_the_budget_of_its_ipv4_form() -> None:
+    app = build({"DMS_MANAGER_RATE_LIMIT_API": "1/60"})
+    with (
+        TestClient(app, client=("::ffff:192.0.2.1", 1000)) as mapped,
+        TestClient(app, client=("192.0.2.1", 1000)) as plain,
+    ):
+        assert mapped.post("/api/v1/echo").status_code == HTTPStatus.OK
+        assert plain.post("/api/v1/echo").status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+
+@pytest.mark.parametrize("header", ["X-Forwarded-For", "Forwarded"])
+def test_an_untrusted_private_peer_with_proxy_headers_is_warned_about_once(
+    caplog: pytest.LogCaptureFixture, header: str
+) -> None:
+    value = "203.0.113.7" if header == "X-Forwarded-For" else "for=203.0.113.7"
+    with (
+        caplog.at_level(logging.WARNING, logger=rate_limit.__name__),
+        TestClient(build(), client=("172.18.0.1", 50000)) as client,
+    ):
+        client.get("/page")  # no header: no warning
+        assert not caplog.records
+        for _ in range(3):
+            client.get("/page", headers={header: value})
+        # the header is never trusted: the budget stays that of the peer
+        assert client.get("/connection", headers={header: value}).json()["client"] == "172.18.0.1"
+    warnings = [record for record in caplog.records if TRUSTED_PROXIES_ENV in record.getMessage()]
+    assert len(warnings) == 1
+    assert "172.18.0.1" in warnings[0].getMessage()
+
+
+def test_a_trusted_proxy_or_a_public_peer_triggers_no_proxy_warning(caplog: pytest.LogCaptureFixture) -> None:
+    headers = {"X-Forwarded-For": "10.1.2.3"}
+    with caplog.at_level(logging.WARNING, logger=rate_limit.__name__):
+        with TestClient(build({TRUSTED_PROXIES_ENV: "172.18.0.1"}), client=("172.18.0.1", 50000)) as proxied:
+            proxied.get("/page", headers=headers)
+        with TestClient(build(), client=("203.0.113.9", 50000)) as public:
+            public.get("/page", headers=headers)
+    assert not caplog.records
 
 
 @pytest.mark.parametrize(
@@ -566,3 +708,189 @@ def test_a_reported_url_is_logged_without_credentials_query_or_fragment(
     assert f"blocked={logged} document={logged}" in text
     for secret in ("user", "pw", "q1", "frag"):
         assert secret not in text
+
+
+# Route budgets (rate_limit dependency)
+def limited_app(spec: str = "2/minute") -> FastAPI:
+    app = build()
+    errors.install(app)
+    app.add_api_route(
+        "/ui/budgeted", lambda: {"ok": True}, methods=["POST"], dependencies=[Depends(route_rate_limit(spec))]
+    )
+    app.add_api_route(
+        "/ui/other", lambda: {"ok": True}, methods=["POST"], dependencies=[Depends(route_rate_limit(spec))]
+    )
+    return app
+
+
+def test_a_route_budget_answers_429_in_the_api_error_format_with_retry_after() -> None:
+    with TestClient(limited_app()) as client:
+        assert [client.post("/ui/budgeted").status_code for _ in range(2)] == [HTTPStatus.OK] * 2
+        limited = client.post("/ui/budgeted")
+    assert limited.status_code == HTTPStatus.TOO_MANY_REQUESTS
+    body = limited.json()
+    assert body["code"] == "rate_limited"
+    assert set(body) == {"code", "message", "correlation_id"}
+    assert limited.headers["x-correlation-id"] == body["correlation_id"]
+    assert 1 <= int(limited.headers["retry-after"]) <= RATE_WINDOW
+
+
+def test_a_route_budget_counts_per_route_and_per_client_bucket() -> None:
+    app = limited_app()
+    with (
+        TestClient(app, client=("203.0.113.1", 1000)) as first,
+        TestClient(app, client=("203.0.113.2", 1000)) as second,
+        TestClient(app, client=("2001:db8:1:2::1", 1000)) as v6_one,
+        TestClient(app, client=("2001:db8:1:2:ffff::9", 1000)) as v6_other,
+    ):
+        assert [first.post("/ui/budgeted").status_code for _ in range(3)][-1] == HTTPStatus.TOO_MANY_REQUESTS
+        assert first.post("/ui/other").status_code == HTTPStatus.OK  # another route owns its window
+        assert second.post("/ui/budgeted").status_code == HTTPStatus.OK  # another client bucket
+        assert [v6_one.post("/ui/budgeted").status_code for _ in range(2)] == [HTTPStatus.OK] * 2
+        assert v6_other.post("/ui/budgeted").status_code == HTTPStatus.TOO_MANY_REQUESTS  # same /64
+
+
+def test_a_route_budget_starts_empty_in_a_new_application() -> None:
+    for _ in range(2):
+        with TestClient(limited_app("1/minute")) as client:
+            assert client.post("/ui/budgeted").status_code == HTTPStatus.OK
+
+
+def test_the_route_budget_window_slides() -> None:
+    ticker = Ticker()
+    app = build()
+    errors.install(app)
+
+    def slide() -> dict[str, bool]:
+        return {"ok": True}
+
+    app.add_api_route(
+        "/ui/slide", slide, methods=["POST"], dependencies=[Depends(route_rate_limit("1/minute", clock=ticker))]
+    )
+    with TestClient(app) as client:
+        assert client.post("/ui/slide").status_code == HTTPStatus.OK
+        assert client.post("/ui/slide").status_code == HTTPStatus.TOO_MANY_REQUESTS
+        ticker.now += RATE_WINDOW + 1
+        assert client.post("/ui/slide").status_code == HTTPStatus.OK
+
+
+def test_a_full_route_table_refuses_a_new_client_and_keeps_live_counters(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(rate_limit, "MAX_TRACKED_KEYS", 1)
+    app = limited_app("1/minute")
+    with TestClient(app, client=("203.0.113.1", 1000)) as first, TestClient(app, client=("203.0.113.2", 1000)) as new:
+        assert first.post("/ui/budgeted").status_code == HTTPStatus.OK
+        refused = new.post("/ui/budgeted")
+        assert refused.status_code == HTTPStatus.TOO_MANY_REQUESTS
+        assert 1 <= int(refused.headers["retry-after"]) <= RATE_WINDOW
+        assert first.post("/ui/budgeted").status_code == HTTPStatus.TOO_MANY_REQUESTS
+
+
+def test_an_invalid_route_budget_fails_at_registration() -> None:
+    for spec in ("0/minute", "5/min", "5 /minute", "05/minute", ""):
+        with pytest.raises(ValueError, match="invalid rate limit"):
+            route_rate_limit(spec)
+
+
+API_BUDGETS = {
+    (system_api, "POST", "/backups/restore"): "3/minute",
+    (system_api, "POST", "/import/dms-objects"): "3/minute",
+    (system_api, "POST", "/import/management-data"): "3/minute",
+    (system_api, "POST", "/backups"): "10/minute",
+    (system_api, "GET", "/export"): "10/minute",
+    (system_api, "POST", "/diagnostics/dns"): "10/minute",
+    (system_api, "POST", "/diagnostics/tls"): "10/minute",
+    (system_api, "POST", "/compatibility/detect"): "10/minute",
+    (changes_api, "DELETE", "/change-sets/{change_set_id}"): "60/minute",
+    (changes_api, "POST", "/change-sets/{change_set_id}/apply"): "10/minute",
+    (changes_api, "POST", "/change-sets/{change_set_id}/rebase"): "10/minute",
+    (changes_api, "POST", "/change-sets/{change_set_id}/recheck"): "10/minute",
+    (drift_api, "POST", "/drift/adopt"): "10/minute",
+    (drift_api, "POST", "/drift/keep"): "10/minute",
+    (drift_api, "POST", "/drift/restore"): "10/minute",
+    (system_view, "POST", "/system/backup/restore"): "3/minute",
+    (system_view, "POST", "/system/backup"): "10/minute",
+    (domains_view, "POST", "/domains/dkim-generate"): "5/minute",
+    (onboarding_view, "POST", "/setup/activation/postmaster-login"): "5/minute",
+    (domains_view, "POST", "/domains/dns-refresh"): "10/minute",
+    (domains_view, "POST", "/domains/dkim-recheck"): "10/minute",
+    (domains_view, "POST", "/domains/spf-recheck"): "10/minute",
+    (domains_view, "POST", "/domains/spf-build"): "10/minute",
+    (changes_view, "POST", "/changes/{change_set_id}/confirm"): "10/minute",
+    (changes_view, "POST", "/changes/{change_set_id}/rebase"): "10/minute",
+    (changes_view, "POST", "/changes/{change_set_id}/recheck"): "10/minute",
+    (changes_view, "POST", "/changes/{change_set_id}/reverify"): "10/minute",
+    (changes_view, "POST", "/changes/deviations/adopt"): "10/minute",
+    (changes_view, "POST", "/changes/deviations/keep"): "10/minute",
+    (changes_view, "POST", "/changes/deviations/restore"): "10/minute",
+    (ip_enrichment_view, "POST", "/ip-enrichment"): "60/minute",
+}
+MUTATING = {"POST", "PUT", "PATCH", "DELETE"}
+
+
+def route_budgets() -> dict[tuple[object, str, str], str | None]:
+    found: dict[tuple[object, str, str], str | None] = {}
+    for module in {key[0] for key in API_BUDGETS}:
+        for route in module.router.routes:
+            if not isinstance(route, APIRoute):
+                continue
+            specs = [getattr(dep.dependency, SPEC_ATTRIBUTE, None) for dep in route.dependencies]
+            spec = next((item for item in specs if item), None)
+            for method in route.methods:
+                found[module, method, route.path] = spec
+    return found
+
+
+def test_every_listed_route_carries_its_budget() -> None:
+    found = route_budgets()
+    for key, spec in API_BUDGETS.items():
+        assert found.get(key) == spec, key
+
+
+def test_event_stream_starts_have_no_route_budget_so_page_loads_from_one_address_are_not_refused() -> None:
+    route = next(r for r in events_api.router.routes if isinstance(r, APIRoute) and r.path == "/ui/events")
+    assert not any(getattr(dep.dependency, SPEC_ATTRIBUTE, None) for dep in route.dependencies)
+    world = build_world()
+    api = world.signed_in()
+    world.app.state.event_bus.close()
+    try:
+        answers = [api.client.get("/ui/events") for _ in range(60)]
+    finally:
+        api.client.close()
+        world.services.shutdown()
+    assert {a.status_code for a in answers} == {HTTPStatus.SERVICE_UNAVAILABLE}
+
+
+def test_a_mutating_route_in_a_budgeted_module_needs_a_budget_or_an_exemption() -> None:
+    unbudgeted = {
+        (module.__name__, method, path)
+        for (module, method, path), spec in route_budgets().items()
+        if spec is None and method in MUTATING and (module, method, path) not in API_BUDGETS
+    }
+    assert unbudgeted == UNBUDGETED_MUTATING_ROUTES
+
+
+UNBUDGETED_MUTATING_ROUTES = {
+    ("app.api.v1.changes", "POST", "/change-sets"),
+    ("app.api.v1.changes", "POST", "/change-sets/{change_set_id}/changes"),
+    ("app.api.v1.changes", "POST", "/change-sets/{change_set_id}/passwords"),
+    ("app.api.v1.changes", "PUT", "/change-sets/{change_set_id}/changes/{item_id}"),
+    ("app.api.v1.changes", "DELETE", "/change-sets/{change_set_id}/changes/{item_id}"),
+    ("app.api.v1.changes", "POST", "/change-sets/{change_set_id}/review"),
+    ("app.api.v1.drift", "POST", "/drift/initialize"),
+    ("app.web.views.changes", "POST", "/changes/{change_set_id}/prepare"),
+    ("app.web.views.changes", "POST", "/changes/{change_set_id}/discard"),
+    ("app.web.views.changes", "POST", "/changes/{change_set_id}/discard-items"),
+    ("app.web.views.changes", "POST", "/changes/starting-point"),
+    ("app.web.views.domains", "POST", "/domains/add"),
+    ("app.web.views.domains", "POST", "/domains/remove"),
+    ("app.web.views.onboarding", "POST", "/setup/version"),
+    ("app.web.views.onboarding", "POST", "/setup/identity"),
+    ("app.web.views.onboarding", "POST", "/setup/tls"),
+    ("app.web.views.onboarding", "POST", "/setup/profile"),
+    ("app.web.views.onboarding", "POST", "/setup/recovery/export"),
+    ("app.web.views.onboarding", "POST", "/setup/recovery/confirm"),
+    ("app.web.views.onboarding", "POST", "/setup/activate"),
+    ("app.web.views.onboarding", "POST", "/setup/activation/retry"),
+    ("app.web.views.onboarding", "POST", "/setup/cancel"),
+    ("app.web.views.onboarding", "POST", "/setup/take-over"),
+}

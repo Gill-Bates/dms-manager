@@ -17,7 +17,7 @@ import pytest
 from app.adapters import imap_quota
 from app.auth.roles import Role
 from app.services.dashboard_layout import complete_stored_layout, validate_layout
-from app.services.quota_tile import quota_tile
+from app.services.quota_tile import REASON_NO_REASON, REASON_UNLIMITED, REASON_UNLIMITED_USED, field_reads, quota_tile
 from app.services.quota_usage import MailboxQuotaUsage, QuotaUsageSnapshot
 from app.services.read_state import REASON_REFRESH_EXHAUSTED, REFRESH_LIMIT
 from app.services.tiles import LAYOUT_VERSION, TILES, TileState, default_layout
@@ -94,6 +94,10 @@ def test_a_stale_snapshot_keeps_its_values_but_is_marked_outdated(world: ApiWorl
     html = _tile(world, FakeSource(snapshot))
     assert _rows(html) == ["low@example.org"]
     assert "data-quota-stale" in html
+    assert "Outdated" not in html
+    stale = re.search(r"<p[^>]*data-quota-stale[^>]*>(.*?)</p>", html, re.DOTALL).group(1)
+    assert "<span>Unknown</span>" in stale
+    assert "The last refresh failed." in stale
     assert OBSERVED.isoformat() in html
 
 
@@ -125,12 +129,51 @@ def test_unlimited_shows_used_bytes_only_and_unknown_is_never_zero_percent(world
     assert f'data-used="{3 * GIB}"' in free
     assert "data-limit" not in free
     assert "data-ratio" not in free
-    assert "No limit" in free
+    assert "Disabled" in _visible(free)
+    assert "No limit" not in free
+    assert REASON_UNLIMITED_USED in free
+    assert free.count(">n/a</span>") == LIMIT_AND_SHARE
     unread = re.search(r'<tr data-quota-row data-address="unread@example.org".*?</tr>', html, re.DOTALL).group(0)
     assert "Unknown" in unread
     assert "data-used" not in unread
     assert "data-ratio" not in unread
     assert "0 %" not in unread
+    assert REASON_NO_REASON in unread
+    assert unread.count(">n/a</span>") == EMPTY_CELLS
+
+
+def test_a_mailbox_without_a_limit_and_without_usage_is_disabled_never_unknown_or_zero(world: ApiWorld) -> None:
+    html = _tile(world, FakeSource(_snapshot(MailboxQuotaUsage("none@example.org", None, None, "unlimited"))))
+    row = _row(html, "none@example.org")
+    assert 'data-level="unlimited"' in row
+    assert "Disabled" in _visible(row)
+    assert "Unknown" not in _visible(row)
+    assert REASON_UNLIMITED in row
+    assert row.count(">n/a</span>") == EMPTY_CELLS
+    assert "data-used" not in row
+    assert "0 B" not in row
+    assert "<canvas" not in html
+
+
+def test_every_row_that_is_not_a_measurement_carries_a_reason() -> None:
+    snapshot = _snapshot(
+        *MIXED,
+        MailboxQuotaUsage("none@example.org", None, None, "unlimited"),
+        MailboxQuotaUsage("fresh@example.org", None, None, "pending"),
+        MailboxQuotaUsage("odd@example.org", 5, None, "ok"),
+        MailboxQuotaUsage("failed@example.org", None, None, "unknown", "Mailbox read failed"),
+    )
+    _, value = quota_tile(FakeSource(snapshot), simulated=False)
+    reads = {read.key: read for read in field_reads(snapshot)}
+    unknown = {row["address"] for row in value["rows"] if row["level"] == "unknown"}
+    assert unknown == {"unread@example.org", "fresh@example.org", "odd@example.org", "failed@example.org"}
+    assert unknown <= reads.keys()
+    assert reads["unread@example.org"].reason == REASON_NO_REASON
+    assert reads["odd@example.org"].reason == REASON_NO_REASON
+    assert reads["failed@example.org"].reason == "Mailbox read failed"
+    assert reads["none@example.org"].reason == REASON_UNLIMITED
+    assert reads["free@example.org"].reason == REASON_UNLIMITED_USED
+    assert "low@example.org" not in reads
 
 
 def test_only_the_top_ten_mailboxes_with_a_limit_feed_the_chart(world: ApiWorld) -> None:
@@ -160,7 +203,8 @@ def test_unavailable_snapshot_shows_the_reason_and_no_chart(world: ApiWorld) -> 
 def test_unreadable_source_and_missing_source_are_unavailable(world: ApiWorld) -> None:
     broken = _tile(world, FakeSource(RuntimeError("boom")))
     assert _state(broken) == "unavailable"
-    assert "Unreadable: quota data could not be read" in broken
+    assert "Unknown: quota data could not be read" in broken
+    assert "Unreadable" not in broken
     assert "boom" not in broken
     missing = _tile(world, None)
     assert _state(missing) == "unavailable"
@@ -180,10 +224,10 @@ def test_missing_source_and_loading_snapshot_are_unavailable_never_unreadable(wo
         assert "could not be read" not in html
 
 
-def test_a_failed_login_is_unreadable_with_its_reason_as_detail(world: ApiWorld) -> None:
+def test_a_failed_login_is_unknown_with_its_reason_as_detail(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_snapshot(available=False, reason="IMAP master login failed")))
     assert _kind(html) == "unreadable"
-    assert ">Unreadable</p>" in html
+    assert ">Unknown</p>" in html
     assert "IMAP master login failed" in html
 
 
@@ -263,6 +307,48 @@ def test_an_unreadable_quota_source_shows_guidance_instead_of_an_empty_table(wor
     assert "data-quota-row" not in section
 
 
+def _list_pane(html: str) -> str:
+    pane = html[html.index('id="mailbox-list-pane"') : html.index('id="quota-pane"')]
+    return pane[pane.index("<tbody") : pane.index("</tbody>")]
+
+
+def test_the_mailbox_list_takes_its_storage_usage_from_the_quota_snapshot(world: ApiWorld) -> None:
+    used = MailboxQuotaUsage("anna@example.org", 5 * GIB, GIB * 10, "ok")
+    cell = _list_pane(_mailboxes(world, FakeSource(_snapshot(used))))
+    assert f'<span data-bytes="{5 * GIB}">' in cell
+    assert "not read for this list" not in cell
+    assert "Unknown" not in _visible(cell)
+
+
+def test_the_mailbox_list_shows_a_mailbox_without_a_limit_as_n_a_with_the_disabled_reason(world: ApiWorld) -> None:
+    free = MailboxQuotaUsage("anna@example.org", None, None, "unlimited")
+    cell = _list_pane(_mailboxes(world, FakeSource(_snapshot(free))))
+    assert ">n/a</span>" in cell
+    assert f"Disabled: {REASON_UNLIMITED}" in cell
+    assert "data-bytes" not in cell
+    assert "Unknown" not in _visible(cell)
+
+
+def test_the_mailbox_list_shows_analyzing_while_the_row_is_pending_and_unknown_after_a_failed_read(
+    world: ApiWorld,
+) -> None:
+    waiting = MailboxQuotaUsage("anna@example.org", None, None, "pending")
+    pending = _list_pane(_mailboxes(world, FakeSource(_reading(waiting))))
+    assert "ui-status-analyzing" in pending
+    assert "n/a" not in pending
+    failed = MailboxQuotaUsage("anna@example.org", None, None, "unknown", "Mailbox read failed")
+    settled = _list_pane(_mailboxes(world, FakeSource(_snapshot(failed))))
+    assert ">n/a</span>" in settled
+    assert "Unknown: Mailbox read failed" in settled
+
+
+def test_the_mailbox_list_names_an_unavailable_quota_source_instead_of_unknown(world: ApiWorld) -> None:
+    cell = _list_pane(_mailboxes(world, None))
+    assert ">n/a</span>" in cell
+    assert "Unavailable: quota access is not configured" in cell
+    assert "not read for this list" not in cell
+
+
 def test_the_dashboard_quota_card_links_to_the_quota_section(world: ApiWorld) -> None:
     world.services.dashboard.use_quota_usage(FakeSource(_snapshot(*MIXED)))
     html = Browser(world).get("/ui/dashboard").text
@@ -272,6 +358,7 @@ def test_the_dashboard_quota_card_links_to_the_quota_section(world: ApiWorld) ->
 
 MAILBOXES_QUOTA_URL = "/ui/mailboxes/quota-usage"
 EMPTY_CELLS = 3
+LIMIT_AND_SHARE = 2
 
 
 def _loading() -> QuotaUsageSnapshot:
@@ -305,12 +392,14 @@ def test_the_first_read_shows_analyzing_instead_of_unavailable_and_asks_again(wo
     assert "data-tile-reason-kind" not in html
 
 
-def test_a_pending_row_shows_analyzing_with_dashes_and_the_reader_rows_keep_their_values(world: ApiWorld) -> None:
+def test_a_pending_row_shows_analyzing_in_every_cell_and_the_reader_rows_keep_their_values(world: ApiWorld) -> None:
     html = _tile(world, FakeSource(_reading(*PENDING_ROWS)))
     fresh = _row(html, "fresh@example.org")
     assert 'data-read="pending"' in fresh
     assert "Analyzing" in _visible(fresh)
-    assert fresh.count("–") == EMPTY_CELLS
+    assert fresh.count("ui-status-compact") == EMPTY_CELLS
+    assert "–" not in fresh
+    assert "n/a" not in fresh
     assert "data-used" not in fresh
     read = _row(html, "read@example.org")
     assert "Analyzing" not in _visible(read)
@@ -326,6 +415,8 @@ def test_a_row_that_was_read_and_failed_is_unknown_with_its_reason_never_analyzi
     assert "Analyzing" not in _visible(row)
     assert imap_quota.ROW_NOT_YET_KNOWN in row
     assert 'title="Mailbox not yet known to the mail server"' in row
+    assert row.count(">n/a</span>") == EMPTY_CELLS
+    assert "–" not in row
     assert "data-pending" not in html
 
 

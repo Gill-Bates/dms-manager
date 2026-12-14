@@ -12,10 +12,11 @@ data source (guidance only). An unobserved fact is never shown as healthy, zero 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from typing import Any
 
+from app.runtime.startup_phase import STARTUP
 from app.services.dashboard import (
     REASON_KIND_LABELS,
     REASON_KIND_UNAVAILABLE,
@@ -71,12 +72,6 @@ _STATE_SUMMARIES = {
 }
 _RSPAMD_DOWN = " Rspamd is down."
 
-QUALITY_LABELS = {
-    DataQuality.PARTIAL: "Partial data",
-    DataQuality.STALE: "Outdated",
-    DataQuality.UNKNOWN: "Not verified",
-}
-
 
 @dataclass(frozen=True)
 class Link:
@@ -108,10 +103,6 @@ class Card:
     facts: tuple[str, ...] = ()
     status: str = ""
     status_text: str = ""
-
-    @property
-    def quality_label(self) -> str | None:
-        return QUALITY_LABELS.get(self.quality)
 
 
 @dataclass(frozen=True)
@@ -218,7 +209,11 @@ def operating_state(tiles: Mapping[str, TileView], readiness: Readiness | None, 
         return OperatingState.SETUP_REQUIRED
     if _failed(readiness, simulated=simulated):
         return OperatingState.FAILED
-    if overall == STATE_DEGRADED or _failed_checks(readiness, simulated=simulated):
+    # Probe failures are expected while the activation is open or DMS is still starting (Requirement 56.11-56.13).
+    activation_open = readiness is not None and readiness.activation not in (None, _ACTIVATION_VERIFIED)
+    # Same exclusion list as "Open issues" (Requirement 22.11-22.12).
+    degraded = overall == STATE_DEGRADED or _issue_checks(readiness, simulated=simulated)
+    if degraded and not activation_open and not STARTUP.active():
         return OperatingState.DEGRADED
     if not _verified(readiness, simulated=simulated):
         return OperatingState.VERIFICATION_PENDING
@@ -242,7 +237,7 @@ def _count(value: dict[str, Any] | None, key: str) -> int:
     return int(value.get(key) or 0) if value else 0
 
 
-_SETUP = Link("Open setup", "/ui/setup")
+_SETUP = Link("Start setup", "/ui/setup")
 _ACTIVATION = Link("Open activation", "/ui/setup")
 _VERIFY = Link("Verify now", "/ui/setup")
 _SERVICES = Link("Open service status", "/ui/system/services")
@@ -292,7 +287,7 @@ def _system_card(
     if simulated:
         last_ok = Line("Last successful check", "Not applicable")
     elif last_successful_check is None:
-        last_ok = Line("Last successful check", "Never verified")
+        last_ok = Line("Last successful check", "Unknown (never verified)")
     else:
         last_ok = Line("Last successful check", last_successful_check, as_time=True)
     lines = [Line("Mail server", STATE_LABELS[state], tone=state.value), Line("Core checks", _core_checks(value))]
@@ -380,6 +375,9 @@ def _flow_card(tiles: Mapping[str, TileView], traffic: TrafficSummary | None) ->
 def _statistics_note(tiles: Mapping[str, TileView], traffic: TrafficSummary | None) -> tuple[str, str]:
     """Badge key and plain sentence for the traffic and spam statistics; empty key when traffic is measured."""
     spam = _allowed_value(tiles, "spam-rate")
+    spam_tile = tiles.get("spam-rate")
+    if spam_tile is not None and spam_tile.pending and (traffic is None or traffic.inbound is None):
+        return BADGE_KEY_PENDING, "Statistics are being read; the first measurement interval is not complete."
     missing = []
     if traffic is None or traffic.inbound is None or traffic.outbound is None:
         missing.append(("Traffic", _kind_label(tiles.get("traffic-24h"), allow_unreadable=False)))
@@ -404,6 +402,7 @@ def _kind_label(tile: TileView | None, *, allow_unreadable: bool) -> str:
 
 
 QUOTA_PENDING_TEXT = "Analyzing"
+QUOTA_OUTDATED_TEXT = "Unknown (outdated)"
 SERVICES_PENDING_TEXT = "Analyzing"
 SERVICES_PENDING_NOTE = "Service status is being read."
 
@@ -419,7 +418,7 @@ def _quota_counts(tiles: Mapping[str, TileView]) -> tuple[str, int | None, bool]
         return REASON_KIND_LABELS[REASON_KIND_UNREADABLE], None, False
     near = sum(1 for row in rows if row["level"] in (LEVEL_WARNING, LEVEL_CRITICAL))
     if tile.value.get("stale_since"):
-        return "Outdated", near, False
+        return QUOTA_OUTDATED_TEXT, near, False
     complete = not any(row["level"] == LEVEL_UNKNOWN for row in rows)
     if not complete and not near:
         return "Partly unreadable", None, False
@@ -470,7 +469,9 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
     ]
     if drift is None or not drift.get("checked"):
         lines.append(
-            Line("Differences", "Not checked yet", Link("Review differences", "/ui/changes#changes-deviations"))
+            Line(
+                "Differences", "Unknown (not checked yet)", Link("Review differences", "/ui/changes#changes-deviations")
+            )
         )
     else:
         count = drift["drift_count"]
@@ -482,7 +483,8 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
     _, near, _ = _quota_counts(tiles)
     if near:
         lines.append(Line("Mailboxes near quota", str(near), Link("Open", "/ui/mailboxes#quota"), "warning"))
-    if _rspamd_failed(tiles):
+    rspamd = _rspamd_failed(tiles)
+    if rspamd:
         lines.append(Line("Rspamd down", "Yes", Link("Open", _SERVICES.href), "danger"))
     failed = _issue_checks(readiness, simulated=simulated)
     if failed:
@@ -495,7 +497,6 @@ def _issues_card(tiles: Mapping[str, TileView], readiness: Readiness | None, *, 
         or not drift.get("complete", True)
     )
     quality = DataQuality.PARTIAL if partial else DataQuality.VERIFIED
-    rspamd = _rspamd_failed(tiles)
     facts, total = _issue_facts(tiles, readiness, len(failed), near or 0)
     open_production = production_reasons(readiness)
     if open_production:
@@ -544,7 +545,7 @@ def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
     value = _allowed_value(tiles, "mailboxes")
     quota_text, near, complete = _quota_counts(tiles)
     quality = DataQuality.UNKNOWN if value is None else DataQuality.VERIFIED if complete else DataQuality.PARTIAL
-    if value is not None and quota_text == "Outdated":
+    if value is not None and (value.get("stale_since") or quota_text == QUOTA_OUTDATED_TEXT):
         quality = DataQuality.STALE
     status, status_text = _quota_note(quota_text, near, complete)
     if value is None:
@@ -580,7 +581,7 @@ def _quota_note(quota_text: str, near: int | None, complete: bool) -> tuple[str,
         return "warning", _noun(near, "mailbox is", "mailboxes are") + f" near or over the storage limit{suffix}."
     notes = {
         QUOTA_PENDING_TEXT: (BADGE_KEY_PENDING, "Storage usage is being read."),
-        "Outdated": ("unknown", "Storage usage is outdated; the last read failed."),
+        QUOTA_OUTDATED_TEXT: ("unknown", "Storage usage is outdated; the last read failed."),
         REASON_KIND_LABELS[REASON_KIND_UNAVAILABLE]: ("unavailable", "Storage usage is unavailable right now."),
         REASON_KIND_LABELS[REASON_KIND_UNREADABLE]: ("unknown", "Storage usage is not read."),
     }
@@ -637,3 +638,21 @@ def build_overview(
         ),
         gaps=_gaps(tiles, traffic, state=state),
     )
+
+
+def with_starting_point(overview: Overview, reason: str) -> Overview:
+    """Badge the open-issues card with the missing starting point and its reason; it is not counted as an issue.
+
+    A failed state keeps the card's one badge; the reason then stays only in the hidden detail.
+    """
+    text = f"No starting point saved: {reason}"
+    changes = Link("Review changes", "/ui/changes")
+
+    def mark(card: Card) -> Card:
+        if card.id != "open-issues":
+            return card
+        if card.status not in ("", "action_required", "unknown"):
+            return replace(card, facts=(*card.facts, text))
+        return replace(card, status="no_starting_point", status_text=text, link=changes)
+
+    return replace(overview, cards=tuple(mark(card) for card in overview.cards))

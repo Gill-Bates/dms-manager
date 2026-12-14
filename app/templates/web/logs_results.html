@@ -4,7 +4,9 @@
 {% set announcement = "Logs, " ~ category_label ~ (", search " ~ query if query else "") ~ (", " ~ result.total ~ " lines, page " ~ page_number ~ " of " ~ pages if result else "") %}
 {% set newest_url = results_url %}
 <div id="log-results" data-swap-announce="{{ announcement|e }}">
-  {% if problem %}
+  {% if not connection.connected %}
+    {{ ui.connection_notice(connection) }}
+  {% elif problem %}
     {{ ui.problem_panel("Logs", problem) }}
   {% elif result %}
   <section data-logs-view data-category="{{ category|e }}" data-q="{{ query|e }}" data-event="{{ event_kind|e }}" data-range="{{ time_range|e }}" data-cursor="{{ cursor|e }}" data-tail-url="/ui/logs/tail" data-live="{{ 'true' if live else 'false' }}" data-tail-state="{{ tail_state|e }}" aria-labelledby="log-events-heading">

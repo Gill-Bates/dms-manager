@@ -11,6 +11,7 @@ from __future__ import annotations
 from fastapi import APIRouter
 
 from app.web.views import (
+    about,
     administration,
     aliases,
     antispam,
@@ -43,6 +44,7 @@ def build_router() -> APIRouter:
         system,
         mail_server,
         administration,
+        about,
         changes,
         onboarding,
     ):

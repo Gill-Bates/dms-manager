@@ -22,6 +22,9 @@ function chartReady(page) {
 for (const spec of CONTEXTS) {
 	test.describe(`browser locale ${spec.locale} / ${spec.timezoneId}`, () => {
 		test.use({ locale: spec.locale, timezoneId: spec.timezoneId });
+		test.afterEach(async ({ page }) => {
+			await resetDashboardLayout(page);
+		});
 		test("a UTC stamp and a number render per locale, also after an HTMX swap", async ({ page }) => {
 			await page.goto("/ui/dashboard");
 			await page.waitForFunction(() => Boolean(window.DmsLocale && window.htmx));
@@ -85,7 +88,6 @@ for (const spec of CONTEXTS) {
 				body: JSON.stringify({ ...evidence, rate: rateEvidence, transport: transport.points[0] }),
 				contentType: "application/json",
 			});
-			await resetDashboardLayout(page);
 		});
 	});
 }

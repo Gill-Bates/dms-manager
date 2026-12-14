@@ -120,8 +120,10 @@ class SocketDeploymentProbe:
         """
         try:
             address = (self._endpoints.host, self._endpoints.smtp_port)
-            with net_connect.create_connection(address, self._endpoints.timeout) as raw:
-                data = _read_greeting(raw, self._endpoints.timeout)
+            # Postscreen delays the first greeting of a new client; hanging up early keeps it new forever.
+            wait = self._endpoints.smtp_tls_timeout
+            with net_connect.create_connection(address, wait) as raw:
+                data = _read_greeting(raw, wait)
                 net_connect.end_conversation(raw, b"QUIT\r\n")
         except TimeoutError:
             return None, None

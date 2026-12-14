@@ -106,7 +106,7 @@ TILES: tuple[TileDefinition, ...] = (
     ),
     TileDefinition(
         "dms-status",
-        "DMS Status",
+        "Services",
         TileKind.METRIC,
         "Observed service status",
         Placement("dms-status", 6, 4, 3, 1, hidden=True),
@@ -146,7 +146,7 @@ TILES: tuple[TileDefinition, ...] = (
 )
 TILE_IDS = tuple(tile.id for tile in TILES)
 # The core cards replace the other tiles in the GUI; these stay selectable as optional detail tiles.
-OPTIONAL_TILE_IDS = ("spam-rate", "traffic-24h", "quota-usage")
+OPTIONAL_TILE_IDS = ("spam-rate", "traffic-24h", "quota-usage", "dms-status")
 
 
 @dataclass(frozen=True)

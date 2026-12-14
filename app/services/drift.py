@@ -41,7 +41,8 @@ from app.db.sqlite.repositories import (
     Record,
     utc_now,
 )
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
+from app.runtime.startup_phase import STARTUP
 from app.services.actual_snapshot import ActualSnapshotStore
 from app.services.actual_state import (
     SOURCE_INVENTORY,
@@ -56,7 +57,6 @@ from app.services.staging import (
     EDITABLE_STATUSES,
     OPEN_STATUSES,
     PERMISSION_VIEW,
-    STATUS_AWAITING_EXTERNAL,
     StagingError,
     StagingService,
 )
@@ -65,6 +65,7 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
+    MANAGER_INTERNAL_KEYS,
     SettingsRegistry,
     service_key,
     service_name,
@@ -96,7 +97,6 @@ ORIGIN_BOOTSTRAP = "bootstrap"
 ORIGIN_ADOPT = "adopt"
 KIND_CONFIGURATION = "configuration"
 KIND_OPERATIONAL = "operational"
-CAUSE_AWAITING_EXPORT = "Deployment export awaits external apply"
 CAUSE_UNMANAGED = "Present in DMS but absent from desired state"
 CAUSE_EXTERNAL_FILE = "File in the managed volume was changed outside the manager write path"
 VOLUME_KEY_PREFIX = "managed-volume:"
@@ -284,6 +284,12 @@ class DriftService:
         self._snapshot = self._options.snapshot
         self._seen_external: frozenset[str] | None = None
         self._incomplete_reads = 0
+        self._first_round_done = False
+
+    @property
+    def first_round_pending(self) -> bool:
+        """No background round has finished since the start, successful or not."""
+        return not self._first_round_done
 
     def is_initialized(self) -> bool:
         """Without a Desired_State_Snapshot the state is "not initialized" and DMS writes stay locked (41.14)."""
@@ -347,6 +353,8 @@ class DriftService:
                 self.background_tick()
         except Exception:
             logger.exception("drift check round failed")
+        finally:
+            self._first_round_done = True
 
     def next_wait(self) -> float:
         """Seconds until the next round: a short backoff while the last reading was incomplete, else ``poll_every``."""
@@ -586,7 +594,7 @@ class DriftService:
             self._publish(report, 0)
             return report
         last_ok = checked_at if actual.complete else (None if previous is None else previous["checked_at"])
-        check = _Check(self._drift.latest_decisions(), self._awaiting_keys(), last_ok)
+        check = _Check(self._drift.latest_decisions(), last_ok)
         desired = snapshot_values(latest)
         configuration = self._configuration_drift(desired, actual, check)
         operational = self._operational_drift(desired, check)
@@ -629,7 +637,7 @@ class DriftService:
 
     def _configuration_drift(self, desired: dict[str, Any], actual: ActualState, check: _Check) -> list[DriftItem]:
         items = []
-        for key in sorted(set(desired) | set(actual.values)):
+        for key in sorted((set(desired) | set(actual.values)) - MANAGER_INTERNAL_KEYS):
             observed = actual.values.get(key)
             if observed is None or not observed.known:
                 check.unknown.append(key)
@@ -639,8 +647,6 @@ class DriftService:
             if key not in desired and not self._is_addition(key, observed.source):
                 continue
             cause = None if key in desired else CAUSE_UNMANAGED
-            if key in check.awaiting:
-                cause = CAUSE_AWAITING_EXPORT
             items.append(check.item(key, KIND_CONFIGURATION, desired.get(key), observed.value, cause))
         return items
 
@@ -717,15 +723,12 @@ class DriftService:
             state = states.get(name, "unknown")
             if state == "unknown":
                 check.unknown.append(key)
+            elif state == "inactive" and STARTUP.active():
+                # A service still coming up right after the DMS start is not yet a finding (Requirement 56.14).
+                check.unknown.append(key)
             elif state == "inactive":
                 items.append(check.item(key, KIND_OPERATIONAL, "active", state, None))
         return items
-
-    def _awaiting_keys(self) -> set[str]:
-        keys: set[str] = set()
-        for record in self._change_sets.list_all(STATUS_AWAITING_EXTERNAL):
-            keys.update(item["logical_key"] for item in self._change_sets.items(int(record["id"])))
-        return keys
 
     def _tracked(self, latest: Record | None) -> list[str]:
         """The keys the Actual_State is read for: the approved ones, plus the service profile for a baseline."""
@@ -735,7 +738,7 @@ class DriftService:
             for definition in self._registry.definitions
             if "<" not in definition.key and not definition.sensitive
         }
-        return sorted(keys)
+        return sorted(keys - MANAGER_INTERNAL_KEYS)
 
     def _candidate_changes(self, change_set_id: int) -> dict[str, Any]:
         changes = {}
@@ -917,29 +920,9 @@ class DriftService:
                 # Checked under the write lock, so a revocation committed meanwhile is honoured.
                 self._permissions.require(actor, PERMISSION_DECIDE)
                 outcome = work() if observed is None else work(observed)
-                audit_actor = context.recorder or actor.name
-                result = "success" if context.recorder is None else f"success; authorized by {actor.name}"
-                self._audit.record(
-                    AuditEvent(
-                        audit_actor,
-                        action,
-                        result,
-                        context.target,
-                        actor.source_ip if context.recorder is None else None,
-                    )
-                )
+                self._audit.record(_decision_event(actor, action, context, "success"))
         except PermissionDeniedError:
-            audit_actor = context.recorder or actor.name
-            result = "denied" if context.recorder is None else f"denied; authorized by {actor.name}"
-            self._audit.record(
-                AuditEvent(
-                    audit_actor,
-                    action,
-                    result,
-                    context.target,
-                    actor.source_ip if context.recorder is None else None,
-                )
-            )
+            self._audit.record(_decision_event(actor, action, context, "denied"))
             raise
         except DriftError as error:
             if error.audited:
@@ -959,7 +942,6 @@ class _Check:
     """What one comparison needs besides the two states."""
 
     decisions: dict[str, Record]
-    awaiting: set[str]
     last_ok: str | None
     unknown: list[str] = field(default_factory=list)
 
@@ -977,6 +959,13 @@ class _Check:
             cause=cause,
             known_deviation=known,
         )
+
+
+def _decision_event(actor: Actor, action: str, context: _ActContext, result: str) -> AuditEvent:
+    """A recorded decision is attributed to the recorder and names the authorizing actor; no source address then."""
+    if context.recorder is None:
+        return AuditEvent(actor.name, action, result, context.target, actor.source_ip)
+    return AuditEvent(context.recorder, action, f"{result}; authorized by {actor.name}", context.target, None)
 
 
 def _inventory_keys(actual: ActualState) -> list[str]:

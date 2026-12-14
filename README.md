@@ -60,10 +60,12 @@ Try the GUI with demo data on the simulated adapter. No DMS and no persistent da
 
 ```sh
 uv sync
-DMS_MANAGER_DEMO_PASSWORD='<at-least-12-characters>' uv run --no-sync python -m app.prototype
+DMS_MANAGER_DEMO_PASSWORD='<demo-password>' uv run --no-sync python -m app.prototype
 ```
 
-Open `http://127.0.0.1:8000/` and log in as `admin`, `operator` or `viewer` with that password.
+Open `http://127.0.0.1:8000/` and log in as `admin`, `operator` or `viewer` with that password. It needs 8 to 256
+characters from three of the four classes uppercase, lowercase, digit and special character; without the variable
+the prototype generates a one-time password and prints it.
 `uv sync` needs access to the private Git libraries listed in `uv.lock`.
 
 The full stack starts from the `docker/` directory with `docker compose up -d`. Then sign in and finish the setup

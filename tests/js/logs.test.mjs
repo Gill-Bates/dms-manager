@@ -268,6 +268,16 @@ test("a disposed tail releases its subscription and starts no request", async ()
 	assert.deepEqual(env.shown, []);
 });
 
+test("a held tail starts no request until it is released and then runs once", async () => {
+	const env = rig();
+	await env.answer(batch(["a"], { cursor: "e-1" }));
+	env.tail.hold();
+	env.hint();
+	env.hint();
+	assert.equal(env.calls.length, 0);
+	env.tail.release();
+	assert.deepEqual(env.calls.map((call) => call.after), ["e-1"]);
+});
 test("the script uses a bounded fetch timeout and has no periodic refresh trigger", () => {
 	assert.match(SOURCE, /REQUEST_TIMEOUT_MS = 10000/);
 	assert.match(SOURCE, /setTimeout\(\(\) => controller\.abort\(\), REQUEST_TIMEOUT_MS\)/);

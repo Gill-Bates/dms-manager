@@ -42,7 +42,6 @@ from app.adapters.base import (
 )
 from app.adapters.binding import bind
 from app.adapters.contract import (
-    OPERATION_EXPORT_DEPLOYMENT,
     Acknowledged,
     AddressParams,
     CapabilityState,
@@ -51,8 +50,6 @@ from app.adapters.contract import (
     DeleteAliasParams,
     DetectChangeParams,
     DomainParams,
-    ExportBundle,
-    ExportDeploymentParams,
     LogLines,
     LogSourceState,
     LogTail,
@@ -86,8 +83,8 @@ from app.adapters.v17.definitions import (
     SERVICE_NAMES,
     STARTING_PROPOSAL_ENV,
 )
-from app.adapters.v17.start_operations import START_TARGET, START_VARIABLE_BY_KEY
-from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES, StartValueError, StartVariable
+from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY, start_from_dms, start_to_dms
+from app.adapters.v17.start_set import FIXED_SERVICE_VARIABLES
 from app.schemas.capabilities import Capability
 from app.schemas.domain import (
     Alias,
@@ -109,9 +106,7 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
-    ApplyClass,
     SettingsRegistry,
-    SettingValueError,
     default_registry,
 )
 
@@ -140,7 +135,6 @@ _DEFAULT_AVAILABLE = (
     Capability.LOG_ACCESS,
     Capability.CONFIG_STATE_READ,
     Capability.CONFIG_CHANGE_DETECTION,
-    Capability.DEPLOYMENT_EXPORT,
     Capability.DEPLOYMENT_STATE_READ,
     Capability.MAIL_QUEUE_READ,
     Capability.START_SETTINGS,
@@ -181,17 +175,18 @@ class SimulatedState:
     # What the running mail server reports per start setting, and since when it runs.
     running: dict[str, SettingScalar] = field(default_factory=default_running_values)
     running_started_at: datetime = field(default_factory=lambda: datetime.now(UTC))
-    # When the simulated service states were checked; None means now (the browser suite sets it to age them).
+    # When the simulated service states were checked; None means the stamp fixed at construction.
     service_checked_at: datetime | None = None
     mailboxes: dict[str, dict[str, Any]] = field(default_factory=dict)
     aliases: dict[tuple[str, str], list[str]] = field(default_factory=dict)
     logs: dict[str, list[str]] = field(default_factory=dict)
     counters: dict[str, int] = field(default_factory=lambda: {"scanned": 0, "spam": 0, "inbound": 0, "outbound": 0})
-    exports: int = 0
     # Simulated queue counts (total, deferred, active, hold); None simulates an unreadable queue.
     queue: tuple[int, int, int, int] | None = (0, 0, 0, 0)
     # Age of the simulated queue measurement; the browser suite uses it to show an outdated reading.
     queue_age_seconds: int = 0
+    # Set while the demo seed runs; only this marker lets a later seed discard what an interrupted one left.
+    seed_in_progress: bool = False
 
     def configuration(self) -> dict[str, Any]:
         """Everything a Configuration operation or an external writer can change."""
@@ -215,7 +210,6 @@ class SimulatedState:
                 "service_checked_at": self.service_checked_at,
                 "logs": self.logs,
                 "counters": self.counters,
-                "exports": self.exports,
                 "queue": self.queue,
                 "queue_age_seconds": self.queue_age_seconds,
             }
@@ -305,6 +299,7 @@ class SimulatedDmsAdapter:
         self._allowed_domains = options.allowed_domains
         self._query_failure = False
         self._lock = threading.RLock()
+        self._service_stamp = datetime.now(UTC)
         self.start = SimulatedStartSettings(self.state, self._lock)
         self.executed: list[str] = []
         self._capabilities = self._initial_capabilities(options.capabilities)
@@ -350,10 +345,7 @@ class SimulatedDmsAdapter:
         checked = definition.validate_value(value)
         start = START_VARIABLE_BY_KEY.get(definition.key)
         if start is not None:
-            try:
-                return DmsRepr(target=START_TARGET, name=start.name, value=start.render(checked))
-            except StartValueError as error:
-                raise SettingValueError(key, str(error)) from error
+            return start_to_dms(key, start, checked)
         variable = _env_variable(key)
         if variable is not None:
             return _env(variable, checked)
@@ -366,7 +358,7 @@ class SimulatedDmsAdapter:
         definition, placeholders = self._registry.lookup(key)
         start = START_VARIABLE_BY_KEY.get(definition.key)
         if start is not None:
-            return self._from_start(key, start, representation)
+            return start_from_dms(key, start, representation)
         return self._from_native(key, definition.key, placeholders, representation)
 
     @staticmethod
@@ -384,15 +376,6 @@ class SimulatedDmsAdapter:
         if template in {KEY_ALIAS_TARGETS, KEY_REGEX_ALIAS_TARGETS}:
             return known_setting(key, text.split(" ") if text else [])
         return unknown_setting(key)
-
-    @staticmethod
-    def _from_start(key: str, start: StartVariable, representation: DmsRepr) -> SettingValue:
-        if (representation.target, representation.name) != (START_TARGET, start.name):
-            return unknown_setting(key)
-        try:
-            return known_setting(key, start.parse(representation.value))
-        except StartValueError:
-            return unknown_setting(key)
 
     def run_operation(self, call: OperationCall) -> OperationResult:
         return self._executor.run(call)
@@ -416,27 +399,9 @@ class SimulatedDmsAdapter:
             entry = self.state.mailboxes.get(address)
             return None if entry is None else entry["password_hash"] == target_hash
 
-    def simulate_recreate(self) -> None:
-        """The container was recreated: the declared environment becomes the running one."""
-        with self._lock:
-            self.state.running_env = dict(self.state.env)
-            self.state.operational = {
-                name: ("active" if self.state.running_env.get(variable) == "1" else "inactive")
-                for name, variable in SERVICE_ENV.items()
-                if variable in self.state.running_env
-            }
-
     def prepare_start_write(self, target: Mapping[str, SettingScalar | ResetMarker]) -> WriteStartSettingsParams:
         """Plan the ``write-start-settings`` batch from the stored value files; reads only, writes nothing."""
         return self.start.prepare_write(target)
-
-    def recreate(self) -> None:
-        """The mail server container was recreated: the stored start values become the running ones."""
-        self.start.recreate()
-
-    def restart(self) -> None:
-        """The mail server restarted without a recreate: the running start values stay as they were."""
-        self.start.restart()
 
     def advance_counters(self, *, scanned: int = 0, spam: int = 0, inbound: int = 0, outbound: int = 0) -> None:
         with self._lock:
@@ -524,7 +489,6 @@ class SimulatedDmsAdapter:
             "set-alias": bind(SetAliasParams, self._set_alias),
             "delete-alias": bind(DeleteAliasParams, self._delete_alias),
             "set-quota-target": bind(SetQuotaParams, self._set_quota),
-            OPERATION_EXPORT_DEPLOYMENT: bind(ExportDeploymentParams, self._export_deployment),
             "write-start-settings": bind(WriteStartSettingsParams, self.start.write),
             "restore-start-settings": bind(RestoreStartSettingsParams, self.start.restore),
             "read-start-settings": bind(StartKeysParams, lambda p: self.start.read(p.keys)),
@@ -564,7 +528,7 @@ class SimulatedDmsAdapter:
 
     def _read_service_status(self, _params: NoParams) -> list[ServiceState]:
         with self._lock:
-            checked_at = self.state.service_checked_at or datetime.now(UTC)
+            checked_at = self.state.service_checked_at or self._service_stamp
             states = []
             for name in SERVICE_NAMES:
                 variable = SERVICE_ENV.get(name)
@@ -712,43 +676,8 @@ class SimulatedDmsAdapter:
             self._mailbox(params.address)["quota_bytes"] = params.limit_bytes or None
         return Acknowledged(applied=True)
 
-    def _export_deployment(self, params: ExportDeploymentParams) -> ExportBundle:
-        with self._lock:
-            planned: dict[str, str] = {}
-            effective = self._declared_values()
-            for key, value in params.settings.items():
-                definition = self._known_recreate_setting(key)
-                try:
-                    representation = self.to_dms(key, definition.validate_value(value))
-                except NotTranslatableError as error:
-                    raise FunctionalError("setting_not_managed", str(error)) from error
-                planned[representation.name] = representation.value
-                effective[key] = value
-            if self._registry.check_dependencies(effective):
-                raise FunctionalError("dependency_violated")
-            self.state.env.update(planned)
-            self.state.exports += 1
-            return ExportBundle(reference=f"simulated-export-{self.state.exports}")
-
     def _mailbox(self, address: str) -> dict[str, Any]:
         entry = self.state.mailboxes.get(address)
         if entry is None:
             raise FunctionalError("mailbox_not_found")
         return entry
-
-    def _known_recreate_setting(self, key: str) -> Any:
-        try:
-            definition, _ = self._registry.lookup(key)
-        except KeyError as error:
-            raise FunctionalError("setting_not_managed", "setting is not in the Settings_Registry") from error
-        if definition.apply_class is not ApplyClass.CONTAINER_RECREATE:
-            raise FunctionalError("setting_not_managed", "setting does not need a container recreate")
-        return definition
-
-    def _declared_values(self) -> dict[str, Any]:
-        values: dict[str, Any] = {}
-        for service, variable in SERVICE_ENV.items():
-            text = self.state.env.get(variable)
-            if text in {"0", "1"}:
-                values[f"services.{service}.enabled"] = text == "1"
-        return values

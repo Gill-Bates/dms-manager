@@ -8,9 +8,7 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import replace
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -21,6 +19,7 @@ from app.adapters.base import Availability, FunctionalError
 from app.adapters.capability_detector import CapabilityDetector
 from app.adapters.capability_matrix import FunctionSupport, load_matrix
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.apply import preflight
 from app.apply.model import (
     CODE_BASELINE_UNKNOWN,
     CODE_CAPABILITY,
@@ -30,7 +29,6 @@ from app.apply.model import (
     CODE_EMPTY,
     CODE_INVALID_VALUE,
     CODE_MISSING_CREDENTIAL,
-    CODE_MIXED,
     CODE_NO_SAFE_ORDER,
     CODE_NOT_INITIALIZED,
     CODE_NOT_TRANSLATABLE,
@@ -40,18 +38,17 @@ from app.apply.model import (
     CODE_UNSUPPORTED,
     CODE_WRITES_LOCKED,
 )
-from app.apply.preflight import PreflightContext, coupled_start_batches_proven, run_preflight
+from app.apply.preflight import PreflightContext, run_preflight
 from app.auth.roles import Role
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionDeniedError
-from app.settings.registry import ApplyClass, SettingDefinition, SettingsRegistry, SettingType
+from app.settings.registry import ApplyClass, default_registry
 from tests.apply.support import FaultyAdapter, World, WorldOptions, build_world
-from tests.legacy_registry import legacy_registry
 from tests.services.doubles import ADMIN
 from tests.strategies import keys_for, values_for
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
-REGISTRY = legacy_registry()
+REGISTRY = default_registry()
 MESSAGE_LIMIT = "mail.message_size_limit"
 MAILBOX_LIMIT = "mail.mailbox_size_limit"
 RUNTIME_DEFINITIONS = [
@@ -59,9 +56,7 @@ RUNTIME_DEFINITIONS = [
     for d in REGISTRY.definitions
     if d.apply_class is ApplyClass.RUNTIME_CHANGE and not d.sensitive and not d.key.startswith("domain.")
 ]
-RECREATE_DEFINITIONS = [
-    d for d in REGISTRY.definitions if d.apply_class is ApplyClass.CONTAINER_RECREATE and d.key != "dkim.signing.engine"
-]
+START_DEFINITIONS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RESTART]
 
 
 def item(key: str, value: object) -> dict[str, Any]:
@@ -78,7 +73,6 @@ def context(adapter: SimulatedDmsAdapter | FaultyAdapter | None = None, **overri
         desired_unknown=frozenset(),
         initialized=True,
         holds=lambda _permission: True,
-        management_backup_available=True,
     )
     return replace(base, **overrides)
 
@@ -93,53 +87,25 @@ def changes(draw: st.DrawFn, definitions: list[Any], *, minimum: int) -> list[di
 
 
 @EXAMPLES
-@given(recreate=changes(RECREATE_DEFINITIONS, minimum=1), runtime=changes(RUNTIME_DEFINITIONS, minimum=1))
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_property_4_a_change_set_mixing_container_recreate_with_another_class_is_rejected(
-    recreate: list[dict[str, Any]], runtime: list[dict[str, Any]]
+@given(start=changes(START_DEFINITIONS, minimum=1), runtime=changes(RUNTIME_DEFINITIONS, minimum=1))
+def test_property_4_a_start_setting_with_another_class_is_not_rejected_for_mixing(
+    start: list[dict[str, Any]], runtime: list[dict[str, Any]]
 ) -> None:
-    adapter = SimulatedDmsAdapter()
-    before = adapter.state.snapshot()
-    result = run_preflight([*recreate, *runtime], context(adapter))
+    result = run_preflight([*start, *runtime], context())
 
-    assert not result.ok
-    assert CODE_MIXED in result.codes()
-    finding = next(f for f in result.findings if f.code == CODE_MIXED)
-    assert set(finding.detail["classes"]) == {ApplyClass.CONTAINER_RECREATE.value, ApplyClass.RUNTIME_CHANGE.value}
-    assert result.split_offer is not None
-    assert {i["logical_key"] for i in recreate} <= set(result.split_offer.container_recreate_keys)
-    assert {i["logical_key"] for i in runtime} <= set(result.split_offer.other_keys)
-    assert adapter.state.snapshot() == before
+    assert "mixed_apply_classes" not in result.codes()
 
 
-@EXAMPLES
-@given(single=st.one_of(changes(RECREATE_DEFINITIONS, minimum=1), changes(RUNTIME_DEFINITIONS, minimum=1)))
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_property_4_a_change_set_with_one_class_is_not_rejected_as_mixed(single: list[dict[str, Any]]) -> None:
-    result = run_preflight(single, context())
-
-    assert CODE_MIXED not in result.codes()
-    assert result.split_offer is None
-
-
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_the_rejection_of_a_mixed_change_set_leaves_the_simulated_dms_unchanged() -> None:
+def test_a_mixed_change_set_with_a_start_setting_is_planned_in_one_package() -> None:
     world = build_world()
     world.initialize()
-    change_set = world.stage({"services.fail2ban.enabled": False, "mailbox.anna@example.org.quota": 100})
-    before = world.adapter.state.snapshot()
-    executed_before = list(world.adapter.executed)
+    change_set = world.stage({MESSAGE_LIMIT: 5242880, "mailbox.anna@example.org.quota": 100})
 
     package = world.engine.prepare(ADMIN, change_set)
 
-    assert not package.ready
-    assert package.plan is None
-    assert package.preflight is not None
-    assert CODE_MIXED in package.preflight.codes()
-    assert "container_recreate" in package.preflight.findings[0].message
-    assert world.adapter.state.snapshot() == before
-    assert not {"set-quota-target", "export-deployment"} & set(world.adapter.executed[len(executed_before) :])
-    assert world.status(change_set) == "staged"
+    assert package.ready
+    assert package.plan is not None
+    assert {"set-quota-target", "write-start-settings"} <= {step.operation for step in package.plan.steps}
 
 
 def test_an_empty_change_set_and_an_uninitialized_state_are_rejected() -> None:
@@ -148,7 +114,6 @@ def test_an_empty_change_set_and_an_uninitialized_state_are_rejected() -> None:
     assert {CODE_EMPTY, CODE_NOT_INITIALIZED} <= result.codes()
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
 def test_unmanaged_unsupported_and_untranslatable_changes_are_rejected_before_any_effect() -> None:
     adapter = SimulatedDmsAdapter()
     before = adapter.state.snapshot()
@@ -161,9 +126,11 @@ def test_unmanaged_unsupported_and_untranslatable_changes_are_rejected_before_an
 
     result = run_preflight(items, context(adapter))
 
-    assert {CODE_UNMANAGED, CODE_NOT_TRANSLATABLE, CODE_INVALID_VALUE} <= result.codes()
+    assert {CODE_UNMANAGED, CODE_UNSUPPORTED, CODE_NOT_TRANSLATABLE, CODE_INVALID_VALUE} <= result.codes()
     untranslatable = {key for f in result.findings if f.code == CODE_NOT_TRANSLATABLE for key in f.keys}
-    assert untranslatable == {"domain.example.org.exists", "dkim.signing.engine"}
+    unsupported = {key for f in result.findings if f.code == CODE_UNSUPPORTED for key in f.keys}
+    assert untranslatable == {"domain.example.org.exists"}
+    assert unsupported == {"dkim.signing.engine"}
     assert adapter.state.snapshot() == before
 
 
@@ -257,22 +224,8 @@ def test_a_dependency_is_not_satisfied_by_a_registry_default() -> None:
     assert CODE_DEPENDENCY in result.codes()
 
 
-def test_a_start_setting_passes_the_preflight_and_the_restart_class_stays_rejected() -> None:
+def test_a_start_setting_passes_the_preflight() -> None:
     assert run_preflight([item(MESSAGE_LIMIT, 5242880)], context()).ok
-    restart = SettingDefinition(
-        key="mail.restart_probe",
-        type=SettingType.INTEGER,
-        description="probe",
-        apply_class=ApplyClass.MAIL_SERVER_RESTART,
-        readable_actual=False,
-    )
-    registry = SettingsRegistry((*REGISTRY.definitions, restart))
-
-    result = run_preflight(
-        [item("mail.restart_probe", 1)], context(SimulatedDmsAdapter(registry=registry), registry=registry)
-    )
-
-    assert CODE_UNSUPPORTED in result.codes()
 
 
 def test_a_start_size_pair_that_breaks_the_invariant_is_rejected_without_a_write_order_finding() -> None:
@@ -302,33 +255,19 @@ def test_a_reset_carries_no_value_and_is_not_rejected_as_an_invalid_one(key: str
     assert CODE_INVALID_VALUE not in result.codes()
 
 
-def test_start_settings_that_depend_on_each_other_stay_blocked_until_ss_10_passed() -> None:
+def test_start_settings_that_depend_on_each_other_are_released_by_their_runtime_handlers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     pair = [item(MESSAGE_LIMIT, 20_000_000), item(MAILBOX_LIMIT, 30_000_000)]
 
+    released = run_preflight(pair, context())
+    handled = {key: variable for key, variable in preflight.START_VARIABLE_BY_KEY.items() if key != MAILBOX_LIMIT}
+    monkeypatch.setattr(preflight, "START_VARIABLE_BY_KEY", handled)
     blocked = run_preflight(pair, context())
-    released = run_preflight(pair, context(coupled_start_batches_proven=True))
 
-    finding = next(f for f in blocked.findings if f.code == CODE_COUPLED_UNPROVEN)
-    assert "SS-10" in finding.message
-    assert finding.keys == [MAILBOX_LIMIT, MESSAGE_LIMIT]
     assert released.ok
-
-
-def test_the_ss_10_evidence_comes_from_the_gate_result_of_the_detected_version(tmp_path: Path) -> None:
-    gate = tmp_path / "integration"
-    gate.mkdir()
-    environ = {"DMS_MANAGER_CONTRACTS_DIR": str(tmp_path)}
-    (gate / "start-settings-gate-17.0.0.json").write_text(
-        json.dumps({"dms_version": "17.0.0", "checks": [{"id": "SS-01", "status": "passed"}]}), encoding="utf-8"
-    )
-
-    assert not coupled_start_batches_proven("17.0.0", environ)
-    (gate / "start-settings-gate-17.0.0.json").write_text(
-        json.dumps({"dms_version": "17.0.0", "checks": [{"id": "SS-10", "status": "passed"}]}), encoding="utf-8"
-    )
-    assert coupled_start_batches_proven("17.0.0", environ)
-    assert not coupled_start_batches_proven("17.1.0", environ)
-    assert not coupled_start_batches_proven(None, environ)
+    finding = next(f for f in blocked.findings if f.code == CODE_COUPLED_UNPROVEN)
+    assert finding.keys == [MAILBOX_LIMIT, MESSAGE_LIMIT]
 
 
 @pytest.mark.parametrize(
@@ -383,30 +322,6 @@ def test_a_stored_start_file_that_holds_no_value_blocks_the_change() -> None:
     assert CODE_BASELINE_UNKNOWN in result.codes()
 
 
-def test_a_start_setting_mixed_with_another_class_is_rejected_and_split() -> None:
-    items = [item(MESSAGE_LIMIT, 5242880), item("mailbox.anna@example.org.quota", 5)]
-
-    result = run_preflight(items, context())
-
-    assert CODE_MIXED in result.codes()
-    assert result.split_offer is not None
-    assert result.split_offer.mail_server_recreate_keys == [MESSAGE_LIMIT]
-    assert result.split_offer.other_keys == ["mailbox.anna@example.org.quota"]
-    assert result.split_offer.container_recreate_keys == []
-    assert "Mail_Server_Recreate" in result.split_offer.message
-
-
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_a_start_setting_and_a_container_recreate_setting_are_mixed() -> None:
-    items = [item(MESSAGE_LIMIT, 5242880), item("services.fail2ban.enabled", False)]
-
-    result = run_preflight(items, context(desired_values={"services.rspamd.enabled": True}))
-
-    assert CODE_MIXED in result.codes()
-    assert result.split_offer is not None
-    assert result.split_offer.other_keys == []
-
-
 def test_prepare_plans_a_start_setting_through_the_adapter_planner(world: World) -> None:
     change_set = world.stage({MESSAGE_LIMIT: 5242880})
 
@@ -438,16 +353,6 @@ def test_an_actual_state_that_cannot_be_read_blocks_the_apply() -> None:
     result = run_preflight([item("mailbox.anna@example.org.quota", 5)], context(actual_complete=False))
 
     assert CODE_UNREADABLE_STATE in result.codes()
-
-
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_a_container_recreate_change_needs_a_possible_management_backup() -> None:
-    result = run_preflight(
-        [item("services.fail2ban.enabled", False)],
-        context(desired_values={"services.rspamd.enabled": True}, management_backup_available=False),
-    )
-
-    assert "management_backup_unavailable" in result.codes()
 
 
 @pytest.fixture

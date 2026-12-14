@@ -79,11 +79,11 @@ def plan_domain_removals(
     plans = {}
     for domain in domains:
         own_mailboxes = tuple(sorted(a for a in mailboxes if _domain_of(a) == domain))
-        own = {
-            (kind, source): targets
-            for (kind, source), targets in aliases.items()
-            if kind is not AliasKind.REGEX and _alias_domain(source) == domain
-        }
+        own_aliases = tuple(
+            sorted(
+                source for kind, source in aliases if kind is not AliasKind.REGEX and _alias_domain(source) == domain
+            )
+        )
         regex = tuple(
             sorted(
                 source
@@ -101,7 +101,5 @@ def plan_domain_removals(
                 and any(_domain_of(target) == domain for target in targets)
             )
         )
-        plans[domain] = DomainRemovalPlan(
-            domain, own_mailboxes, tuple(sorted(source for _, source in own)), regex, forwarders
-        )
+        plans[domain] = DomainRemovalPlan(domain, own_mailboxes, own_aliases, regex, forwarders)
     return plans

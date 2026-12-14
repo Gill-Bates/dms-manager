@@ -12,6 +12,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal, InvalidOperation
 
 EMPTY = "–"
+NOT_AVAILABLE = "n/a"
 
 
 class Html(str):
@@ -54,9 +55,9 @@ def local_time(value: object, *, precise: bool = False) -> Html | str:
 
 
 def local_number(value: object, *, fraction: int | None = None, percent: bool = False) -> Html | str:
-    """A `<span>` with the raw number in `data-number`; the text is the unformatted fallback."""
+    """A `<span>` with the raw number in `data-number`; the text is the unformatted fallback; None is `n/a`."""
     if value is None or isinstance(value, bool):
-        return EMPTY
+        return NOT_AVAILABLE
     try:
         number = Decimal(str(value))
     except InvalidOperation:

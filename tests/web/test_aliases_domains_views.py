@@ -14,6 +14,7 @@ import json
 from collections.abc import Callable
 from http import HTTPStatus
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from urllib.parse import urlencode
 
@@ -27,15 +28,16 @@ from app.auth.roles import Role
 from app.db.sqlite.repositories import ChangeSetRepository
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsExpectations, DnsReport
-from app.services.dms_views import DmsUnavailableError
+from app.services.dms_views import DmsUnavailableError, NotSupportedError
 from app.services.dns_status import DnsStatusCache
 from app.services.mail_objects import InventoryUnavailableError
 from app.services.read_state import REASON_REFRESH_EXHAUSTED
+from app.services.readiness import ReadinessFacts, connection
 from app.services.staging import StagingError
 from app.web.text import ERROR_TEXT, version_lock_text
 from app.web.views import domains
 from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, build_world
-from tests.web.test_views import CREDENTIAL, Browser
+from tests.web.test_views import CREDENTIAL, NOT_CONNECTED_CASES, Browser, _without_connection
 
 
 @pytest.fixture
@@ -249,8 +251,12 @@ def test_the_domain_list_explains_each_version_lock_state_in_plain_words(
         assert "data-pending-page" in page
         assert REASON_REFRESH_EXHAUSTED in page
     else:
-        assert "Unavailable" in page
+        # A read failure with a confirmed version is this page's Unknown, not the not-connected notice.
+        assert "<span>Unknown</span>" in page
+        assert "Unavailable" not in page
         assert "Analyzing" not in page
+        assert "Mail server not connected" not in page
+        assert "domains-connection-notice" not in page
         assert "hourglass_empty" not in page
         assert "data-pending-page" not in page
 
@@ -274,12 +280,13 @@ def test_the_alias_and_mailbox_lists_explain_the_version_lock(
     monkeypatch.setattr(world.services.views, view, _locked("unreachable"))
     page = Browser(world).get(path).text
     assert "starting or not reachable" in page
-    assert "Unavailable" in page
+    assert "Unknown" in page
+    assert "Unavailable" not in page
+    assert "connection-notice" not in page
 
 
 STAGED_NOTICE = (
-    "Key generated in staging only. This key is not installed and is not used for signing. "
-    "Existing active selectors remain unchanged."
+    "Publish this TXT record, then check it. The key is prepared only: it is not installed and does not sign mail."
 )
 
 
@@ -326,7 +333,7 @@ def test_an_administrator_stages_a_key_and_sees_only_the_public_record(dkim_worl
     assert answer.status_code == HTTPStatus.OK
     body = html.unescape(answer.text)
     assert STAGED_NOTICE in body
-    assert _toast_of(answer)["text"] == STAGED_NOTICE
+    assert _toast_of(answer)["text"] == "DKIM key staged. It is not installed and does not sign mail."
     assert "ui-notification" not in body.split("data-dkim-staged", 1)[1].split("data-copy-status", 1)[0]
     assert "mail._domainkey.example.org" in body
     assert "v=DKIM1; k=rsa; p=" in body
@@ -352,7 +359,7 @@ def test_another_active_selector_is_shown_apart_from_the_staged_key(dkim_world: 
     assert STAGED_NOTICE in body
     active = body.split("data-dkim-active-selector>", 1)[1].split("</p>", 1)[0]
     assert '<span class="u-mono">mail</span>' in active
-    assert "Signing has not switched to the staged selector" in active
+    assert "Signing has not switched to the prepared selector" in active
     assert '<span class="u-mono">s2026</span>' in active
     assert 'value="s2026._domainkey.example.org"' in body
     assert "mail._domainkey.example.org" not in body
@@ -577,12 +584,12 @@ def test_a_published_key_is_found_by_the_server_and_judged_without_any_form_inpu
 ) -> None:
     _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
     panel = _dkim_panel(Browser(dkim_world))
-    assert 'data-dkim-state="correct"' in panel
+    assert 'data-dkim-state="unknown"' in panel
     assert "mail._domainkey.example.org" in panel
     assert PUBLISHED in panel
     assert "rsa, 2048 bits" in panel
-    assert "Correct" in panel
-    assert "was not compared" in panel
+    assert "no local key to compare" in panel
+    assert "Correct" not in panel.split("data-dkim-details", 1)[0]
     assert "data-dkim-expected" not in panel
     assert 'id="dkim-domain" name="domain" type="text" value="example.org"' in panel
     assert "Check again</button>" in panel
@@ -599,12 +606,92 @@ def test_a_published_key_that_differs_from_the_staged_key_is_a_mismatch_and_the_
     _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
     panel = _dkim_panel(browser)
     assert 'data-dkim-state="mismatch"' in panel
-    assert "The published key differs from the staged key." in panel
+    assert "The published key does not belong to the key on this server." in panel
     assert "data-dkim-expected" in panel
     assert "v=DKIM1; k=rsa; p=MII" in panel.split("data-dkim-expected", 1)[1]
     assert PUBLISHED in panel.split("data-dkim-published", 1)[1].split("</code>", 1)[0]
     assert 'id="dkim-record-value"' in panel
     assert 'hx-post="/ui/domains/dkim-generate"' not in panel.split("data-dkim-generator-disclosure", 1)[0]
+
+
+def _regenerate(browser: Browser, selector: str, **extra: str) -> Any:
+    return browser.post("/ui/domains/dkim-regenerate", domain="example.org", selector=selector, **extra)
+
+
+def _regenerate_audit(world: ApiWorld) -> list[str]:
+    return [
+        r["result"] for r in world.rows("SELECT result FROM audit_log WHERE action = 'dkim.regenerate' ORDER BY id")
+    ]
+
+
+@pytest.mark.parametrize("status", [CheckStatus.CORRECT, CheckStatus.DIVERGENT])
+def test_a_new_key_is_offered_for_a_published_key_that_is_not_proven_and_never_for_a_proven_one(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch, status: CheckStatus
+) -> None:
+    _dkim_cache(monkeypatch, status, PUBLISHED)
+    panel = _dkim_panel(Browser(dkim_world))
+    assert 'hx-post="/ui/domains/dkim-regenerate"' in panel
+    assert 'name="reauth_password"' not in panel
+    assert 'name="same_selector"' in panel
+    assert 'name="selector" type="text" value="mail' in panel
+
+
+def _proven_key(world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> Browser:
+    """A staged key whose public record DNS publishes unchanged."""
+    browser = _stage(world)
+    record = domains.staged_record(world.services.dkim_managed_dir, "example.org", "mail").record_value
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    item = DnsCheckItem("DKIM", "mail._domainkey.example.org", CheckStatus.CORRECT, record, record)
+    cache.store(DnsReport("example.org", (item,)))
+    return browser
+
+
+def test_no_new_key_is_offered_where_the_published_key_equals_the_local_key(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = _proven_key(dkim_world, monkeypatch)
+    panel = _dkim_panel(browser)
+    assert 'data-dkim-state="correct"' in panel
+    assert 'hx-post="/ui/domains/dkim-regenerate"' not in panel
+    _no_key_material(panel, (_staging(dkim_world) / "example.org-mail.private").read_bytes())
+
+
+def test_a_new_key_under_a_new_selector_is_staged_without_a_password_and_audited(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    answer = _regenerate(Browser(dkim_world), "mail202612")
+    assert answer.status_code == HTTPStatus.OK
+    body = html.unescape(answer.text)
+    pem = (_staging(dkim_world) / "example.org-mail202612.private").read_bytes()
+    assert 'value="mail202612._domainkey.example.org"' in body
+    _no_key_material(body, pem)
+    assert _regenerate_audit(dkim_world) == ["success"]
+    assert _dkim_audit(dkim_world) == []
+
+
+def test_a_new_key_is_refused_for_non_administrators(dkim_world: ApiWorld) -> None:
+    assert _regenerate(Browser(dkim_world), "mail202612").status_code == HTTPStatus.OK
+    for name in ("operator", "viewer"):
+        answer = _regenerate(Browser(dkim_world, name), "mail202701")
+        assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert _toast_of(answer)["title"] == "Not authorized"
+    assert not (_staging(dkim_world) / "example.org-mail202701.private").exists()
+    assert _regenerate_audit(dkim_world) == ["success", "denied", "denied"]
+
+
+def test_the_current_selector_is_regenerated_only_with_the_explicit_acknowledgement(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    browser = Browser(dkim_world)
+    refused = _regenerate(browser, "mail")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert not _staging(dkim_world).exists()
+    accepted = _regenerate(browser, "mail", same_selector="1")
+    assert accepted.status_code == HTTPStatus.OK
+    assert (_staging(dkim_world) / "example.org-mail.private").is_file()
 
 
 def test_a_missing_key_shows_the_generator_instead_of_the_evaluation_with_the_domain_filled_in(
@@ -650,6 +737,276 @@ def test_an_unknown_state_with_a_staged_key_offers_no_second_generator(
     assert "data-dkim-staged-record" in panel
 
 
+def _as_connected_real_adapter(monkeypatch: pytest.MonkeyPatch, adapter: object) -> None:
+    """A real adapter reports its version lock; without it the connection stays pending."""
+    monkeypatch.setattr(adapter, "simulated", False)
+    monkeypatch.setattr(adapter, "version_lock_reason", lambda: None, raising=False)
+
+
+def _in_order(panel: str, *markers: str) -> None:
+    """Every marker occurs, and in the given order."""
+    positions = [panel.index(marker) for marker in markers]
+    assert positions == sorted(positions), list(zip(markers, positions, strict=True))
+
+
+def _stage(world: ApiWorld) -> Browser:
+    browser = Browser(world)
+    assert browser.post("/ui/domains/dkim-generate", domain="example.org", selector="mail").status_code == HTTPStatus.OK
+    return browser
+
+
+def _plant_key(world: ApiWorld, bits: int, selector: str = "mail") -> bytes:
+    """A key file that was retained from an earlier run: no audit entry, a length other than the generator default."""
+    staging = _staging(world)
+    staging.mkdir(mode=0o700)
+    pem = rsa.generate_private_key(65537, bits).private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()
+    )
+    (staging / f"example.org-{selector}.private").write_bytes(pem)
+    (staging / f"example.org-{selector}.private").chmod(0o600)
+    return pem
+
+
+def _no_key_material(text: str, pem: bytes) -> None:
+    body = b"".join(pem.splitlines()[1:-1]).decode("ascii")
+    assert "PRIVATE KEY" not in text
+    assert "-----BEGIN" not in text
+    assert body[:64] not in text
+
+
+def test_a_retained_key_with_a_missing_record_shows_its_real_length_as_pending_with_unproven_origin(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world))
+    assert 'data-dkim-state="missing"' in panel
+    assert "ui-status-warning" in panel
+    assert ">Pending<" in panel
+    assert ">Staged<" not in panel
+    assert "Key prepared, not yet published in DNS" in panel
+    assert "Prepared key: rsa, 3072 bits." in panel
+    assert "2048 bits" not in panel.split("data-dkim-generator-beside", 1)[0]
+    assert 'data-dkim-origin="unproven"' in panel
+    assert "Origin not proven" in panel
+    assert "by root" not in panel
+    assert _dkim_audit(dkim_world) == []
+    _no_key_material(panel, pem)
+    assert (_staging(dkim_world) / "example.org-mail.private").read_bytes() == pem
+
+
+def test_the_generator_is_visible_beside_a_prepared_key_for_an_administrator_and_never_overwrites_it(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    browser = Browser(dkim_world)
+    panel = _dkim_panel(browser)
+    beside = panel.split("data-dkim-generator-beside", 1)[1]
+    assert "data-dkim-generator-disclosure" not in panel
+    assert 'hx-post="/ui/domains/dkim-generate"' in beside
+    assert "Generates an RSA 2048 key" in beside
+    assert "at most 63 characters" in beside
+    assert 'id="dkim-generate-selector" name="selector" type="text" value=""' in beside
+    refused = browser.post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "already staged; it was left unchanged" in html.unescape(refused.text)
+    assert (_staging(dkim_world) / "example.org-mail.private").read_bytes() == pem
+    assert [row["result"] for row in _dkim_audit(dkim_world)] == ["rejected"]
+
+
+def test_a_key_generated_by_the_manager_names_actor_and_time_on_a_fresh_session(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stage(dkim_world)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world))
+    assert 'data-dkim-origin="proven"' in panel
+    origin = panel.split('data-dkim-origin="proven"', 1)[1].split("</p>", 1)[0]
+    assert "by root" in origin
+    assert "<time" in origin
+    assert "according to the audit trail" in origin
+    assert "Prepared key: rsa, 2048 bits." in panel
+
+
+def test_an_operator_sees_the_prepared_key_without_the_origin_or_the_generator(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world, "operator"))
+    assert "Key prepared, not yet published in DNS" in panel
+    assert "Prepared key: rsa, 3072 bits." in panel
+    assert 'data-dkim-origin="restricted"' in panel
+    assert "data-dkim-generator-denied" in panel
+    assert 'hx-post="/ui/domains/dkim-generate"' not in panel
+    _no_key_material(panel, pem)
+
+
+def test_a_read_only_user_gets_no_generator_and_no_key_data_from_the_dkim_pages(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pem = _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    browser = Browser(dkim_world, "viewer")
+    page = browser.get("/ui/domains").text
+    assert 'hx-post="/ui/domains/dkim-generate"' not in page
+    assert "dkim-generate-selector" not in page
+    _no_key_material(page, pem)
+    assert browser.get("/ui/domains/dkim-state?domain=example.org").status_code == HTTPStatus.FORBIDDEN
+
+
+def test_a_published_key_explains_why_no_generator_is_offered(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel = _dkim_panel(_proven_key(dkim_world, monkeypatch))
+    assert "data-dkim-generator-unavailable" in panel
+    assert "replacing a published key is not supported" in panel
+    assert 'hx-post="/ui/domains/dkim-generate"' not in panel
+
+
+def test_an_unknown_state_with_a_prepared_key_explains_that_the_key_is_never_replaced(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.TIMEOUT)
+    panel = _dkim_panel(Browser(dkim_world))
+    assert "data-dkim-generator-unavailable" in panel
+    assert "is never replaced" in panel
+    assert "Key prepared, not yet published in DNS" in panel
+    assert 'hx-post="/ui/domains/dkim-generate"' not in panel
+
+
+def test_a_published_and_a_prepared_key_are_listed_apart_in_the_details(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    details = _dkim_panel(Browser(dkim_world)).split("data-dkim-details", 1)[1]
+    assert "<dt>Published key</dt>" in details
+    assert "rsa, 2048 bits" in details.split("data-dkim-key", 1)[1].split("</dd>", 1)[0]
+    assert "rsa, 3072 bits" in details.split("data-dkim-local-key-detail", 1)[1].split("</dd>", 1)[0]
+
+
+def test_the_copy_fields_carry_a_manual_copy_hint_for_browsers_without_the_clipboard_api(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world))
+    hint = panel.split("data-copy-fallback>", 1)[1].split("</p>", 1)[0]
+    assert "HTTPS or localhost" in hint
+    assert "copy it with the keyboard" in hint
+    assert 'data-copy-text="dkim-record-value"' in panel
+
+
+def test_the_polled_panel_shows_the_prepared_key_state_too(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _plant_key(dkim_world, 3072)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    fragment = html.unescape(Browser(dkim_world).get("/ui/domains/dkim-state?domain=example.org").text)
+    assert "Key prepared, not yet published in DNS" in fragment
+    assert "Prepared key: rsa, 3072 bits." in fragment
+    assert ">Staged<" not in fragment
+
+
+def test_a_staged_key_with_a_missing_record_leads_with_staged_then_the_record_then_the_dns_check(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = _stage(dkim_world)
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(browser)
+    _in_order(
+        panel,
+        "ui-status-",
+        STAGED_NOTICE,
+        'id="dkim-record-name"',
+        'id="dkim-record-value"',
+        "data-dkim-result",
+        'id="dkim-recheck"',
+        "data-dkim-details",
+        "data-dkim-expected",
+        "data-dkim-generator-beside",
+    )
+    assert "data-dkim-generator-disclosure" not in panel
+    assert panel.index(">Pending<") < panel.index(">Missing<")
+    assert ">Staged<" not in panel
+    assert "Key prepared, not yet published in DNS" in panel
+    assert panel.count('id="dkim-record-value"') == 1
+    assert panel.count('data-copy-text="dkim-record-value"') == 1
+    assert "ui-notification" not in panel
+    assert '<details class="ui-disclosure" data-dkim-details>' in panel
+    assert "v=DKIM1; k=rsa; p=MII" in panel.split("data-dkim-expected", 1)[1]
+    assert "PRIVATE KEY" not in panel
+
+
+def test_a_proven_record_has_no_publishing_block_and_claims_only_the_check(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    panel = _dkim_panel(_proven_key(dkim_world, monkeypatch))
+    _in_order(panel, "DNS check", ">Correct<", 'id="dkim-recheck"', "data-dkim-details", "data-dkim-published")
+    assert ">Staged<" not in panel
+    assert ">Pending<" not in panel
+    assert "dkim-record-name" not in panel
+    assert "A DNS match does not prove that DMS signs mail." in panel
+
+
+def test_a_mismatch_keeps_the_message_visible_before_the_record_details(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = _stage(dkim_world)
+    _dkim_cache(monkeypatch, CheckStatus.CORRECT, PUBLISHED)
+    panel = _dkim_panel(browser)
+    _in_order(
+        panel,
+        'id="dkim-record-value"',
+        ">Mismatch<",
+        "The published key does not belong to the key on this server.",
+        "data-dkim-details",
+        "data-dkim-published",
+        "data-dkim-expected",
+    )
+    assert "data-dkim-details" in panel.split("The published key does not belong to the key on this server.", 1)[1]
+
+
+def test_an_unknown_state_shows_the_uncertainty_before_the_collapsed_generator(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.TIMEOUT)
+    panel = _dkim_panel(Browser(dkim_world))
+    _in_order(
+        panel,
+        "DNS check",
+        "the state is unknown",
+        'id="dkim-recheck"',
+        "data-dkim-details",
+        "data-dkim-generator-disclosure",
+    )
+    assert "dkim-record-name" not in panel
+
+
+def test_without_a_key_anywhere_the_generator_is_the_main_action_without_an_alarm(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dkim_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dkim_panel(Browser(dkim_world))
+    _in_order(panel, "No DKIM key is published", 'hx-post="/ui/domains/dkim-generate"')
+    assert "ui-status-danger" not in panel
+    assert "ui-notification" not in panel
+    assert "data-dkim-details" not in panel
+
+
+def test_the_analyzing_state_shows_the_running_check_before_the_details(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
+    monkeypatch.setattr(domains, "DNS_REFRESHER", type("R", (), {"request": lambda *_: True})())
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
+    panel = _dkim_panel(Browser(dkim_world))
+    _in_order(panel, "DNS check", "Analyzing", 'id="dkim-recheck"', "data-dkim-details")
+
+
 def test_an_operator_sees_the_evaluation_but_cannot_generate_a_key(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -671,7 +1028,7 @@ def test_without_a_cached_result_the_panel_says_checking_starts_one_lookup_and_p
 
     monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
     monkeypatch.setattr(domains, "DNS_REFRESHER", Refresher())
-    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
     browser = Browser(dkim_world)
     panel = _dkim_panel(browser)
     assert 'data-dkim-state="analyzing"' in panel
@@ -772,7 +1129,7 @@ def test_the_check_again_action_refuses_a_domain_the_server_does_not_manage(
     assert calls == []
 
 
-def test_cached_dns_findings_are_warnings_and_a_failed_lookup_is_never_green(
+def test_cached_dns_results_show_as_row_badges_and_a_failed_lookup_is_never_green(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _cache_with(
@@ -781,44 +1138,67 @@ def test_cached_dns_findings_are_warnings_and_a_failed_lookup_is_never_green(
         dkim=(CheckStatus.TIMEOUT, None),
         dmarc=(CheckStatus.DIVERGENT, "v=DMARC1; p=none"),
     )
-    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
-    assert "No SPF record found at example.org" in page
-    assert "The DKIM record could not be looked up, so its state is unknown" in page
-    assert "Published: v=DMARC1; p=none" in page
-    findings = page.split("data-dns-warnings", 1)[1].split("</section>", 1)[0]
-    assert "ui-notification" not in findings
-    assert "No SPF record found at example.org" in findings
-
-
-def test_an_empty_cache_says_nothing_was_looked_up_and_queries_no_dns(dkim_world: ApiWorld) -> None:
     page = Browser(dkim_world).get("/ui/domains").text
-    assert "data-dns-not-looked-up" in page
+    row = page.split("<tbody", 1)[1].split("</tr>", 1)[0]
+    assert "Missing" in row and "Unknown" in row and "Correct" not in row
     assert "data-dns-warnings" not in page
+    assert "DNS details" not in page
 
 
-def test_the_look_up_button_sits_in_the_check_row_and_posts_through_its_own_form(dkim_world: ApiWorld) -> None:
-    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
-    form = page.split('id="dns-check"', 1)[1].split("</form>", 1)[0]
-    row = form.split('<div class="button-row">', 1)[1]
-    assert row.index(">Check<") < row.index(">Look up<")
-    assert 'form="dns-lookup"' in row
-    lookup = page.split('id="dns-lookup"', 1)[1].split("</form>", 1)[0]
-    assert 'hx-post="/ui/domains/dns-refresh"' in page.split('id="dns-lookup"', 1)[1][:200]
-    assert 'name="domain"' in lookup
-
-
-def test_a_successful_cached_lookup_does_not_claim_that_no_result_is_cached(
+def test_the_domains_list_shows_cached_dns_dkim_spf_and_tls_status_without_the_old_check_tabs(
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _cache_with(
         monkeypatch,
-        spf=(CheckStatus.CORRECT, "v=spf1 mx -all"),
-        dkim=(CheckStatus.CORRECT, PUBLISHED),
-        dmarc=(CheckStatus.CORRECT, "v=DMARC1; p=quarantine"),
+        mx=(CheckStatus.CORRECT, "10 mail.example.org"),
+        spf=(CheckStatus.MISSING, None),
+        dkim=(CheckStatus.DIVERGENT, PUBLISHED),
     )
-    page = Browser(dkim_world).get("/ui/domains").text
-    assert "data-dns-not-looked-up" not in page
-    assert "data-dns-warnings" not in page
+    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    header = page.split("<thead", 1)[1].split("</thead>", 1)[0]
+    assert [word for word in ("Domain", "DNS", "DKIM", "SPF", "TLS", "Change", "Actions") if f">{word}<" in header] == [
+        "Domain",
+        "DNS",
+        "DKIM",
+        "SPF",
+        "TLS",
+        "Actions",
+    ]
+    action = page.split('hx-post="/ui/domains/dns-refresh"', 1)[1].split("</form>", 1)[0]
+    assert "refresh" in action and "sticky_note_2" not in page
+    assert 'aria-label="Check DNS records (SPF and DKIM) of example.org"' in action
+    row = page.split("<tbody", 1)[1].split("</tr>", 1)[0]
+    assert all(word in row for word in ("Correct", "Missing", "Mismatch"))
+    assert "domain-dns" not in page
+    assert "domain-tls" not in page
+
+
+def test_an_uncached_lookup_is_analyzing_for_an_operator_and_unknown_for_a_viewer(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
+    monkeypatch.setattr(domains, "DNS_REFRESHER", SimpleNamespace(request=lambda *_args: True))
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
+    operator_row = Browser(dkim_world).get("/ui/domains").text.split("<tbody", 1)[1].split("</tr>", 1)[0]
+    assert "Analyzing" in operator_row
+    viewer_row = Browser(dkim_world, "viewer").get("/ui/domains").text.split("<tbody", 1)[1].split("</tr>", 1)[0]
+    assert "Analyzing" not in viewer_row
+    assert "Unknown" in viewer_row
+
+
+def test_a_staged_removal_and_a_staged_new_domain_carry_the_staged_badge_next_to_the_name() -> None:
+    browser = Browser(_cascade_world())
+    assert browser.post("/ui/domains/add", domain="new.example", password=CREDENTIAL).status_code == HTTPStatus.OK
+    assert _remove(browser, "beta.org").status_code == HTTPStatus.OK
+    page = browser.get("/ui/domains").text
+    rows = {
+        row.split("</th>", 1)[0].split(">", 1)[1]: row
+        for row in page.split("<tbody", 1)[1].split("</tbody>", 1)[0].split('<th scope="row"')[1:]
+    }
+    new_name = next(name for name in rows if name.startswith("new.example"))
+    removed = next(name for name in rows if name.startswith("beta.org"))
+    untouched = next(name for name in rows if name.startswith("example.org"))
+    assert "Staged" in new_name and "Staged" in removed and "Staged" not in untouched
 
 
 def _spf_cache(
@@ -832,7 +1212,7 @@ def _spf_cache(
 def _spf_panel(browser: Browser, path: str = "/ui/domains") -> str:
     """The SPF tab of the page, unescaped."""
     page = html.unescape(browser.get(path).text)
-    return page.split('id="spf-panel"', 1)[1].split('id="domain-dns-pane"', 1)[0]
+    return page.split('id="spf-panel"', 1)[1].split('id="domain-dmarc-pane"', 1)[0]
 
 
 def test_a_published_spf_record_is_found_by_the_server_judged_and_prefills_the_builder_behind_a_disclosure(
@@ -921,7 +1301,7 @@ def test_without_a_cached_spf_result_the_panel_says_checking_shares_the_lookup_a
 
     monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
     monkeypatch.setattr(domains, "DNS_REFRESHER", Refresher())
-    monkeypatch.setattr(dkim_world.adapter, "simulated", False)
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
     browser = Browser(dkim_world)
     panel = _spf_panel(browser)
     assert 'data-spf-state="analyzing"' in panel
@@ -953,6 +1333,176 @@ def test_the_polled_spf_panel_is_a_fragment_for_operators_and_refuses_everything
     assert Browser(dkim_world).get("/ui/domains/spf-state?domain=other.example").status_code == HTTPStatus.NOT_FOUND
     too_long = f"/ui/domains/spf-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT + 1}"
     assert Browser(dkim_world).get(too_long).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+
+
+def _dmarc_cache(
+    monkeypatch: pytest.MonkeyPatch, status: CheckStatus, actual: str | None = None, detail: str = ""
+) -> None:
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    cache.store(DnsReport("example.org", (DnsCheckItem("DMARC", "_dmarc.example.org", status, None, actual, detail),)))
+
+
+def _dmarc_panel(browser: Browser, path: str = "/ui/domains") -> str:
+    """The DMARC tab of the page, unescaped."""
+    page = html.unescape(browser.get(path).text)
+    return page.split('id="dmarc-panel"', 1)[1]
+
+
+SUGGESTED = "v=DMARC1; p=none; rua=mailto:postmaster@example.org"
+
+
+def test_the_dmarc_tab_follows_the_spf_tab_and_suggests_the_record_for_a_missing_one(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.MISSING)
+    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    assert page.index('id="domain-spf-tab"') < page.index('id="domain-dmarc-tab"')
+    assert 'id="domain-dmarc-pane"' in page
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert 'data-dmarc-state="missing"' in panel
+    assert "No DMARC record is published at _dmarc.example.org." in panel
+    assert 'id="dmarc-record-name" type="text" readonly value="_dmarc.example.org"' in panel
+    textarea = panel.split('<textarea class="ui-input ui-textarea-record u-mono" id="dmarc-record-value"', 1)[1]
+    assert " readonly" in textarea.split(">", 1)[0]
+    assert textarea.split(">", 1)[1].startswith(SUGGESTED + "</textarea>")
+    assert 'data-copy-text="dmarc-record-name"' in panel
+    assert 'data-copy-text="dmarc-record-value"' in panel
+    assert "data-copy-fallback" in panel
+    assert "never publishes DNS" in panel
+    assert "data-dmarc-suggestion-disclosure" not in panel
+
+
+def test_a_correct_dmarc_record_is_shown_and_the_suggestion_waits_behind_a_disclosure(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.CORRECT, "v=DMARC1; p=reject")
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert 'data-dmarc-state="correct"' in panel
+    assert "v=DMARC1; p=reject" in panel.split("data-dmarc-published", 1)[1]
+    assert "/ui/domains/dmarc-recheck" in panel
+    assert SUGGESTED in panel.split("data-dmarc-suggestion-disclosure", 1)[1]
+    assert SUGGESTED not in panel.split("data-dmarc-suggestion-disclosure", 1)[0]
+
+
+def test_other_txt_data_at_the_dmarc_name_is_a_mismatch_with_the_reason(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.DIVERGENT, "google-site-verification=abc", "no record starts with v=DMARC1")
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert 'data-dmarc-state="mismatch"' in panel
+    assert "no record starts with v=DMARC1" in panel
+    assert "google-site-verification=abc" in panel.split("data-dmarc-published", 1)[1]
+    assert "Show a replacement record" in panel
+
+
+def test_a_failed_dmarc_lookup_is_unknown_and_never_correct(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.TIMEOUT)
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert 'data-dmarc-state="unknown"' in panel
+    assert "Correct" not in panel
+    assert "Publish a new record only if you know none exists." in panel
+
+
+def test_a_published_dmarc_text_is_escaped_and_bounded(dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.DIVERGENT, "<script>alert(1)</script>" + "x" * 5000, "malformed entry")
+    raw = Browser(dkim_world).get("/ui/domains").text
+    assert "<script>alert(1)</script>" not in raw
+    assert "x" * 2100 not in raw
+
+
+def test_without_a_cached_dmarc_result_the_panel_says_checking_and_polls_with_a_limit(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Refresher:
+        def request(self, _domain: str, _check: object) -> bool:
+            return True
+
+    monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
+    monkeypatch.setattr(domains, "DNS_REFRESHER", Refresher())
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
+    browser = Browser(dkim_world)
+    panel = _dmarc_panel(browser)
+    assert 'data-dmarc-state="analyzing"' in panel
+    assert 'hx-get="/ui/domains/dmarc-state?domain=example.org&wait=1"' in panel
+    last = browser.get(f"/ui/domains/dmarc-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT}")
+    assert last.status_code == HTTPStatus.OK
+    assert 'data-dmarc-state="unknown"' in last.text
+    assert "hx-get" not in last.text.split('id="dmarc-panel"', 1)[1].split(">", 1)[0]
+
+
+def test_the_polled_dmarc_panel_is_a_fragment_for_operators_and_refuses_everything_else(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.MISSING)
+    answer = Browser(dkim_world).get("/ui/domains/dmarc-state?domain=example.org")
+    assert answer.status_code == HTTPStatus.OK
+    assert answer.text.lstrip().startswith('<div id="dmarc-panel"')
+    assert "dmarc-record-value" in answer.text
+    assert Browser(dkim_world, "viewer").get("/ui/domains/dmarc-state?domain=example.org").status_code == (
+        HTTPStatus.FORBIDDEN
+    )
+    assert Browser(dkim_world).get("/ui/domains/dmarc-state?domain=other.example").status_code == HTTPStatus.NOT_FOUND
+
+
+def test_an_operator_sees_the_dmarc_suggestion_with_no_write_control_and_a_viewer_gets_no_tab(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.MISSING)
+    panel = _dmarc_panel(Browser(dkim_world, "operator"))
+    assert SUGGESTED in panel
+    assert panel.count("hx-post=") == 1
+    assert 'hx-post="/ui/domains/dmarc-recheck"' in panel
+    viewer = Browser(dkim_world, "viewer").get("/ui/domains").text
+    assert "domain-dmarc" not in viewer
+    assert "dmarc-record-value" not in viewer
+
+
+def test_an_invalid_domain_gets_no_dmarc_suggestion(dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
+    _dmarc_cache(monkeypatch, CheckStatus.MISSING)
+
+    def refuse(_domain: str) -> str:
+        raise ValueError
+
+    monkeypatch.setattr("app.services.dmarc_overview.build_dmarc_record", refuse)
+    panel = _dmarc_panel(Browser(dkim_world))
+    assert "data-dmarc-no-suggestion" in panel
+    assert "dmarc-record-value" not in panel
+    assert "v=DMARC1" not in panel
+
+
+def test_the_dmarc_check_again_action_looks_up_the_managed_domain_and_writes_no_dns(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    seen: list[str] = []
+
+    def check(_actor: object, name: str, _expectations: DnsExpectations) -> DnsReport:
+        seen.append(name)
+        return DnsReport(name, (DnsCheckItem("DMARC", f"_dmarc.{name}", CheckStatus.MISSING, None, None),))
+
+    monkeypatch.setattr(dkim_world.services.diagnostics, "check_dns", check)
+    answer = Browser(dkim_world).post("/ui/domains/dmarc-recheck", domain="EXAMPLE.org")
+    assert answer.status_code == HTTPStatus.OK
+    assert seen == ["example.org"]
+    assert 'data-dmarc-state="missing"' in answer.text
+    refused = Browser(dkim_world).post("/ui/domains/dmarc-recheck", domain="other.example")
+    assert seen == ["example.org"]
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "not managed by this mail server" in _toast_of(refused)["text"]
+
+
+def test_the_dmarc_panel_without_a_managed_domain_says_so_and_several_domains_give_a_select() -> None:
+    empty = _dmarc_panel(Browser(build_world()))
+    assert "data-dmarc-no-domain" in empty
+    browser = Browser(build_world(mailboxes={"a@alpha.org": None, "b@beta.org": None}))
+    chosen = _dmarc_panel(browser, "/ui/domains?domain=beta.org")
+    assert '<select class="ui-select" id="dmarc-domain" name="domain"' in chosen
+    assert '<option value="beta.org" selected>' in chosen
+    assert "_dmarc.beta.org" in chosen
 
 
 def test_several_domains_give_one_preselected_domain_for_both_tabs() -> None:
@@ -1064,7 +1614,8 @@ def _remove(browser: Browser, domain: str = "example.org", confirm: str | None =
 def test_the_removal_dialog_names_the_objects_that_go_with_the_domain() -> None:
     page = Browser(_cascade_world()).get("/ui/domains").text
     assert "<strong>2 mailboxes</strong> and <strong>2 aliases</strong>" in page
-    assert "removed from the DMS when the changes are applied and cannot be undone after apply" in page
+    assert "The review shows whether apply deletes or retains mailbox data" in page
+    assert "cannot be undone after apply" not in page
     assert 'name="confirm_domain"' in page and "ui-notification-warning" not in page
     assert REGEX_ALIAS in page and "fwd@beta.org" in page
     assert "remove-domain-dialog" not in Browser(_cascade_world(), "viewer").get("/ui/domains").text
@@ -1081,7 +1632,7 @@ def test_removing_a_domain_stages_it_with_all_its_mailboxes_and_aliases_in_one_s
     assert {value for key, value in values.items() if key.startswith(("mailbox.", "domain."))} == {"false"}
     assert {values["alias.info@example.org.targets"], values["alias.@example.org.targets"]} == {"[]"}
     text = json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"]
-    assert text.startswith("Removal of example.org staged: 2 mailboxes, 2 aliases. Mailbox data is deleted on apply")
+    assert text.startswith("Removal of example.org staged: 2 mailboxes, 2 aliases. Mail data is handled in the review")
     assert REGEX_ALIAS in text and "fwd@beta.org" in text
     [event] = world.rows("SELECT action, result, target FROM audit_log WHERE action = 'changeset.stage_domain_removal'")
     assert (event["result"], event["target"]) == ("success", "example.org")
@@ -1148,3 +1699,278 @@ def test_a_domain_removal_without_its_objects_in_the_change_set_is_still_refused
     with pytest.raises(StagingError) as refused:
         world.services.staging.stage_change(actor, change_set.id, "domain.example.org.exists", False)
     assert refused.value.code == "domain_has_dependents"
+
+
+_TAB_PATHS = {
+    "dkim": "/ui/domains/dkim-state?domain=example.org",
+    "spf": "/ui/domains/spf-state?domain=example.org",
+    "dmarc": "/ui/domains/dmarc-state?domain=example.org",
+}
+
+
+def _open_button(page: str) -> str:
+    start = page.rindex("<button", 0, page.index('id="domain-add-open"'))
+    return page[start : page.index(">", start)]
+
+
+_MIXED_WORDS = ("Not supported", "Unreadable", "No managed domain yet", "Domain list", "Not ready to save")
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_domains_page_shows_the_shared_notice_in_every_tab_when_the_dms_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"postmaster@example.org": None})
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/domains").text
+    for notice_id in ("domains", "dkim", "spf", "dmarc"):
+        notice = page[page.index(f'id="{notice_id}-connection-notice"') :].split("</div>")[0]
+        assert f'aria-label="{title}"' in notice
+        assert f"<span>{badge}</span>" in notice
+        assert html.escape(reason, quote=False) in notice
+        assert 'href="/ui/system/services"' in notice
+    assert "example.org" not in page
+    for word in _MIXED_WORDS:
+        assert word not in page
+
+
+def test_the_domains_notice_keeps_the_setup_call_to_action_off_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    world = build_world(mailboxes={"postmaster@example.org": None})
+    signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    notice = Browser(world).get("/ui/domains").text.split('id="domains-connection-notice"', 1)[1].split("</div>")[0]
+    assert "Start setup" not in notice
+    assert signal.next_step not in notice
+    assert "/ui/system/services" not in notice
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_create_domain_is_disabled_with_the_reason_and_the_server_refuses_a_post(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"postmaster@example.org": None})
+    reason, _title, _badge = _without_connection(world, monkeypatch, case)
+    browser = Browser(world)
+    page = browser.get("/ui/domains").text
+    button = _open_button(page)
+    assert "disabled" in button
+    assert 'aria-describedby="domains-connection-notice"' in button
+    assert "Create domain</button>" in page
+    answer = browser.post("/ui/domains/add", domain="new.example", password=CREDENTIAL)
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
+    assert toast["kind"] == "error"
+    assert toast["text"] == f"{reason} Nothing was staged."
+    assert _keys(world) == []
+    removal = browser.post("/ui/domains/remove", domain="example.org", confirm_domain="example.org")
+    assert removal.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _keys(world) == []
+    assert reason
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_domain_checks_and_the_key_generator_refuse_without_a_connection(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    reason, _title, _badge = _without_connection(dkim_world, monkeypatch, case)
+    browser = Browser(dkim_world)
+    for path, fields in (
+        ("/ui/domains/dkim-generate", {"domain": "example.org", "selector": "mail"}),
+        ("/ui/domains/dkim-recheck", {"domain": "example.org"}),
+        ("/ui/domains/spf-recheck", {"domain": "example.org"}),
+        ("/ui/domains/dmarc-recheck", {"domain": "example.org"}),
+        ("/ui/domains/dns-refresh", {"domain": "example.org"}),
+    ):
+        answer = browser.post(path, **fields)
+        assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
+        assert _toast_of(answer)["text"] == f"{reason} Nothing was staged.", path
+    assert not _staging(dkim_world).exists()
+
+
+@pytest.mark.parametrize("tab", _TAB_PATHS)
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_polled_tab_panels_show_the_notice_without_a_connection(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch, tab: str, case: str
+) -> None:
+    reason, title, badge = _without_connection(dkim_world, monkeypatch, case)
+    answer = Browser(dkim_world).get(_TAB_PATHS[tab], **{"HX-Request": "true"})
+    assert answer.status_code == HTTPStatus.OK
+    assert f'id="{tab}-connection-notice"' in answer.text
+    assert f'aria-label="{title}"' in answer.text
+    assert f"<span>{badge}</span>" in answer.text
+    assert html.escape(reason, quote=False) in answer.text
+    assert "hx-get" not in answer.text.split(f'id="{tab}-panel"', 1)[1].split(">", 1)[0]
+
+
+def test_a_connected_dms_shows_the_domains_page_without_a_notice_and_with_the_create_button_enabled() -> None:
+    page = Browser(build_world(mailboxes={"postmaster@example.org": None})).get("/ui/domains").text
+    assert "connection-notice" not in page
+    button = _open_button(page)
+    assert "disabled" not in button
+    assert "aria-describedby" not in button
+    assert "example.org" in page
+
+
+def test_a_read_only_user_sees_the_notice_and_no_write_control_without_a_connection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = build_world(mailboxes={"postmaster@example.org": None}, users={"viewer": Role.READ_ONLY})
+    _without_connection(world, monkeypatch, "not_connected")
+    page = Browser(world, "viewer").get("/ui/domains").text
+    assert 'id="domains-connection-notice"' in page
+    assert "domain-add-open" not in page
+    assert "dkim-connection-notice" not in page
+
+
+def _alias_button(page: str) -> str:
+    start = page.rindex("<button", 0, page.index("Create alias</button>"))
+    return page[start : page.index(">", start)]
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_aliases_page_shows_the_shared_notice_and_disables_create_when_the_dms_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"anna@example.org": None})
+    world.adapter.state.aliases[("address", "info@example.org")] = ["anna@example.org"]
+    world.services.drift.refresh_snapshot()
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/aliases").text
+    notice = page[page.index('id="aliases-connection-notice"') :].split("</div>")[0]
+    assert f'aria-label="{title}"' in notice
+    assert f"<span>{badge}</span>" in notice
+    assert html.escape(reason, quote=False) in notice
+    assert 'href="/ui/system/services"' in notice
+    button = _alias_button(page)
+    assert "disabled" in button
+    assert 'aria-describedby="aliases-connection-notice"' in button
+    assert "info@example.org" not in page
+    assert "Stage removal" not in page
+    for word in ("Not supported", "Unreadable", "Alias list", "Not ready to save"):
+        assert word not in page
+
+
+def test_the_aliases_notice_offers_the_setup_link_and_the_read_only_view_has_no_control(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    world = build_world(
+        mailboxes={"anna@example.org": None}, users={"operator": Role.OPERATOR, "viewer": Role.READ_ONLY}
+    )
+    signal = connection(ReadinessFacts(setup_offered=True, adapter_selected=True, dms_reachable=False))
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    page = Browser(world).get("/ui/aliases").text
+    assert "Start setup" not in page.split('id="aliases-connection-notice"', 1)[1].split("</div>")[0]
+    viewer = Browser(world, "viewer").get("/ui/aliases").text
+    assert "aliases-connection-notice" in viewer
+    assert "Create alias" not in viewer
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_alias_create_page_shows_the_notice_and_no_form_when_the_dms_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"anna@example.org": None})
+    reason, title, badge = _without_connection(world, monkeypatch, case)
+    page = Browser(world).get("/ui/aliases/new").text
+    notice = page[page.index('id="alias-connection-notice"') :].split("</div>")[0]
+    assert f'aria-label="{title}"' in notice
+    assert f"<span>{badge}</span>" in notice
+    assert html.escape(reason, quote=False) in notice
+    assert 'id="alias-create"' not in page
+    for word in ("Domain list", "No managed domain", "Not supported", "Not ready to save"):
+        assert word not in page
+    assert 'href="/ui/aliases"' in page
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
+def test_the_server_refuses_alias_posts_when_the_dms_is_not_connected(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    world = build_world(mailboxes={"anna@example.org": None})
+    reason, _title, _badge = _without_connection(world, monkeypatch, case)
+    browser = Browser(world)
+    for path, fields in (
+        ("/ui/aliases/set", {"kind": "address", "source": "info@example.org", "targets": "anna@example.org"}),
+        ("/ui/aliases/set", {"kind": "bogus", "source": "x", "targets": " "}),
+        ("/ui/aliases/remove", {"kind": "address", "source": "info@example.org"}),
+    ):
+        answer = browser.post(path, **fields)
+        assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+        assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == f"{reason} Nothing was staged."
+    assert _keys(world) == []
+
+
+def test_the_aliases_page_is_unchanged_with_a_connected_dms(world: ApiWorld) -> None:
+    world.adapter.state.aliases[("address", "info@example.org")] = ["anna@example.org"]
+    world.services.drift.refresh_snapshot()
+    page = Browser(world).get("/ui/aliases").text
+    assert "info@example.org" in page
+    assert 'href="/ui/aliases/new"' in page
+    assert "connection-notice" not in page
+    assert "Stage removal" in page
+
+
+@pytest.mark.parametrize(
+    ("error", "label"),
+    [
+        (NotSupportedError(None, "no integration path"), "Not supported"),
+        (DmsUnavailableError("unavailable", "down"), "Unavailable"),
+    ],
+)
+def test_domain_list_badges_a_dkim_key_that_is_not_supported_or_unavailable(
+    monkeypatch: pytest.MonkeyPatch, error: Exception, label: str
+) -> None:
+    world = _many_domains(1)
+
+    def refuse(_actor, _domain):
+        raise error
+
+    monkeypatch.setattr(world.services.views, "dkim_status", refuse)
+    page = Browser(world).get("/ui/domains").text
+    assert "data-dkim-problem" in page
+    assert label in page[page.index("data-dkim-problem") :]
+
+
+def _install_productive_key(world: ApiWorld, marker: bytes = b"PRODUCTIVE-KEY-MATERIAL") -> Path:
+    assert world.services.dkim_config_dir is not None
+    key = world.services.dkim_config_dir / "rspamd" / "dkim" / "example.org-mail.private"
+    key.write_bytes(marker)
+    key.chmod(0)
+    return key
+
+
+def test_an_existing_productive_dkim_key_offers_reuse_or_a_new_key(dkim_world: ApiWorld) -> None:
+    key = _install_productive_key(dkim_world)
+    body = Browser(dkim_world).get("/ui/domains").text
+    assert 'hx-post="/ui/domains/dkim-reuse"' in body
+    assert 'hx-post="/ui/domains/dkim-regenerate"' in body
+    answer = Browser(dkim_world).post("/ui/domains/dkim-reuse", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.OK
+    assert key.stat().st_mode & 0o777 == 0
+    assert not _staging(dkim_world).exists()
+    audit = dkim_world.rows("SELECT result, target FROM audit_log WHERE action = 'dkim.reuse'")
+    assert audit == [{"result": "success", "target": "mail._domainkey.example.org"}]
+
+
+@pytest.mark.parametrize("name", ["operator", "viewer"])
+def test_reusing_a_dkim_key_needs_settings_manage(dkim_world: ApiWorld, name: str) -> None:
+    _install_productive_key(dkim_world)
+    browser = Browser(dkim_world, name)
+    assert "dkim-reuse" not in browser.get("/ui/domains").text
+    answer = browser.post("/ui/domains/dkim-reuse", domain="example.org", selector="mail")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _toast_of(answer)["title"] == "Not authorized"
+    audit = dkim_world.rows("SELECT result FROM audit_log WHERE action = 'dkim.reuse'")
+    assert [row["result"] for row in audit] == ["denied"]
+
+
+def test_the_dkim_reuse_choice_shows_no_key_material(dkim_world: ApiWorld) -> None:
+    _install_productive_key(dkim_world, b"-----BEGIN PRIVATE KEY-----SECRET")
+    browser = Browser(dkim_world)
+    pages = [
+        browser.get("/ui/domains").text,
+        browser.post("/ui/domains/dkim-reuse", domain="example.org", selector="mail").text,
+    ]
+    for page in pages:
+        assert "SECRET" not in page
+        assert "PRIVATE KEY" not in page

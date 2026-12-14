@@ -10,12 +10,22 @@
 	const FETCH_TIMEOUT_MS = 10000;
 	const RANGES = ["24h", "7d", "30d", "90d", "1y"];
 	const DEFAULT_RANGE = "24h";
-	const SERIES_COLORS = ["--color-chart-series-1", "--color-chart-series-2", "--color-chart-series-3", "--color-chart-series-4"];
+	const SERIES_COLORS = [1, 2, 3, 4, 5, 6, 7].map((number) => `--color-chart-series-${number}`);
+	const LINE_WIDTH = 1.5;
 	// Marker shapes and line patterns keep series distinct without relying on colour.
 	const POINT_STYLES = ["circle", "triangle", "rect", "rectRot", "cross", "star", "crossRot"];
 	const DASH_PATTERNS = [[], [6, 4], [2, 3], [10, 3, 2, 3]];
 	// Not in POINT_STYLES, so an incomplete point never looks like another series' marker.
 	const PARTIAL_POINT_STYLE = "rectRounded";
+	const PHONE_MAX_WIDTH = 767;
+	const TABLET_MAX_WIDTH = 991;
+	const WIDE_VIEWPORT_FALLBACK = 1024;
+	const WIDE_POINT_RADIUS = 3;
+	const TABLET_POINT_RADIUS = 1.5;
+	// An incomplete point stays visible on every viewport; the hit radius is separate from the drawn one.
+	const PARTIAL_POINT_RADIUS = 3;
+	const HOVER_POINT_RADIUS = 5;
+	const HIT_POINT_RADIUS = 8;
 
 	/**
 	 * Turns one time-series answer per metric into chart labels and datasets.
@@ -29,8 +39,8 @@
 			}
 		}
 		const ordered = [...stamps].sort();
-		const series = answers.map((answer) => {
-			const byStamp = new Map((answer.points || []).map((point) => [point.ts, point]));
+		const lookups = answers.map((answer) => new Map((answer.points || []).map((point) => [point.ts, point])));
+		const series = lookups.map((byStamp) => {
 			return ordered.map((stamp) => {
 				const point = byStamp.get(stamp);
 				if (!point || point.gap) {
@@ -42,8 +52,7 @@
 				return typeof point.partial === "number" ? point.partial : null;
 			});
 		});
-		const partial = answers.map((answer) => {
-			const byStamp = new Map((answer.points || []).map((point) => [point.ts, point]));
+		const partial = lookups.map((byStamp) => {
 			return ordered.map((stamp) => {
 				const point = byStamp.get(stamp);
 				const coverage = point && point.coverage;
@@ -62,6 +71,7 @@
 			points: ordered.length,
 			state: first.state || "",
 			reason: first.reason || "",
+			pending: answers.some((answer) => answer.pending === true),
 		};
 	}
 
@@ -70,6 +80,7 @@
 	function pick(count, one, other) {
 		return count === 1 ? one : other;
 	}
+	const PENDING_SUMMARY = "Analyzing: the first measurement interval is being read.";
 	function summarize(model, range) {
 		const span = SPAN_TEXT[range] || SPAN_TEXT[DEFAULT_RANGE];
 		if (!model.points) {
@@ -84,12 +95,15 @@
 	}
 	function emptySummary(model, range) {
 		const span = SPAN_TEXT[range] || SPAN_TEXT[DEFAULT_RANGE];
+		if (model.pending) {
+			return PENDING_SUMMARY;
+		}
 		return model.points ? `No valid measurements in the last ${span}.` : summarize(model, range);
 	}
-	/** Axis text by range: time of day for 24 h, day and time up to 30 d, the date beyond. */
+	/** Axis text by range: time of day for 24 h, day and time for 7 d, the date beyond. */
 	function axisLabel(stamp, range) {
 		const locale = root.DmsLocale;
-		const text = locale && locale.formatDay && range !== "24h" ? locale.formatDay(stamp, range === "7d" || range === "30d") : null;
+		const text = locale && locale.formatDay && range !== "24h" ? locale.formatDay(stamp, range === "7d") : null;
 		return text === null || text === undefined ? hourLabel(stamp) : text;
 	}
 	function validRange(value) {
@@ -152,7 +166,7 @@
 			probe.remove();
 		}
 	}
-	const api = { chartModel, summarize, totalsText, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue, resolveColors, PARTIAL_POINT_STYLE };
+	const api = { chartModel, summarize, totalsText, axisLabel, validRange, RANGES, hourLabel, countLabel, readConfig, seriesCue, resolveColors, SERIES_COLORS, DASH_PATTERNS, LINE_WIDTH, PARTIAL_POINT_STYLE };
 	root.DmsDashboardCharts = api;
 	const doc = root.document;
 	if (!doc || !doc.body) {
@@ -189,9 +203,16 @@
 		Object.assign(chart.options.plugins.tooltip, { backgroundColor: surface, titleColor: strong, bodyColor: strong, borderColor: grid, borderWidth: 1 });
 	}
 	function isPartial(context) {
-
 		const marks = context.chart && context.chart.$partial && context.chart.$partial[context.datasetIndex];
 		return Boolean(marks && marks[context.dataIndex]);
+	}
+	// Chart.js resolves this on every update and resize; at radius 0 the dash pattern is the remaining series cue.
+	function markerRadius() {
+		const width = root.innerWidth || WIDE_VIEWPORT_FALLBACK;
+		if (width <= PHONE_MAX_WIDTH) {
+			return 0;
+		}
+		return width <= TABLET_MAX_WIDTH ? TABLET_POINT_RADIUS : WIDE_POINT_RADIUS;
 	}
 	function createChart(container) {
 		const config = readConfig(container);
@@ -209,10 +230,12 @@
 					data: [],
 					spanGaps: false,
 					tension: 0,
-					pointRadius: (context) => (isPartial(context) ? 5 : 2),
+					pointRadius: (context) => (isPartial(context) ? PARTIAL_POINT_RADIUS : markerRadius()),
+					pointHoverRadius: HOVER_POINT_RADIUS,
+					pointHitRadius: HIT_POINT_RADIUS,
 					pointStyle: (context) => (isPartial(context) ? PARTIAL_POINT_STYLE : seriesCue(index).pointStyle),
 					borderDash: seriesCue(index).borderDash,
-					borderWidth: 2,
+					borderWidth: LINE_WIDTH,
 				})),
 			},
 			options: {
@@ -240,7 +263,7 @@
 					},
 				},
 				scales: {
-					x: { ticks: { maxRotation: 0, autoSkip: true }, grid: {} },
+					x: { ticks: { minRotation: 45, maxRotation: 45, autoSkip: true }, grid: {} },
 					y: { beginAtZero: true, ticks: { precision: 0, callback: (value) => countLabel(value) }, grid: {} },
 				},
 			},
@@ -301,12 +324,10 @@
 			})
 			.catch(() => {
 				if (sequence.get(container) === current) {
-					chart.data.labels = [];
-					chart.data.datasets.forEach((dataset) => { dataset.data = []; });
-					chart.$stamps = [];
-					chart.$partial = [];
-					chart.update();
-					container.setAttribute("data-chart-empty", "");
+					// A failed reload keeps the previous drawing; only a chart that never loaded collapses.
+					if (!container.hasAttribute("data-chart-ready")) {
+						container.setAttribute("data-chart-empty", "");
+					}
 					if (summary) {
 						summary.textContent = "The time series could not be loaded. It loads again with the next live update, range change or return to this tab.";
 					}

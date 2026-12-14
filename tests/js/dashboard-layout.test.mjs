@@ -12,7 +12,15 @@ import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-layout.js", import.meta.url), "utf8");
 const context = vm.createContext({});
 vm.runInContext(SOURCE, context);
-const { flow, flowGroups, GRID_COLUMNS } = context.DmsDashboardLayout;
+const { flow, flowGroups, firstFree, GRID_COLUMNS } = context.DmsDashboardLayout;
+
+test("an added tile takes the first free spot instead of its stored position far below", () => {
+	assert.deepEqual({ ...firstFree([], 3, 1) }, { x: 0, y: 0 });
+	const placed = [{ x: 0, y: 0, w: 8, h: 2 }];
+	assert.deepEqual({ ...firstFree(placed, 4, 1) }, { x: 8, y: 0 });
+	assert.deepEqual({ ...firstFree(placed, 6, 1) }, { x: 0, y: 2 });
+	assert.deepEqual({ ...firstFree([{ x: 0, y: 0, w: 12, h: 1 }, { x: 0, y: 1, w: 4, h: 1 }], 8, 1) }, { x: 4, y: 1 });
+});
 
 test("the flow wraps at 12 columns and hidden tiles take no space", () => {
 	const placed = flow([

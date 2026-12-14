@@ -6,7 +6,7 @@
 
 """Rspamd controller access for the spam statistics (Amendments 3 and 4 of the compose-unification task).
 
-The `dms-prepare` job generates the read credential, stores it as `rspamd-controller-password` (owner root,
+The image bootstrap generates the read credential, stores it as `rspamd-controller-password` (owner root,
 group manager, mode 0440) and writes only `$1$` password hashes into a root-owned custom-commands file in the
 managed directory. The file reaches DMS through a link `rspamd/custom-commands.conf` in the config root; the link
 is created last, so nothing is activated unless every step before it succeeded. `enable_password` guards the
@@ -301,5 +301,5 @@ def _recovery(path: Path, problem: str) -> str:
     return (
         f"the Rspamd controller access at {path} is unusable: {problem}. Nothing was activated or changed. Remove "
         f"{CREDENTIAL_FILE}, {COMMANDS_FILE} and the link {LINK_DIR_NAME}/{LINK_NAME} together (after saving them), "
-        "then run the dms-prepare job again to generate a new access"
+        "then restart the container so the image bootstrap generates a new access"
     )

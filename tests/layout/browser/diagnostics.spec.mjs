@@ -5,7 +5,7 @@
 
 // The shared fixture must catch each error class. Each test asserts the count and kind of what was recorded
 // before `diagnostics.drain()` hands the findings over, so an additional unexpected problem fails the test.
-import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
+import { REFUSED_STREAM_CONSOLE, diagnosticsTest, expect, test } from "./fixtures.mjs";
 
 /**
  * Waits for the required problems, asserts that every recorded one is expected and each kind stays within its count, then drains them.
@@ -38,6 +38,19 @@ test("a console error is recorded", async ({ page, diagnostics }) => {
 	await expectRecorded(diagnostics, [[/^console: provoked console error$/]]);
 });
 
+// Order-dependent by design (one worker per engine): the second test sees what the first one left behind.
+test.describe.serial("request budgets", () => {
+	test("a test may use up the CSP report budget", async ({ request }) => {
+		const report = { "csp-report": { "violated-directive": "script-src-elem", "blocked-uri": "inline", "document-uri": "http://127.0.0.1/ui/login" } };
+		const statuses = [];
+		for (let sent = 0; sent < 31; sent += 1) statuses.push((await request.post("/csp-report", { headers: { "Content-Type": "application/csp-report" }, data: JSON.stringify(report) })).status());
+		expect(statuses.at(-1), "the 31st report within a minute is refused").toBe(429);
+	});
+	test("the next test starts with a fresh CSP report budget", async ({ request }) => {
+		const answer = await request.post("/csp-report", { headers: { "Content-Type": "application/csp-report" }, data: "{}" });
+		expect(answer.status()).toBe(204);
+	});
+});
 test("a CSP violation is recorded", async ({ page, diagnostics }) => {
 	await page.evaluate(() => {
 		const script = document.createElement("script");
@@ -82,6 +95,14 @@ test("an aborted event-stream request follows only the Firefox close exception",
 	}
 });
 
+test("an aborted event-stream request that allow.requestFailure names is not reported", async ({ page, diagnostics, allow }) => {
+	allow.requestFailure("/ui/events?probe=allowed-abort");
+	await page.route("**/ui/events?probe=allowed-abort", (route) => route.abort("aborted"));
+	const failed = page.waitForEvent("requestfailed");
+	await page.evaluate(() => fetch("/ui/events?probe=allowed-abort").catch(() => undefined));
+	await failed;
+	expect([...diagnostics.pending.map((entry) => entry.problem), ...diagnostics.problems]).toEqual([]);
+});
 test("a WebKit stream abort is tolerated only when that request was open at persisted pagehide", async ({ page, diagnostics, browserName }) => {
 	test.skip(browserName !== "webkit", "This checks WebKit's Load request cancelled diagnostic.");
 	const initialFailed = new Promise((resolve) => {
@@ -168,6 +189,17 @@ test("a declared negative case is not recorded, a different status still is", as
 	await expectRecorded(diagnostics, [[/^http 404: GET \S+\/other-4xx$/]]);
 });
 
+test("a declared status with a method and a count covers only that many responses of that method", async ({ page, allow, diagnostics }) => {
+	allow.status(404, "/counted-4xx", { method: "POST", count: 1 });
+	await page.route("**/counted-4xx", (route) => route.fulfill({ status: 404, body: "none" }));
+	await page.evaluate(async () => {
+		await fetch("/counted-4xx");
+		await fetch("/counted-4xx", { method: "POST" });
+		await fetch("/counted-4xx", { method: "POST" });
+	});
+	await expectRecorded(diagnostics, [[/^http 404: GET \S+\/counted-4xx$/], [/^http 404: POST \S+\/counted-4xx$/]]);
+});
+
 test("a declaration needs a concrete URL part", async ({ allow }) => {
 	expect(() => allow.status(404, "")).toThrow("non-empty URL part");
 	expect(() => allow.requestFailure(undefined)).toThrow("non-empty URL part");
@@ -225,6 +257,34 @@ test("a live-tail fetch aborted without any navigation is still reported", async
 	diagnostics.pending.splice(0);
 	diagnostics.drain();
 });
+// An abort is tolerated only for a request that the navigation interrupted, not for one that failed on its own before an unrelated navigation.
+test("a live-tail fetch aborted on its own stays reported when an unrelated request and navigation follow", async ({ page, diagnostics }) => {
+	const failures = [];
+	page.on("requestfailed", (request) => failures.push(request.url()));
+	await page.route("**/ui/logs/tail?probe=own-abort", (route) => route.abort("aborted"));
+	await page.evaluate(() => fetch("/ui/logs/tail?probe=own-abort").catch(() => undefined));
+	await expect.poll(() => failures.filter((url) => url.endsWith("probe=own-abort")).length).toBe(1);
+	await page.evaluate(() => fetch("/ui/login").then((response) => response.text()));
+	await page.goto("/ui/login");
+	const reported = [...diagnostics.pending.map((entry) => entry.problem), ...diagnostics.problems];
+	expect(reported).toHaveLength(1);
+	expect(reported[0]).toMatch(/^request failed: GET \S+\/ui\/logs\/tail\?probe=own-abort \(/);
+	diagnostics.pending.splice(0);
+	diagnostics.drain();
+});
+test("a live-tail fetch aborted on its own is reported at once by Chromium even when a navigation follows directly", async ({ page, diagnostics, browserName }) => {
+	test.skip(browserName !== "chromium", "Firefox and WebKit may report a navigation abort before the navigation request.");
+	const failures = [];
+	page.on("requestfailed", (request) => failures.push(request.url()));
+	await page.route("**/ui/logs/tail?probe=own-abort", (route) => route.abort("aborted"));
+	await page.evaluate(() => fetch("/ui/logs/tail?probe=own-abort").catch(() => undefined));
+	await expect.poll(() => failures.filter((url) => url.endsWith("probe=own-abort")).length).toBe(1);
+	await page.goto("/ui/login");
+	expect(diagnostics.pending).toEqual([]);
+	expect(diagnostics.problems).toHaveLength(1);
+	expect(diagnostics.problems[0]).toMatch(/^request failed: GET \S+\/ui\/logs\/tail\?probe=own-abort \(/);
+	diagnostics.drain();
+});
 
 // DMS-EX-002: Chromium's stream abort is released only by a persisted pagehide that the request was in flight for.
 test.describe("an aborted event stream", () => {
@@ -273,4 +333,10 @@ test.describe("an aborted event stream", () => {
 		});
 		await expectRecorded(diagnostics, [[/^request failed: GET \S+\/ui\/events\?probe=refused \(net::ERR_CONNECTION_REFUSED\)$/], [/^http 503: GET \S+\/ui\/events\?probe=unavailable$/]]);
 	});
+});
+// The sign-in setup runs on this base in the shared worker pool, so it must record and must not depend on the single-worker guard.
+diagnosticsTest("the setup base records page errors without the serial-run guard", async ({ page, diagnostics }) => {
+	await page.goto("/ui/login");
+	await page.evaluate(() => setTimeout(() => { throw new Error("provoked setup error"); }, 0));
+	await expectRecorded(diagnostics, [[/^pageerror: provoked setup error$/]]);
 });

@@ -119,11 +119,20 @@
 
 	// Native <dialog>: modal, Escape closes, focus returns to the control that opened it.
 	let invoker = null;
+	// A dialog form swapped out on success replaces its trigger, so focus is looked up again by id.
+	let invokerId = "";
 	const dialogEntities = new WeakMap();
 	// Confirmation passwords never survive a close or a reopen, even when the entity stays the same.
 	const clearSecrets = (dialog) => {
 		for (const field of dialog.querySelectorAll("input[type=password]")) {
 			field.value = "";
+		}
+	};
+	const resetForms = (dialog) => {
+		for (const form of dialog.querySelectorAll("form")) {
+			form.reset();
+			form.querySelector("[data-form-error]")?.replaceChildren();
+			clearFieldErrors(form);
 		}
 	};
 	doc.addEventListener("click", (event) => {
@@ -136,11 +145,7 @@
 			const values = Object.entries(opener.dataset).filter(([key]) => key.startsWith("fill") && key.length > 4);
 			const entity = JSON.stringify(values);
 			if (dialogEntities.get(dialog) !== entity) {
-				for (const form of dialog.querySelectorAll("form")) {
-					form.reset();
-					form.querySelector("[data-form-error]")?.replaceChildren();
-					clearFieldErrors(form);
-				}
+				resetForms(dialog);
 			}
 			dialogEntities.set(dialog, entity);
 			clearSecrets(dialog);
@@ -168,8 +173,6 @@
 			}
 		}
 	});
-	// A dialog form that is swapped out on success leaves its trigger replaced, so focus is looked up again by id.
-	let invokerId = "";
 	doc.addEventListener("close", (event) => {
 		const dialog = event.target;
 		if (dialog.tagName !== "DIALOG") {
@@ -177,14 +180,10 @@
 		}
 		clearSecrets(dialog);
 		if (dialog.hasAttribute("data-reset-on-close")) {
-			for (const form of dialog.querySelectorAll("form")) {
-				form.reset();
-				form.querySelector("[data-form-error]")?.replaceChildren();
-				clearFieldErrors(form);
-			}
+			resetForms(dialog);
 		}
 		const target = invoker && doc.contains(invoker) ? invoker : (invokerId ? doc.getElementById(invokerId) : null);
-		target?.focus();
+		(target ?? doc.getElementById("main-content"))?.focus();
 		invoker = null;
 		invokerId = "";
 	}, true);

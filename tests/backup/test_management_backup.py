@@ -221,7 +221,7 @@ def _seed_related_records(database: Database) -> None:
     ApiKeyRepository(database).create("key-hash-1", "admin", label="ci")
     change_set_id = ChangeSetRepository(database).create("operator", None)
     ChangeSetRepository(database).add_item(change_set_id, "spam.greylisting.enabled", True, False, "runtime_change")
-    ChangeSetRepository(database).add_reset_item(change_set_id, "mail.mailbox_size_limit", 5, "mail_server_recreate")
+    ChangeSetRepository(database).add_reset_item(change_set_id, "mail.mailbox_size_limit", 5, "mail_server_restart")
     generations = StartGenerationRepository(database)
     generations.add(change_set_id, "mail.message_size_limit", WRITTEN, GenerationTarget(True, 1, "user_override"))
     generations.add(change_set_id, "mail.mailbox_size_limit", WRITTEN, GenerationTarget(False, None, "never_set"))

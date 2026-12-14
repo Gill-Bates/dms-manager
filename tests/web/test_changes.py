@@ -26,11 +26,14 @@ from app.container import ServiceParts
 from app.db.sqlite.connection import Database
 from app.db.sqlite.schema import initialize_schema
 from app.metrics.tsdb import MetricStore
+from app.middleware.route_limit import reset_route_limits
 from app.security.crypto import EncryptionKey, KeyRing
 from app.services.backup import BackupConfig, BackupService
-from app.services.drift import TRIGGER_VIEW, BaselinePreview
+from app.services.drift import TRIGGER_VIEW, BaselinePreview, DriftError
 from app.services.ports import Actor
+from app.services.readiness import ReadinessFacts, connection
 from app.services.staging import ChangeItemView
+from app.settings.registry import KEY_METRICS_RAW_DAYS
 from app.web.change_text import group_changes, subject_title
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 from tests.apply.support import FaultyAdapter
@@ -38,11 +41,13 @@ from tests.conftest import KEY_TEXT
 from tests.web.test_views import CREDENTIAL as PASSWORD
 
 ANNA = "anna@example.org"
+MESSAGE_LIMIT_KEY = "mail.message_size_limit"
 QUOTA_KEY = f"mailbox.{ANNA}.quota"
 MIB = 1024 * 1024
 DRIFTED_QUOTA = 99
 SAFETY_PLUS_ORIGINAL = 2
 STEPS = 2
+RAW_DAYS = 30
 HISTORY_ROWS = 10
 TEMPLATES = Path(__file__).resolve().parents[2] / "app" / "templates" / "web"
 BODIES = (
@@ -170,7 +175,6 @@ def test_a_postmaster_without_its_domain_stays_a_mailbox_operation() -> None:
     ]
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
 def test_the_cart_collects_changes_from_every_area_in_one_view(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
@@ -205,14 +209,6 @@ def test_the_cart_collects_changes_from_every_area_in_one_view(world: ApiWorld) 
     assert 'class="material-icons" aria-hidden="true">layers' in browser.get("/ui/dashboard").text
     assert 'aria-label="Pending changes: 5"' in browser.get("/ui/fragments/pending-changes").text
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
-    world.services.staging.stage_change(_root(world), 1, "services.rspamd.enabled", False)
-    world.services.staging.stage_change(_root(world), 1, "dkim.signing.engine", "opendkim")
-    page = browser.get("/ui/changes").text
-    assert "Disable Rspamd" in page
-    assert "Change DKIM signing engine" in page
-    visible = re.sub(r"<[^>]*>", "", page)
-    assert "services.rspamd.enabled" not in visible
-    assert "dkim.signing.engine" not in visible
 
 
 def test_staging_the_same_key_again_changes_the_one_row(world: ApiWorld) -> None:
@@ -316,7 +312,7 @@ def test_each_administrator_has_a_cart_and_the_other_ones_are_read_only(world: A
     assert 'hx-post="/ui/changes/2/discard-items"' not in own
     assert 'data-dialog-open="discard-change-set-2-dialog"' not in own
     before = world.services.staging.get_change_set(_root(world), 2)
-    for path in ("/ui/changes/2/discard-items", "/ui/changes/2/discard", "/ui/changes/2/rebase", "/ui/changes/2/split"):
+    for path in ("/ui/changes/2/discard-items", "/ui/changes/2/discard", "/ui/changes/2/rebase"):
         refused = root.post(path, operation="mailbox:anna@example.org")
         assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
         assert "another administrator" in refused.text
@@ -541,93 +537,6 @@ def test_a_changed_cart_voids_the_shown_confirmation(world: ApiWorld) -> None:
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == 5 * MIB
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_mixed_apply_classes_are_explained_and_offered_as_two_visible_steps(world: ApiWorld) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    browser.stage_quota()
-    world.services.staging.stage_change(_root(world), 1, "services.opendmarc.enabled", True)
-    answer = browser.post("/ui/changes/1/prepare")
-    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert "Apply in two steps" in answer.text
-    assert "Step 1 applies the other changes" in answer.text
-    moved = browser.post("/ui/changes/1/split")
-    assert moved.status_code == HTTPStatus.OK
-    assert "Step 1 of 2" in moved.text and "Step 2 of 2" in moved.text
-    assert "two steps" in _toast(moved)["text"]
-    assert [item.logical_key for item in world.services.staging.get_change_set(_root(world), 2).items] == [
-        "services.opendmarc.enabled"
-    ]
-    assert [item.logical_key for item in world.services.staging.get_change_set(_root(world), 1).items] == [QUOTA_KEY]
-    assert browser.post("/ui/changes/1/prepare").status_code == HTTPStatus.OK
-    assert "Recreate" not in moved.text or "DMS container" in moved.text
-
-
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_split_rolls_back_when_removing_an_original_change_fails(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    browser.stage_quota()
-    actor = _root(world)
-    staging = world.services.staging
-    for key in ("services.opendmarc.enabled", "services.rspamd.enabled"):
-        staging.stage_change(actor, 1, key, True)
-    original = staging.get_change_set(actor, 1)
-    discard = staging.discard_change
-    calls = 0
-
-    def fail_second_removal(actor, change_set_id, item_id):
-        nonlocal calls
-        calls += 1
-        if calls == len(original.items) - 1:
-            message = "Injected failure"
-            raise ValueError(message)
-        discard(actor, change_set_id, item_id)
-
-    monkeypatch.setattr(staging, "discard_change", fail_second_removal)
-    assert browser.post("/ui/changes/1/split").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert staging.get_change_set(actor, 1) == original
-    assert not world.rows("SELECT id FROM change_sets WHERE id = 2")
-
-
-@pytest.mark.parametrize(("denied", "result"), [(False, "rejected: item_not_found"), (True, "denied")])
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_split_records_refusal_after_rollback(
-    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, denied: bool, result: str
-) -> None:
-    browser = Browser(world)
-    browser.take_over()
-    browser.stage_quota()
-    actor = _root(world)
-    staging = world.services.staging
-    for key in ("services.opendmarc.enabled", "services.rspamd.enabled"):
-        staging.stage_change(actor, 1, key, True)
-    original = staging.get_change_set(actor, 1)
-    before = world.rows("SELECT * FROM audit_log")
-    discard = staging.discard_change
-    calls = 0
-
-    def refuse_second_removal(actor, change_set_id, item_id):
-        nonlocal calls
-        calls += 1
-        if calls == len(original.items) - 1:
-            discard(Actor("viewer") if denied else actor, change_set_id, item_id if denied else -1)
-        else:
-            discard(actor, change_set_id, item_id)
-
-    monkeypatch.setattr(staging, "discard_change", refuse_second_removal)
-    assert browser.post("/ui/changes/1/split").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert staging.get_change_set(actor, 1) == original
-    assert not world.rows("SELECT id FROM change_sets WHERE id = 2")
-    after = world.rows("SELECT * FROM audit_log")
-    assert len(after) == len(before) + 1
-    assert after[-1]["action"] == "changeset.discard_change"
-    assert after[-1]["result"] == result
-    assert after[-1]["change_set_id"] == 1
-
-
 def test_an_overlapping_change_blocks_review_with_a_clear_message(world: ApiWorld) -> None:
     root, second = Browser(world), Browser(world, "second")
     root.take_over()
@@ -658,70 +567,6 @@ def _backup_stack(tmp_path: Path) -> tuple[Database, BackupService]:
     initialize_schema(database)
     config = BackupConfig(tmp_path / "backups", KeyRing(EncryptionKey.from_text(KEY_TEXT)), "0.1.0")
     return database, BackupService(database, config)
-
-
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_container_recreate_waits_for_the_external_apply_and_is_not_effective(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    database, backup = _backup_stack(tmp_path)
-    world = build_world(
-        {ANNA: MIB}, users={"viewer": Role.READ_ONLY}, parts=ServiceParts(backup=backup), database=database
-    )
-    browser = Browser(world)
-    browser.take_over()
-    actor = _root(world)
-    world.services.staging.create_change_set(actor)
-    world.services.staging.stage_change(actor, 1, "services.opendmarc.enabled", True)
-    review = browser.post("/ui/changes/1/prepare")
-    assert "not effective until the container is recreated" in review.text
-    assert 'name="risk_acknowledged"' in review.text
-    assert review.text.count('id="apply-confirm"') == 1 and "Changes applied" not in review.text
-    unconfirmed = browser.post("/ui/changes/1/confirm", **browser.review())
-    assert unconfirmed.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    answer = browser.post("/ui/changes/1/confirm", risk_acknowledged="1", **browser.review())
-    assert answer.status_code == HTTPStatus.OK
-    assert "not effective yet" in answer.text
-    calls: list[str] = []
-    for name in ("read_state", "run_operation"):
-        original = getattr(world.services.adapter, name)
-        monkeypatch.setattr(
-            world.services.adapter, name, lambda *a, _n=name, _o=original, **k: (calls.append(_n), _o(*a, **k))[1]
-        )
-    page = browser.get("/ui/changes").text
-    assert browser.get("/ui/changes/results").status_code == HTTPStatus.OK
-    assert calls == []
-    for expected in (
-        "Saved, not effective yet",
-        "still runs with the old settings",
-        "Awaiting external apply",
-        "Not effective yet",
-        "Export variables",
-        "Check running configuration",
-    ):
-        assert expected in page
-    for promised in ("Changes applied", "Every change was applied", "<span>Verified</span>"):
-        assert promised not in page
-    viewer = Browser(world, "viewer").get("/ui/changes").text
-    assert "Saved, not effective yet" in viewer and "Export variables" not in viewer
-    assert "Check running configuration" not in viewer
-    waiting = browser.post("/ui/changes/1/verify-external", reported_applied="false")
-    assert waiting.status_code == HTTPStatus.OK
-    toast = _toast(waiting)
-    assert toast["kind"] == "warning"
-    assert toast["text"] == (
-        "The changes are not effective yet. Apply the export and recreate the mailserver using the instructions below."
-    )
-    assert "POSTFIX_" not in toast["text"]
-    assert world.services.staging.get_change_set(actor, 1).status == "awaiting_external_apply"
-    state = browser.client.get("/api/v1/change-sets/1/awaiting")
-    assert state.status_code == HTTPStatus.OK
-    assert state.json()["running_matches_export"] is False
-    world.adapter.simulate_recreate()
-    done = browser.post("/ui/changes/1/verify-external", reported_applied="true")
-    assert "running configuration matches the export" in _toast(done)["text"]
-    assert world.services.staging.get_change_set(actor, 1).status == "succeeded"
-    assert "Changes applied" in browser.get("/ui/changes/results").text
 
 
 def _faulty_world() -> tuple[ApiWorld, FaultyAdapter]:
@@ -783,9 +628,6 @@ def test_a_partial_apply_names_every_outcome_and_the_next_step_and_repeats_nothi
     assert Browser(world, "viewer").get("/ui/changes").text.count('hx-post="/ui/changes/1/reverify"') == 0
     viewer = Browser(world, "viewer")
     assert viewer.post("/ui/changes/1/reverify").status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert viewer.post("/ui/changes/1/verify-external", reported_applied="true").status_code == (
-        HTTPStatus.UNPROCESSABLE_ENTITY
-    )
     audited = world.rows("SELECT result FROM audit_log WHERE action = 'apply.reverify'")
     assert [row["result"] for row in audited].count("mismatch") == 1
 
@@ -835,6 +677,7 @@ def test_the_history_is_newest_first_bounded_and_skips_a_cart_that_was_only_remo
     browser = Browser(world)
     browser.take_over()
     for number in range(HISTORY_ROWS + 2):
+        reset_route_limits(world.app)  # more confirms than the 10/minute budget
         browser.stage_quota(number + 2)
         assert (
             browser.post(f"/ui/changes/{number + 1}/confirm", **browser.review(number + 1)).status_code == HTTPStatus.OK
@@ -871,21 +714,20 @@ def test_results_follow_the_permission_to_view(world: ApiWorld) -> None:
     admin.post("/ui/changes/1/confirm", **admin.review())
     viewer = Browser(world, "viewer").get("/ui/changes").text
     assert "Changes applied" not in viewer and "Recent changes" in viewer
-    assert "/reverify" not in viewer and "verify-external" not in viewer
+    assert "/reverify" not in viewer
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
 def test_the_cart_names_effects_notes_and_dependencies_without_changing_dms(world: ApiWorld) -> None:
     browser = Browser(world)
     browser.take_over()
     assert browser.post("/ui/mailboxes/remove", address=ANNA, confirm_address=ANNA).status_code == HTTPStatus.OK
     actor = _root(world)
     world.services.staging.stage_change(actor, 1, "spam.learning.auto.enabled", True)
-    world.services.staging.stage_change(actor, 1, "services.opendmarc.enabled", True)
+    world.services.staging.stage_change(actor, 1, "mail.message_size_limit", 5242880)
     page = browser.get("/ui/changes").text
     assert "mail data" in page
     assert "shared global learning database" in page
-    assert "The DMS container has to be recreated" in page
+    assert "counts as effective only when the running mail server confirms it" in page
     assert world.adapter.state.mailboxes[ANNA]["quota_bytes"] == MIB
 
 
@@ -1148,3 +990,326 @@ def test_removing_a_domain_with_several_hundred_objects_stages_and_plans_them_al
     assert package.plan is not None, package
     steps = [step.operation for step in package.plan.steps]
     assert steps == ["delete-alias"] * (SEVERAL_HUNDRED // 4) + ["delete-mailbox"] * SEVERAL_HUNDRED
+
+
+NOT_CONNECTED = {
+    "not_connected": (
+        ReadinessFacts(adapter_selected=True, dms_reachable=False, version_confirmed=True),
+        "Mail server not connected",
+        "Unavailable",
+    ),
+    "version_checking": (
+        ReadinessFacts(adapter_selected=True, version_confirmed=False, version_lock="checking"),
+        "Mail server version not confirmed",
+        "Analyzing",
+    ),
+    "version_not_confirmed": (
+        ReadinessFacts(adapter_selected=True, version_confirmed=False, version_lock="behavior_mismatch"),
+        "Mail server version not confirmed",
+        "Unknown",
+    ),
+    "no_adapter": (ReadinessFacts(adapter_selected=False), "No adapter for this mail server", "Failed"),
+}
+NOTICE_ID = "changes-connection-notice"
+
+
+def _disconnect(world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str) -> tuple[str, str, str]:
+    facts, title, badge = NOT_CONNECTED[case]
+    signal = connection(facts)
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    monkeypatch.setattr(world.services.staging, "_connection", lambda: signal)
+    return signal.reason, title, badge
+
+
+def _button(page: str, label: str) -> str:
+    """The opening tag and content of the first button or form submit that carries the label."""
+    pieces = page.split("<button")[1:]
+    return next(piece.split("</button>")[0] for piece in pieces if label in piece.split("</button>")[0])
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED)
+def test_the_cart_shows_the_shared_notice_first_and_disables_review_and_update_with_the_reason(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    actor = _root(world)
+    world.services.drift.adopt_actual_state(actor, world.services.drift.preview_baseline(actor).digest)
+    reason, title, badge = _disconnect(world, monkeypatch, case)
+    for path in ("/ui/changes", "/ui/changes/cart"):
+        page = browser.get(path).text
+        notice = page.split(f'id="{NOTICE_ID}"', 1)[1].split("</section>")[0]
+        assert title in notice and badge in notice and reason in notice
+        assert page.index(NOTICE_ID) < page.index("Your changes")
+        for label in ("Review and apply", "Update to the latest state"):
+            button = _button(page, label)
+            assert " disabled" in button and f'aria-describedby="{NOTICE_ID}"' in button
+    assert NOTICE_ID not in browser.get("/ui/changes/deviations").text
+
+
+def test_the_cart_has_no_notice_and_enabled_controls_while_the_dms_is_connected(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    page = browser.get("/ui/changes").text
+    assert NOTICE_ID not in page
+    assert " disabled" not in _button(page, "Review and apply")
+    assert "aria-describedby" not in _button(page, "Review and apply")
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED)
+def test_results_and_deviations_disable_their_controls_with_the_reason(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    database = world.services.database
+    _disconnect(world, monkeypatch, case)
+    for status, labels in (
+        ("conflicted", ("Update to the latest state",)),
+        ("failed", ("Check again",)),
+    ):
+        database.execute("UPDATE change_sets SET status = ? WHERE id = 1", (status,))
+        page = browser.get("/ui/changes/results").text
+        for label in labels:
+            button = _button(page, label)
+            assert " disabled" in button and f'aria-describedby="{NOTICE_ID}"' in button, status
+    assert NOTICE_ID in browser.get("/ui/changes").text
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED)
+def test_the_server_refuses_review_apply_update_and_checks_without_a_connection(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    fields = browser.review()
+    before = world.services.staging.get_change_set(_root(world), 1).status
+    reason, _title, _badge = _disconnect(world, monkeypatch, case)
+    requests = (
+        ("/ui/changes/1/prepare", {}),
+        ("/ui/changes/1/confirm", fields),
+        ("/ui/changes/1/rebase", {}),
+        ("/ui/changes/1/reverify", {}),
+    )
+    for path, form in requests:
+        answer = browser.post(path, **form)
+        assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY, path
+        assert _toast(answer)["text"] == f"{reason} Nothing was staged.", path
+    assert world.services.staging.get_change_set(_root(world), 1).status == before
+    assert not world.rows("SELECT id FROM execution_journals")
+
+
+def test_a_confirmation_rendered_after_the_connection_dropped_is_disabled_with_the_reason(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    assert browser.post("/ui/mailboxes/remove", address=ANNA, confirm_address=ANNA).status_code == HTTPStatus.OK
+    down = connection(NOT_CONNECTED["not_connected"][0])
+    up = connection(ReadinessFacts(adapter_selected=True, dms_reachable=True, version_confirmed=True))
+    state = {"signal": up}
+    monkeypatch.setattr(world.services, "dms_connection", lambda: down)
+    monkeypatch.setattr(world.services.staging, "_connection", lambda: state["signal"])
+    prepare = world.services.engine.prepare
+
+    def prepare_then_drop(*args: Any, **kwargs: Any) -> Any:
+        package = prepare(*args, **kwargs)
+        state["signal"] = down
+        return package
+
+    monkeypatch.setattr(world.services.engine, "prepare", prepare_then_drop)
+    review = browser.post("/ui/changes/1/prepare")
+    assert review.status_code == HTTPStatus.OK
+    button = _button(review.text, "Apply 1 change")
+    assert " disabled" in button and f'aria-describedby="{NOTICE_ID}"' in button
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED)
+def test_the_baseline_without_a_connection_is_the_analyzing_badge_and_no_read_error(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    browser = Browser(world)
+    preview = BaselinePreview(
+        origin="bootstrap", digest="a" * 64, read_at="now", values={"k": 1}, unknown=[], complete=False
+    )
+    monkeypatch.setattr(world.services.drift, "preview_baseline", lambda *_args, **_kwargs: preview)
+    _disconnect(world, monkeypatch, case)
+    page = browser.get("/ui/changes").text
+    section = page.split('id="changes-starting-point"', 1)[1].split("</section>")[0]
+    assert "data-pending-page" in section and "Analyzing" in section
+    for old in ("Not ready to save", "cannot be saved yet", "could not be read completely", "is being read"):
+        assert old not in section
+    assert 'hx-post="/ui/changes/starting-point"' not in page
+
+
+def test_an_unreadable_baseline_without_a_connection_is_also_only_the_badge(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreadable(*_args: object, **_kwargs: object) -> None:
+        raise DriftError("actual_unreadable", "The mail server could not be read.")
+
+    monkeypatch.setattr(world.services.drift, "preview_baseline", unreadable)
+    _disconnect(world, monkeypatch, "not_connected")
+    section = Browser(world).get("/ui/changes").text.split('id="changes-starting-point"', 1)[1].split("</section>")[0]
+    assert "data-pending-page" in section and "Not ready to save" not in section
+
+
+def test_a_genuine_read_error_of_a_connected_dms_keeps_the_read_error_text(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    preview = BaselinePreview(
+        origin="bootstrap", digest="a" * 64, read_at="now", values={"k": 1}, unknown=[], complete=False
+    )
+    monkeypatch.setattr(world.services.drift, "preview_baseline", lambda *_args, **_kwargs: preview)
+    page = Browser(world).get("/ui/changes").text
+    section = page.split('id="changes-starting-point"', 1)[1].split("</section>")[0]
+    assert "Not ready to save" in section and "could not be read completely" in section
+    assert "data-pending-page" not in section and NOTICE_ID not in page
+
+
+def _wait_for_the_mail_server(world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    """Both signals: the page one for the notice and the staging one that derives the blocked state."""
+    signal = connection(NOT_CONNECTED[case][0])
+    monkeypatch.setattr(world.services, "dms_connection", lambda: signal)
+    monkeypatch.setattr(world.services.staging, "_connection", lambda: signal)
+
+
+WAITING = "Waiting for the mail server"
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED)
+def test_a_staged_set_is_marked_as_waiting_for_the_mail_server_with_one_status_word(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    assert WAITING not in browser.get("/ui/changes").text
+    _wait_for_the_mail_server(world, monkeypatch, case)
+    for path in ("/ui/changes", "/ui/changes/cart"):
+        page = browser.get(path).text
+        marker = page.split('id="changes-set-1-waiting"', 1)[1].split("</p>")[0]
+        assert WAITING in marker and "Unavailable" in marker
+        assert page.count(WAITING) == 1
+    assert world.services.staging.get_change_set(_root(world), 1).status == "staged"
+
+
+def test_a_set_with_only_manager_owned_changes_is_not_marked_as_waiting(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    root = _root(world)
+    owned = world.services.staging.create_change_set(root)
+    world.services.staging.stage_change(root, owned.id, KEY_METRICS_RAW_DAYS, RAW_DAYS)
+    _wait_for_the_mail_server(world, monkeypatch, "not_connected")
+    assert WAITING not in browser.get("/ui/changes").text
+
+
+def test_a_manager_owned_set_keeps_review_and_apply_usable_while_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    root = _root(world)
+    owned = world.services.staging.create_change_set(root)
+    world.services.staging.stage_change(root, owned.id, KEY_METRICS_RAW_DAYS, RAW_DAYS)
+    _wait_for_the_mail_server(world, monkeypatch, "not_connected")
+    page = browser.get("/ui/changes").text
+    assert NOTICE_ID in page
+    assert " disabled" not in _button(page, "Review and apply")
+    answer = browser.post(f"/ui/changes/{owned.id}/prepare")
+    assert "dms_not_connected" not in answer.text and answer.status_code == HTTPStatus.OK
+
+
+def test_another_administrators_waiting_set_is_shown_read_only_with_the_marker(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, second = Browser(world), Browser(world, "second")
+    root.take_over()
+    second.stage_quota(4)
+    _wait_for_the_mail_server(world, monkeypatch, "not_connected")
+    page = root.get("/ui/changes").text
+    assert "Staged by second" in page and WAITING in page
+    assert 'hx-post="/ui/changes/1/discard-items"' not in page
+    assert 'data-dialog-open="discard-change-set-1-dialog"' not in page
+
+
+def _audit_results(world: ApiWorld, action: str) -> list[str]:
+    rows = world.rows("SELECT action, result FROM audit_log ORDER BY id")
+    return [row["result"] for row in rows if row["action"] == action]
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED)
+def test_a_waiting_own_set_offers_check_again_disabled_with_the_reason_and_discard(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    _wait_for_the_mail_server(world, monkeypatch, case)
+    for path in ("/ui/changes", "/ui/changes/cart"):
+        page = browser.get(path).text
+        button = next(part for part in page.split("<button") if 'hx-post="/ui/changes/1/recheck"' in part)
+        button = button.split(">")[0]
+        assert "disabled" in button and f'aria-describedby="{NOTICE_ID}"' in button
+        assert 'aria-label="Check again: ' in button
+        assert 'data-dialog-open="discard-change-set-1-dialog"' in page and ">Discard<" in page
+        assert 'hx-post="/ui/changes/1/discard"' in page
+
+
+def test_check_again_in_the_gui_revalidates_a_connected_set_and_never_applies(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    answer = browser.post("/ui/changes/1/recheck")
+    assert answer.status_code == HTTPStatus.OK
+    assert _toast(answer)["kind"] == "success"
+    assert world.services.staging.get_change_set(_root(world), 1).status == "staged"
+    assert not world.rows("SELECT id FROM execution_journals")
+    button = _button(browser.get("/ui/changes").text, "Check again")
+    assert 'hx-post="/ui/changes/1/recheck"' in button and " disabled" not in button
+
+
+@pytest.mark.parametrize("case", NOT_CONNECTED)
+def test_check_again_in_the_gui_is_refused_while_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    _wait_for_the_mail_server(world, monkeypatch, case)
+    answer = browser.post("/ui/changes/1/recheck")
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _toast(answer)["kind"] == "error"
+    assert world.services.staging.get_change_set(_root(world), 1).status == "staged"
+    assert _audit_results(world, "changeset.recheck") == ["rejected: dms_not_connected"]
+
+
+def test_a_waiting_set_is_discarded_in_the_gui_while_the_dms_is_not_connected(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    browser = Browser(world)
+    browser.take_over()
+    browser.stage_quota()
+    _wait_for_the_mail_server(world, monkeypatch, "not_connected")
+    answer = browser.post("/ui/changes/1/discard")
+    assert answer.status_code == HTTPStatus.OK
+    assert world.services.staging.get_change_set(_root(world), 1).status == "discarded"
+    assert WAITING not in browser.get("/ui/changes").text
+    assert _audit_results(world, "changeset.discard") == ["success"]
+
+
+def test_another_administrators_waiting_set_shows_neither_check_again_nor_discard(
+    world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, second = Browser(world), Browser(world, "second")
+    root.take_over()
+    second.stage_quota(4)
+    _wait_for_the_mail_server(world, monkeypatch, "not_connected")
+    page = root.get("/ui/changes").text
+    assert WAITING in page and "recheck" not in page and ">Discard<" not in page and "Check again" not in page

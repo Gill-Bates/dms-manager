@@ -100,7 +100,7 @@ def _identity_problems(report: dict[str, Any], browser: str, index: int, total: 
 
 def _suite_problems(report: dict[str, Any], suite: str, browser: str) -> list[str]:
     """A required shard must not be empty and must hold only tests of its suite; the sign-in setup is no suite test."""
-    files = {file for file, project, _ in _tests(report.get("suites")) if project == browser}
+    files = {file for file, project, _, _ in _tests(report.get("suites")) if project == browser}
     if not files:
         return [f"empty required shard: the report holds no test of suite {suite!r}"]
     foreign = sorted(file for file in files if matrix.suite_of(file) != suite)
@@ -129,8 +129,8 @@ def check_shard(directory: Path, browser: str, index: int, total: int, suite: st
     undeclared = sorted(
         {
             file
-            for file, project, status in _tests(report.get("suites"))
-            if status == "skipped" and not matrix.is_declared_skip(file, project)
+            for file, project, status, title in _tests(report.get("suites"))
+            if status == "skipped" and not matrix.is_declared_skip(file, project, title)
         }
     )
     if undeclared:
@@ -149,11 +149,11 @@ def check_shards(results: Path, browsers: list[str], total: int, suites: list[st
     return problems
 
 
-def _tests(suites: Any) -> Iterator[tuple[str, str, str]]:
-    """Yield (spec file below the test root, project name, status) of every test in a JSON report."""
-    for file, _, test in walk_tests(suites):
+def _tests(suites: Any) -> Iterator[tuple[str, str, str, str]]:
+    """Yield (spec file below the test root, project name, status, test title) of every test in a JSON report."""
+    for file, spec, test in walk_tests(suites):
         if isinstance(test.get("projectName"), str):
-            yield file, test["projectName"], str(test.get("status"))
+            yield file, test["projectName"], str(test.get("status")), str(spec.get("title"))
 
 
 def check_layers(
@@ -168,9 +168,9 @@ def check_layers(
                 report = json.loads(path.read_text(encoding="utf-8"))
             except UNREADABLE_REPORT:
                 continue
-            for file, project, status in _tests(report.get("suites") if isinstance(report, dict) else None):
+            for file, project, status, title in _tests(report.get("suites") if isinstance(report, dict) else None):
                 for layer in layers:
-                    if status == "skipped" and matrix.is_declared_skip(file, project):
+                    if status == "skipped" and matrix.is_declared_skip(file, project, title):
                         continue
                     if project in browsers and matrix.in_dir(file, layer):
                         (skipped if status == "skipped" else executed)[(layer, project)] += 1
@@ -189,16 +189,21 @@ def check_layers(
     return problems
 
 
-def present_layers(spec_root: Path, layers: dict[str, list[str]]) -> tuple[dict[str, list[str]], list[str]]:
-    """Split the layers into those with specs below spec_root (required) and notes for those without any."""
+def present_layers(
+    spec_root: Path, layers: dict[str, list[str]], held: tuple[str, ...] = ()
+) -> tuple[dict[str, list[str]], list[str], list[str]]:
+    """Split the layers into required ones with specs, notes for held ones, and problems for the rest."""
     present: dict[str, list[str]] = {}
     notes: list[str] = []
+    problems: list[str] = []
     for layer, required in layers.items():
-        if any((spec_root / layer).glob("**/*.spec.mjs")):
+        if layer in held:
+            notes.append(f"layer {layer}: {matrix.WAITING_STATE}, not executed (held out of the required set)")
+        elif any((spec_root / layer).glob("**/*.spec.mjs")):
             present[layer] = required
         else:
-            notes.append(f"layer {layer}: no specs below {spec_root / layer}, not checked")
-    return present, notes
+            problems.append(f"layer {layer}: no specs below {spec_root / layer}, a required layer is missing")
+    return present, notes, problems
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -381,13 +386,13 @@ def _run_gate(args: argparse.Namespace) -> int:
         if not args.spec_root.is_dir():
             print(f"ERROR: --spec-root {args.spec_root} is not a directory", file=sys.stderr)
             return EXIT_INCOMPLETE
-        layers, notes = present_layers(args.spec_root, layers)
-        for name in matrix.held_layers(args.hold_unreleased):
-            if layers.pop(name, None) is not None:
-                notes.append(f"layer {name}: {matrix.WAITING_STATE}, held out of the required set (not a pass)")
+        held = matrix.held_layers(args.hold_unreleased)
+        layers, notes, missing = present_layers(args.spec_root, layers, held)
         for note in notes:
             print(f"NOTE: {note}")
-    problems = check_shards(args.results, args.browser, args.shards, args.suite)
+    else:
+        missing = []
+    problems = missing + check_shards(args.results, args.browser, args.shards, args.suite)
     problems += check_layers(args.results, layers, args.browser, args.shards, args.suite)
     for problem in problems:
         print(f"ERROR: {problem}", file=sys.stderr)

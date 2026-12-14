@@ -86,7 +86,33 @@ def test_persisted_keys_keep_their_spelling() -> None:
     assert alias_key(AliasKind.ADDRESS, "x@example.test") == "alias.x@example.test.targets"
 
 
+def test_inventory_exception_stays_incomplete_without_fabricating_an_empty_inventory() -> None:
+    class RaisingAdapter(_Adapter):
+        def run_operation(self, call: object) -> SimpleNamespace:
+            if call.operation == "list-mailboxes":
+                raise RuntimeError
+            return super().run_operation(call)
+
+    state = ActualStateReader(RaisingAdapter({BOX: 1024}), default_registry(), clock=lambda: NOW).read_all([])
+
+    assert state.complete is False
+    assert mailbox_key(BOX, "quota") not in state.values
+    assert state.unknown_keys() == []
+
+
 GREYLISTING = "spam.greylisting.enabled"
+
+
+def test_running_read_exception_stays_unknown_and_incomplete() -> None:
+    class RaisingAdapter(_Adapter):
+        def run_operation(self, _call: object) -> SimpleNamespace:
+            raise RuntimeError
+
+    state = ActualStateReader(RaisingAdapter({}), default_registry(), clock=lambda: NOW).read_running([GREYLISTING])
+
+    assert state.complete is False
+    assert state.values[GREYLISTING] == Observed(ObservationState.UNKNOWN, source=SOURCE_NONE)
+    assert state.unknown_keys() == [GREYLISTING]
 
 
 class _StartAdapter:

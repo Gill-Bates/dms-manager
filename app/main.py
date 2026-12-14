@@ -13,7 +13,7 @@ import contextlib
 import ipaddress
 import logging
 import os
-from collections.abc import AsyncIterator, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from pathlib import Path
 
 from fastapi import FastAPI
@@ -22,13 +22,17 @@ from gillbates_country_flags import bundled_flags_dir
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 from . import __version__
+from .adapters.v17.executor_start import register_executor_adapter
 from .api import csp_report, events, health
 from .api import v1 as api_v1
 from .container import DATABASE_ENV, Services, build_services_from_environment, check_database_setting
+from .executor_link import run_start_hook
 from .middleware.body_limit import DEFAULT_MAX_BODY_BYTES, BodyLimitMiddleware
 from .middleware.csrf import CsrfMiddleware
 from .middleware.rate_limit import RateLimitConfigError, RateLimitMiddleware, rules_from_environment
 from .middleware.security_headers import CSP_REPORT_PATH, SecurityHeadersMiddleware
+from .runtime.startup_phase import STARTUP
+from .security.client_address import PeerRecorderMiddleware
 from .services.ip_enrichment import IpEnrichment
 from .startup import StartupError, load_session_key
 from .web import install as install_web
@@ -52,6 +56,8 @@ def create_app(environ: Mapping[str, str] | None = None, services: Services | No
         check_database_setting(env)
     owned = services is None and bool(env.get(DATABASE_ENV))
     if owned:
+        # The v17 adapter must write through staging and the executor before the services are built.
+        register_executor_adapter()
         services = build_services_from_environment(env)
     # The framework's own documentation routes stay off: the API documentation is served by api_v1 from local assets.
     app = FastAPI(
@@ -98,30 +104,55 @@ async def _lifespan(app: FastAPI) -> AsyncIterator[None]:
     services: Services = app.state.services
     try:
         await asyncio.to_thread(services.start)
+        # After a container restart DMS stays down until the wizard was completed; start it once that is the case.
+        await asyncio.to_thread(run_start_hook)
         # The GeoIP files live on tmpfs, so every container start downloads them again.
         await asyncio.to_thread(app.state.ip_enrichment.start)
         stop = asyncio.Event()
-        sampler = _watched(asyncio.create_task(services.run_sampler(stop), name="sampler"))
-        drift = _watched(asyncio.create_task(services.run_drift(stop), name="drift check"))
-        detection = _watched(asyncio.create_task(services.run_detection(), name="capability detection"))
-        live = _watched(asyncio.create_task(services.run_live_watch(stop), name="live watch"))
+        STARTUP.begin()
+        sampler = _watched(asyncio.create_task(_after_setup(services, stop, services.run_sampler), name="sampler"))
+        drift = _watched(asyncio.create_task(_after_setup(services, stop, services.run_drift), name="drift check"))
+        detection = _watched(
+            asyncio.create_task(
+                _after_setup(services, stop, lambda _stop: services.run_detection()), name="capability detection"
+            )
+        )
+        live = _watched(asyncio.create_task(_after_setup(services, stop, services.run_live_watch), name="live watch"))
+        updates = _watched(
+            asyncio.create_task(_after_setup(services, stop, services.run_update_check), name="update check")
+        )
         monitor = _watched(asyncio.create_task(services.run_activation_monitor(stop), name="activation monitor"))
         try:
             yield
         finally:
-            app.state.event_bus.close()
             stop.set()
-            # All tasks must finish before SQLite closes; the first failure is re-raised afterwards.
-            results = await asyncio.gather(sampler, drift, detection, live, monitor, return_exceptions=True)
-            failures = [result for result in results if isinstance(result, BaseException)]
-            if failures:
-                raise failures[0]
+            try:
+                app.state.event_bus.close()
+            finally:
+                # All tasks must finish before SQLite closes; the first failure is re-raised afterwards.
+                results = await asyncio.gather(
+                    sampler, drift, detection, live, updates, monitor, return_exceptions=True
+                )
+                failures = [result for result in results if isinstance(result, BaseException)]
+                if failures:
+                    raise failures[0]
     finally:
-        await asyncio.to_thread(app.state.ip_enrichment.close)
-        if app.state.owns_services:
-            await asyncio.to_thread(services.shutdown)
-        else:
-            await asyncio.to_thread(services.engine.shutdown)
+        STARTUP.end()
+        try:
+            await asyncio.to_thread(app.state.ip_enrichment.close)
+        finally:
+            if app.state.owns_services:
+                await asyncio.to_thread(services.shutdown)
+            else:
+                await asyncio.to_thread(services.engine.shutdown)
+
+
+async def _after_setup(
+    services: Services, stop: asyncio.Event, run: Callable[[asyncio.Event], Awaitable[None]]
+) -> None:
+    """Start a background read only once the setup gate is open; nothing reads DMS before the wizard is done."""
+    if await services.await_setup(stop):
+        await run(stop)
 
 
 def _watched(task: asyncio.Task[None]) -> asyncio.Task[None]:
@@ -139,7 +170,8 @@ def _watched(task: asyncio.Task[None]) -> asyncio.Task[None]:
 
 
 def _add_middleware(app: FastAPI, env: Mapping[str, str], session_key: bytes) -> None:
-    """Innermost first: the last one added is the outermost, so the headers dress every answer."""
+    """Innermost first; the proxy-header and peer-recorder middleware sit outside the security headers, so the
+    client address is settled before any inner layer reads it."""
     try:
         rules = rules_from_environment(env)
         max_body = _positive_int(env.get(MAX_BODY_ENV, str(DEFAULT_MAX_BODY_BYTES)), MAX_BODY_ENV)
@@ -157,6 +189,7 @@ def _add_middleware(app: FastAPI, env: Mapping[str, str], session_key: bytes) ->
         raise StartupError(str(error)) from error
     app.add_middleware(SecurityHeadersMiddleware, report_uri=CSP_REPORT_PATH)
     app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=_trusted_proxies(env))
+    app.add_middleware(PeerRecorderMiddleware)
 
 
 def _trusted_proxies(env: Mapping[str, str]) -> list[str]:

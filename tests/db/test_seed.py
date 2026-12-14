@@ -221,6 +221,13 @@ def test_a_demo_left_partial_by_a_crash_is_detected_and_completed(monkeypatch: p
     assert services.database.query_one(count)["n"] == reference.database.query_one(count)["n"]
 
 
+def test_data_that_merely_resembles_the_demo_is_not_discarded_without_the_seed_marker() -> None:
+    services = _fresh_services()
+    services.adapter.state.mailboxes["anna@example.org"] = {"password_hash": "x", "quota_bytes": None}
+    assert seed_demo(services, Actor(ADMIN), now=NOW) is None
+    assert list(services.adapter.state.mailboxes) == ["anna@example.org"]
+
+
 def test_objects_that_are_not_demo_data_are_never_cleaned_up() -> None:
     services = _fresh_services()
     services.adapter.state.mailboxes["owner@real.example"] = {"password_hash": "x", "quota_bytes": None}

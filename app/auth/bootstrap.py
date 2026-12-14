@@ -95,7 +95,7 @@ def discard(path: Path) -> None:
 
 
 def display(username: str, password: str, stream: TextIO | None = None) -> None:
-    """Show the one-time credential directly on the startup terminal, never through logging."""
+    """Show the credential on the startup terminal at every start until changed, never via logging."""
     stream = sys.stdout if stream is None else stream
     stream.write(
         "\n"

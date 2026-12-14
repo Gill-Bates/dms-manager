@@ -6,6 +6,29 @@
 
 """Shares the throwaway DMS stack fixture of test_dms_adapter.py with the other real-image test modules."""
 
-from test_dms_adapter import stack
+from collections.abc import Iterator
+
+import pytest
+from test_dms_adapter import root_like_installer, stack
+
+from app.adapters import registry
 
 __all__ = ["stack"]
+
+
+@pytest.fixture(autouse=True)
+def _managed_files_through_fake_installer(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[None]:
+    """These tests have no executor; managed files reach the real DMS mount through the test installer."""
+    if "stack" in request.fixturenames:
+        managed = request.getfixturevalue("stack").managed
+    elif "quota_stack" in request.fixturenames:
+        managed = request.getfixturevalue("quota_stack")[0].managed
+    else:
+        yield
+        return
+    monkeypatch.setattr(
+        registry.ManagedInstaller, "from_link", classmethod(lambda _cls, _link, _names: root_like_installer(managed))
+    )
+    yield

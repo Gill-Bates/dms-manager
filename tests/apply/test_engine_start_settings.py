@@ -19,12 +19,26 @@ from typing import Any
 
 import pytest
 
+from app.adapters.base import OperationCall, OperationResult
+from app.adapters.contract import VersionResult
 from app.adapters.simulated import SimulatedDmsAdapter
+from app.adapters.v17 import executor_start
+from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
 from app.apply.engine import ApplyEngine
 from app.apply.model import ApplyBusyError, ApplyConfirmation, ApplyOutcome, ExecutionPlan
+from app.config.volume import ManagedVolume
 from app.db.sqlite.repositories import StartGenerationRepository
 from app.services.staging import STATUS_FAILED, STATUS_PARTIAL, STATUS_SUCCEEDED
-from tests.apply.support import FaultyAdapter, FlakyAudit, SimulatedCrashError, World, WorldOptions, build_world
+from tests.apply.support import (
+    FaultyAdapter,
+    FlakyAudit,
+    SimulatedCrashError,
+    World,
+    WorldOptions,
+    build_world,
+    confirmation_of,
+)
+from tests.executor_world import ExecutorWorld, executor_module
 from tests.services.doubles import ADMIN
 
 SIZE = "mail.message_size_limit"
@@ -96,18 +110,10 @@ def test_a_failure_in_t5_leaves_the_written_file_but_no_generation_and_no_succes
     flaky = FlakyAudit(prepared.database, lambda event: event.action == "apply.finalize")
     engine = ApplyEngine(replace(prepared.dependencies, audit=flaky), prepared.options)
     change_set = prepared.stage({SIZE: NEW_SIZE})
-    package = engine.prepare(ADMIN, change_set)
-    assert package.plan is not None
-    confirmation = ApplyConfirmation(
-        content_digest=package.change_set.content_digest,
-        base_revision=package.change_set.base_revision,
-        plan_id=package.plan.plan_id,
-        risk_acknowledged=True,
-    )
+    confirmation = confirmation_of(engine.prepare(ADMIN, change_set), risk=True)
 
     outcome = engine.apply(ADMIN, change_set, confirmation)
 
-    assert outcome.status != STATUS_SUCCEEDED
     assert outcome.status == STATUS_PARTIAL
     assert adapter.state.start_values[SIZE_FILE] == str(NEW_SIZE)
     assert generations(prepared, change_set) == []
@@ -246,17 +252,16 @@ def test_a_change_between_planning_and_writing_ends_in_external_change_without_a
     assert generations(prepared, change_set) == []
 
 
-def test_a_recreate_between_two_files_sees_a_prefix_and_no_observation_of_the_write_counts() -> None:
+def test_an_observation_between_two_files_sees_a_prefix_and_no_observation_of_the_write_counts() -> None:
     prepared, adapter = start_world({SIZE_FILE: OLD_SIZE})
     change_set, _plan, confirmation = stage_and_review(prepared, {SIZE: NEW_SIZE, GREYLIST: True})
     seen: list[tuple[Any, Any]] = []
 
-    def recreate_in_between(_key: str) -> None:
+    def observe_in_between(_key: str) -> None:
         prepared.clock.advance(STEP)
-        adapter.inner.recreate()
         seen.append((adapter.state.running[SIZE], adapter.state.running[GREYLIST]))
 
-    adapter.inner.start.after_file_written = recreate_in_between
+    adapter.inner.start.after_file_written = observe_in_between
 
     outcome = prepared.engine.apply(ADMIN, change_set, confirmation)
 
@@ -294,3 +299,61 @@ def test_a_dependency_missing_in_the_baseline_is_met_by_the_written_value_not_by
     adapter.state.wizard_files["ENABLE_RSPAMD"] = "0"
     off = prepared.engine.prepare(ADMIN, prepared.stage({GREYLIST: True}))
     assert [f.code for f in off.preflight.findings] == ["dependency_violated"]
+
+
+class _ExecutorWrites(FaultyAdapter):
+    """The simulated world, but start values are written and restored by the real executor adapter."""
+
+    def __init__(self, inner: SimulatedDmsAdapter, executor_adapter: executor_start.ExecutorAdapterV17) -> None:
+        super().__init__(inner)
+        self.executor_adapter = executor_adapter
+
+    def run_operation(self, call: OperationCall) -> OperationResult:
+        if call.operation in {"write-start-settings", "restore-start-settings"}:
+            return self.executor_adapter.run_operation(call)
+        return super().run_operation(call)
+
+
+def test_a_wrapper_that_exits_zero_with_a_measured_deviation_leaves_the_change_set_failed(
+    executor_world: ExecutorWorld,
+) -> None:
+    fs = executor_world.root / "fs"
+    (fs / "etc").mkdir(parents=True)
+    (fs / "etc" / "group").write_text("clamav:x:110:\n")
+    executor_world.executor.monitor = executor_module.Monitor(root=fs)
+    executor_world.paths.setup_marker.write_text("")
+    (executor_world.paths.active / "ENABLE_CLAMAV").write_text("0")
+    (executor_world.paths.active / "ENABLE_CLAMAV").chmod(0o644)
+
+    class StrayWrappers:
+        def __init__(self) -> None:
+            self.calls: list[str] = []
+
+        def run(self, name: str) -> object:
+            self.calls.append(name)
+            (fs / "etc" / "postfix").mkdir(exist_ok=True)
+            (fs / "etc" / "postfix" / "main.cf").write_text("mydestination =\n")
+            return executor_module.WrapperRun(0, "")
+
+    wrappers = StrayWrappers()
+    executor_world.executor.wrappers = wrappers
+    volume = ManagedVolume(
+        executor_world.paths.managed_dir, tuple(f"{START_VALUE_DIR}/{name}" for name in MANAGED_START_VARIABLES)
+    )
+    confirmed = VersionResult(version="17.0.0", confirmed=True)
+    real = executor_start.ExecutorAdapterV17(volume, version=lambda: confirmed, link=executor_world.link)
+    adapter = _ExecutorWrites(SimulatedDmsAdapter(), real)
+    adapter.state.start_values["ENABLE_CLAMAV"] = "0"
+    prepared = build_world(adapter, WorldOptions())
+    prepared.initialize()
+    change_set, _plan, confirmation = stage_and_review(prepared, {"services.clamav.enabled": True})
+
+    outcome = prepared.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == STATUS_FAILED
+    [step] = outcome.steps
+    assert step.status == "failed"
+    assert "deviations: unexpected change of /etc/postfix/main.cf" in (step.message or "")
+    assert wrappers.calls == ["clamav-on", "clamav-off"]
+    assert (executor_world.paths.active / "ENABLE_CLAMAV").read_text() == "0"
+    assert generations(prepared, change_set) == []

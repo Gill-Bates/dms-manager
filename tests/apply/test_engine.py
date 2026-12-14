@@ -21,12 +21,13 @@ import pytest
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
-from app.adapters.base import Availability
+from app.adapters.base import Availability, OperationResult
 from app.adapters.capability_matrix import FunctionSupport
-from app.adapters.contract import OPERATIONS, VersionResult
+from app.adapters.contract import OPERATIONS, OperationStatus, VersionResult
 from app.adapters.simulated import SimulatedDmsAdapter, SimulationOptions
 from app.apply.engine import ApplyEngine, ApplyOptions
 from app.apply.model import (
+    CODE_UNMANAGED,
     STEP_DONE,
     STEP_FAILED,
     ApplyBusyError,
@@ -37,7 +38,7 @@ from app.apply.model import (
 )
 from app.auth.roles import Role
 from app.db.sqlite.connection import Database
-from app.db.sqlite.repositories import ExecutionJournalRepository, SettingsRepository
+from app.db.sqlite.repositories import ChangeSetRepository, ExecutionJournalRepository, SettingsRepository
 from app.db.sqlite.schema import initialize_schema
 from app.schemas.capabilities import Capability
 from app.schemas.domain import AliasKind, ObservationState, SettingValue
@@ -52,6 +53,7 @@ from tests.apply.support import (
     World,
     WorldOptions,
     build_world,
+    confirmation_of,
 )
 from tests.services.doubles import ADMIN, seed_alias
 
@@ -125,13 +127,7 @@ def test_prepare_announces_only_a_status_transition() -> None:
 
 def confirmation_for(engine: ApplyEngine, change_set: int) -> ApplyConfirmation:
     """Prepare with this engine and confirm what it showed."""
-    package = engine.prepare(ADMIN, change_set)
-    assert package.plan is not None, package.preflight
-    return ApplyConfirmation(
-        content_digest=package.change_set.content_digest,
-        base_revision=package.change_set.base_revision,
-        plan_id=package.plan.plan_id,
-    )
+    return confirmation_of(engine.prepare(ADMIN, change_set))
 
 
 def revert_alias_after_apply(adapter: FaultyAdapter) -> None:
@@ -152,19 +148,18 @@ def faulty_world(**options: Any) -> tuple[World, FaultyAdapter]:
 
 
 @EXAMPLES
-@given(steps=st.lists(st.sampled_from(["apply", "fail", "adopt", "export"]), max_size=6))
-@pytest.mark.usefixtures("legacy_container_recreate")
+@given(steps=st.lists(st.sampled_from(["apply", "fail", "adopt", "start"]), max_size=6))
 def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_verified_applies_create_one(
     steps: list[str],
 ) -> None:
     world, adapter = faulty_world(management_backup=lambda: None)
     expected_origins = ["bootstrap"]
-    awaiting: int | None = None
     for number, step in enumerate(steps, start=1):
         before = world.snapshots()
         quota = 100 + number
-        if step == "apply":
-            outcome = world.apply({QUOTA_ANNA: quota})
+        if step in {"apply", "start"}:
+            changes = {QUOTA_ANNA: quota} if step == "apply" else {"mail.message_size_limit": 5_000_000 + number}
+            outcome = world.apply(changes, risk=step == "start")
             assert outcome.status == "succeeded"
             expected_origins.append("apply")
             assert world.snapshots()[-1]["change_set_id"] == outcome.change_set_id
@@ -174,18 +169,11 @@ def test_property_5_snapshots_stay_unchanged_and_only_confirmed_takeovers_and_ve
             outcome = world.apply({QUOTA_BOB: quota})
             adapter.fail.clear()
             assert outcome.status == "failed"
-        elif step == "adopt":
+        else:
             adapter.state.mailboxes["anna@example.org"]["quota_bytes"] = quota
             preview = world.drift.preview_baseline(ADMIN)
             world.drift.adopt_actual_state(ADMIN, preview.digest)
             expected_origins.append("adopt")
-        else:
-            if awaiting is not None:
-                # A change set still awaiting its external apply would conflict over the same setting.
-                world.staging.transition(ADMIN, awaiting, "discarded")
-            outcome = world.apply({"services.fail2ban.enabled": bool(number % 2)}, risk=True)
-            assert outcome.status == "awaiting_external_apply"
-            awaiting = outcome.change_set_id
         after = world.snapshots()
         assert after[: len(before)] == before
         assert [row["origin"] for row in after] == expected_origins
@@ -224,6 +212,35 @@ def test_a_confirmed_apply_executes_verifies_journals_and_creates_exactly_one_sn
     assert payload[QUOTA_ANNA] == NEW_QUOTA
     assert payload["mailbox.carl@example.org.exists"] is True
     assert world.status(change_set) == "succeeded"
+
+
+def test_a_mailbox_left_without_its_quota_fails_the_apply_with_the_reason(world: World) -> None:
+    message = "mailbox carl@example.org exists without its quota limit; set the limit or delete the mailbox"
+
+    original = world.adapter.run_operation
+
+    def fail_create(call: Any) -> OperationResult:
+        if call.operation != "create-mailbox":
+            return original(call)
+        return OperationResult(
+            operation=call.operation,
+            status=OperationStatus.FAILED,
+            duration_ms=0,
+            message=message,
+            technical_error="unexpected_response",
+            simulated=True,
+        )
+
+    world.adapter.run_operation = fail_create  # type: ignore[method-assign]
+    change_set = world.stage({"mailbox.carl@example.org.exists": True}, {"carl@example.org": PHRASE})
+    _, confirmation = world.review(change_set)
+
+    outcome = world.engine.apply(ADMIN, change_set, confirmation)
+
+    assert outcome.status == "failed"
+    assert [step.status for step in outcome.steps] == [STEP_FAILED]
+    assert message in str(outcome.steps[0].message)
+    assert world.status(change_set) == "failed"
 
 
 def test_a_retention_only_change_set_has_no_dms_step_and_stores_the_manager_setting(world: World) -> None:
@@ -931,6 +948,20 @@ def test_a_step_that_never_ran_is_not_compensated_even_if_the_alias_now_exists()
     assert adapter.state.aliases[(AliasKind.ADDRESS.value, "sales@example.org")] == ["bob@example.org"]
 
 
+def test_a_stored_unknown_key_is_rejected_as_unmanaged_instead_of_aborting_the_preparation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prepared, _ = faulty_world()
+    change_set = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
+    view = prepared.staging.get_change_set(ADMIN, change_set)
+    ChangeSetRepository(prepared.database).add_item(change_set, "no.such.setting", 1, 2, "live_reload")
+    # The staging view cannot render a foreign key; the assessment under test is the engine's own.
+    monkeypatch.setattr(prepared.staging, "get_change_set", lambda _actor, _id: view)
+    package = prepared.engine.prepare(ADMIN, change_set)
+    assert (package.ready, package.plan) == (False, None)
+    assert CODE_UNMANAGED in package.preflight.codes()
+
+
 def test_a_value_that_became_unknown_is_a_conflict_not_an_overwrite(monkeypatch: pytest.MonkeyPatch) -> None:
     prepared, adapter = faulty_world()
     assert prepared.apply({QUOTA_ANNA: NEW_QUOTA}).status == "succeeded"
@@ -1163,10 +1194,9 @@ def test_an_audit_failure_while_finalizing_leaves_no_snapshot_and_an_interrupted
     assert prepared.database.query_one("SELECT state FROM apply_runs")["state"] == "interrupted"
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
 def test_an_unreadable_mail_inventory_blocks_only_change_sets_with_mail_objects() -> None:
     prepared, adapter = faulty_world()
-    settings_only = prepared.stage({"services.fail2ban.enabled": False})
+    settings_only = prepared.stage({"mail.message_size_limit": 5_000_000})
     mail_objects = prepared.stage({QUOTA_ANNA: NEW_QUOTA})
     adapter.fail.add("list-mailboxes")
 

@@ -3,15 +3,14 @@
 // Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 //
 
-// The specs' `test`: every page of the context records uncaught page errors, console errors, CSP violations,
-// crashes, HTTP 4xx/5xx responses and failed requests, and the test fails at teardown when any occurred.
-// A deliberate negative case declares exactly what it provokes through the `allow` fixture.
-// `newContext` gives a manually created context the same diagnostics; `isolatedTest` gives each worker its own server and session.
+// The specs' `test`: every page of the context records uncaught page errors, console errors, CSP violations, crashes, HTTP 4xx/5xx responses and failed requests, and the test fails at teardown when any occurred;
+// a deliberate negative case declares what it provokes through `allow`. `newContext` gives a manual context the same diagnostics; `isolatedTest` gives each worker its own server and session.
 import { spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:net";
 import { test as base } from "@playwright/test";
 import { expect } from "@playwright/test";
-import { resetServerState, serverEnv, signIn, useOwnServer } from "./support.mjs";
+import { resetRateLimits, resetServerState, serverEnv, signIn, useOwnServer } from "./support.mjs";
 export { expect };
 
 const REPORT = "__dmsReportCsp";
@@ -57,44 +56,69 @@ function attachPage(page, state, scope, browserName) {
 			if (Number.isFinite(observedAt) && observedAt <= pagehideTime) closedByPagehide.add(stream);
 		}
 	});
-	// Engines differ in whether the abort or the navigation request is reported first, so an abort waits for a navigation that began after its request.
+	// Firefox and WebKit may report the abort before the navigation request, so such an abort waits for a navigation that follows it with no other page event between.
+	// Chromium reports the navigation first: an abort it reports without a prior navigation is a real failure.
+	let activity = 0;
+	// A request issued while the main frame's navigation is under way is cancelled by its commit, whichever event comes first.
+	let navigating = false;
 	const navigated = () => {
 		navigation.count += 1;
-		state.pending = state.pending.filter((entry) => !(entry.navigation === navigation && navigation.count > entry.startedAt));
+		state.pending = state.pending.filter((entry) => !(entry.navigation === navigation && navigation.count > entry.startedAt && entry.activity === activity));
 	};
 	page.on("request", guard((request) => {
-		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigated();
-		else {
+		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+			navigated();
+			navigating = true;
+		} else {
+			activity += 1;
 			if (request.method() === "GET" && new URL(request.url()).pathname === "/ui/events") {
 				const observedAt = Date.now();
 				streams.add(request);
 				streamObservedAt.set(request, observedAt);
 				if (pagehideTimes.some((pagehideTime) => observedAt <= pagehideTime)) closedByPagehide.add(request);
 			}
-			if (request.method() === "GET" && NAVIGATION_ABORTABLE_PATHS.has(new URL(request.url()).pathname)) startedAt.set(request, navigation.count);
+			if (request.method() === "GET" && NAVIGATION_ABORTABLE_PATHS.has(new URL(request.url()).pathname)) startedAt.set(request, navigating ? navigation.count - 1 : navigation.count);
 		}
 	}));
 	page.on("framenavigated", guard((frame) => {
-		if (frame === page.mainFrame()) navigated();
+		if (frame !== page.mainFrame()) return;
+		navigated();
+		navigating = false;
 	}));
-	page.on("pageerror", guard((error) => state.problems.push(`pageerror: ${error.message}`)));
+	page.on("pageerror", guard((error) => {
+		activity += 1;
+		state.problems.push(`pageerror: ${error.message}`);
+	}));
 	page.on("crash", guard(() => state.problems.push(`crash: ${page.url()}`)));
 	page.on("console", guard((message) => {
+		activity += 1;
 		const text = message.text();
 		if (message.type() !== "error" || RESOURCE_LOG.test(text)) return;
 		if (state.consoles.some((rule) => rule.active && rule.pattern.test(text) && text.includes(rule.urlPart))) return;
 		state.problems.push(`console: ${text}`);
 	}));
 	page.on("response", guard((response) => {
+		activity += 1;
 		const status = response.status();
 		const url = response.url();
-		if (status < 400 || state.statuses.some((rule) => rule.status === status && url.includes(rule.urlPart))) return;
-		state.problems.push(`http ${status}: ${response.request().method()} ${url}`);
+		if (status < 400) return;
+		const method = response.request().method();
+		const rule = state.statuses.find((candidate) => candidate.status === status && url.includes(candidate.urlPart) && (!candidate.method || candidate.method === method) && (candidate.count === undefined || candidate.hits < candidate.count));
+		if (rule) {
+			rule.hits += 1;
+			return;
+		}
+		state.problems.push(`http ${status}: ${method} ${url}`);
 	}));
-	page.on("requestfinished", guard((request) => streams.delete(request)));
+	page.on("requestfinished", guard((request) => {
+		activity += 1;
+		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigating = false;
+		streams.delete(request);
+	}));
 	page.on("requestfailed", guard((request) => {
 		const url = request.url();
 		const errorText = request.failure()?.errorText ?? "unknown";
+		if (request.isNavigationRequest() && request.frame() === page.mainFrame()) navigating = false;
 		streams.delete(request);
 		const path = new URL(url).pathname;
 		if (browserName === "chromium" && errorText === "net::ERR_ABORTED" && closedByPagehide.has(request)) return;
@@ -109,10 +133,15 @@ function attachPage(page, state, scope, browserName) {
 		// Only an abort caused by a main-frame navigation is tolerated (DMS-EX-003); every other failure at this path is reported.
 		if (ABORT_TEXTS.has(errorText) && startedAt.has(request)) {
 			if (navigation.count <= startedAt.get(request)) {
-				state.pending.push({ navigation, startedAt: startedAt.get(request), problem: `request failed: ${request.method()} ${url} (${errorText})` });
+				// A test that names the URL with allow.requestFailure expects this abort, for example a deliberate server restart.
+				if (state.failures.some((urlPart) => url.includes(urlPart))) return;
+				const problem = `request failed: ${request.method()} ${url} (${errorText})`;
+				if (browserName === "chromium") state.problems.push(problem);
+				else state.pending.push({ navigation, startedAt: startedAt.get(request), activity, problem });
 			}
 			return;
 		}
+		activity += 1;
 		if (state.failures.some((urlPart) => url.includes(urlPart))) return;
 		state.problems.push(`request failed: ${request.method()} ${url} (${errorText})`);
 	}));
@@ -146,18 +175,8 @@ async function instrument(context, diagnostics, browserName) {
 	context.on("page", (page) => attachPage(page, diagnostics, scope, browserName));
 	for (const page of context.pages()) attachPage(page, diagnostics, scope, browserName);
 }
-export const test = base.extend({
-	// A spec that changes server state declares `test.use({ pristine: true })`: every test then starts from the baseline of the server.
-	pristine: [false, { option: true }],
-	resetState: [async ({ pristine, request }, use) => {
-		if (pristine) await resetServerState(request);
-		await use();
-	}, { auto: true }],
-	// The specs share one in-memory server per engine and change its state (queue, quota, services, accounts), so they run one after another.
-	serialRun: [async ({ browserName }, use, testInfo) => {
-		if (testInfo.config.workers !== 1) throw new Error(`The browser specs change shared server state and need --workers=1 (got ${testInfo.config.workers}, ${browserName})`);
-		await use();
-	}, { auto: true }],
+// The diagnostics alone, for the sign-in setup that runs in the shared worker pool and must not need the single-worker rule.
+export const diagnosticsTest = base.extend({
 	// `problems` is readable so the fixture's own negative specs can assert the reason, then call `drain()`.
 	diagnostics: async ({ browserName }, use) => {
 		const state = {
@@ -172,11 +191,18 @@ export const test = base.extend({
 		};
 		await use(state);
 		state.problems.push(...state.pending.splice(0).map((entry) => entry.problem));
+		for (const rule of state.statuses) {
+			const label = `allow.status(${rule.status}, ${rule.urlPart}${rule.method ? `, ${rule.method}` : ""})`;
+			// A rule with an expected count is exact; a rule without one only has to be used once, and an unused one is reported, not failed.
+			if (rule.count !== undefined && rule.hits !== rule.count) state.problems.push(`${label} expected ${rule.count} response(s), saw ${rule.hits}`);
+			else if (rule.count === undefined && rule.hits === 0) base.info().annotations.push({ type: "allow unused", description: label });
+		}
 		if (state.problems.length) throw new Error(`Unexpected browser diagnostics (${browserName}):\n${state.problems.join("\n")}`);
 	},
 	allow: async ({ diagnostics }, use) => {
 		await use({
-			status: (status, urlPart) => diagnostics.statuses.push({ status, urlPart: requireUrlPart(urlPart) }),
+			// `method` narrows the rule to one HTTP method; `count` makes it exact: more responses than that are unexpected, fewer fail the teardown.
+			status: (status, urlPart, { method, count } = {}) => diagnostics.statuses.push({ status, urlPart: requireUrlPart(urlPart), method, count, hits: 0 }),
 			requestFailure: (urlPart) => diagnostics.failures.push(requireUrlPart(urlPart)),
 			// DMS-EX-004: one exact console error that names `urlPart`, tolerated only until the returned window is ended.
 			console: (pattern, urlPart) => {
@@ -203,24 +229,51 @@ export const test = base.extend({
 		await Promise.all(created.map((context) => context.close()));
 	},
 });
-const freePort = () => new Promise((resolve, reject) => {
-	const probe = createServer();
-	probe.once("error", reject);
-	probe.listen(0, "127.0.0.1", () => {
-		const { port } = probe.address();
-		probe.close(() => resolve(port));
-	});
+export const test = diagnosticsTest.extend({
+	// A spec that changes server state declares `test.use({ pristine: true })`: every test then starts from the baseline of the server.
+	pristine: [false, { option: true }],
+	resetState: [async ({ pristine, request }, use) => {
+		if (pristine) await resetServerState(request);
+		await use();
+	}, { auto: true }],
+	// Every test starts with fresh request budgets; the budgets are per client, so a count left by an earlier test would otherwise show up as a 429.
+	resetLimits: [async ({ request }, use) => {
+		await resetRateLimits(request);
+		await use();
+	}, { auto: true }],
+	// The specs share one in-memory server per engine and change its state (queue, quota, services, accounts), so they run one after another.
+	serialRun: [async ({ browserName }, use, testInfo) => {
+		if (testInfo.config.workers !== 1) throw new Error(`The browser specs change shared server state and need --workers=1 (got ${testInfo.config.workers}, ${browserName})`);
+		await use();
+	}, { auto: true }],
 });
+/** Reserves `count` distinct free ports: every probe stays open until all are known, so no two calls can return the same port. */
+const freePorts = async (count) => {
+	const probes = [];
+	try {
+		for (let index = 0; index < count; index += 1) {
+			probes.push(await new Promise((resolve, reject) => {
+				const probe = createServer();
+				probe.once("error", reject);
+				probe.listen(0, "127.0.0.1", () => resolve(probe));
+			}));
+		}
+		return probes.map((probe) => probe.address().port);
+	} finally {
+		await Promise.all(probes.map((probe) => new Promise((resolve) => probe.close(resolve))));
+	}
+};
 const READY_TIMEOUT_MS = 60_000;
 const STOP_TIMEOUT_MS = 5_000;
 /** Starts a test server on free ports with its own in-memory state; the log tail explains a failed start. */
-async function startOwnServer() {
-	const port = await freePort();
-	const controlPort = await freePort();
+export async function startOwnServer() {
+	const [port, controlPort] = await freePorts(2);
 	const server = { port, controlPort, baseUrl: `http://127.0.0.1:${port}`, controlUrl: `http://127.0.0.1:${controlPort}` };
 	let log = "";
+	// The freed ports may be taken by another process before the server binds them; the token proves the answering server is this one.
+	const token = randomUUID();
 	const child = spawn("uv", ["run", "--no-sync", "python", "tests/layout/browser/server.py"], {
-		env: { ...process.env, ...serverEnv(server) },
+		env: { ...process.env, ...serverEnv(server), DMS_MANAGER_E2E_SERVER_TOKEN: token },
 		detached: true,
 		stdio: ["ignore", "pipe", "pipe"],
 	});
@@ -244,7 +297,8 @@ async function startOwnServer() {
 	const gone = exited.then(() => {
 		throw new Error(`The worker's test server ended before it served /health:\n${log}`);
 	});
-	const serving = expect.poll(async () => (await fetch(`${server.baseUrl}/health`).catch(() => null))?.status ?? 0, { timeout: READY_TIMEOUT_MS }).toBe(200);
+	const identity = async () => (await (await fetch(`${server.controlUrl}/external/identity`).catch(() => null))?.json().catch(() => null))?.token;
+	const serving = expect.poll(async () => ((await fetch(`${server.baseUrl}/health`).catch(() => null))?.status === 200 && (await identity()) === token ? 200 : 0), { timeout: READY_TIMEOUT_MS }).toBe(200);
 	try {
 		await Promise.race([serving, gone, spawnFailed]);
 	} catch (error) {
@@ -281,9 +335,11 @@ export const isolatedTest = test.extend({
 	baseURL: async ({ ownServer }, use) => use(ownServer.baseUrl),
 	storageState: async ({ ownServer }, use) => use(ownServer.session),
 	// Resolves the control port and the CSRF origin of the helpers in support.mjs to this worker's server.
-	boundServer: [async ({ ownServer }, use, testInfo) => {
+	boundServer: [async ({ ownServer, request }, use, testInfo) => {
 		testInfo.annotations.push({ type: "worker server", description: `worker ${testInfo.parallelIndex} on ${ownServer.baseUrl}` });
 		useOwnServer(ownServer);
+		// The reset of `test` may run before the binding and reach the engine server, so this worker's server gets its own.
+		await resetRateLimits(request);
 		await use();
 		useOwnServer(null);
 	}, { auto: true }],

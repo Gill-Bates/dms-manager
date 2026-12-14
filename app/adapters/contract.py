@@ -46,7 +46,6 @@ from app.settings.registry import ApplyClass, SettingsRegistry, UnknownSettingEr
 
 SCHEMA_VERSION = 1
 MIN_DMS_VERSION = "17"
-OPERATION_EXPORT_DEPLOYMENT = "export-deployment"
 OPERATION_WRITE_START_SETTINGS = "write-start-settings"
 OPERATION_READ_START_SETTINGS = "read-start-settings"
 
@@ -194,10 +193,6 @@ class TrainParams(Params):
     verdict: str = Field(pattern=r"^(spam|ham)$")
 
 
-class ExportDeploymentParams(Params):
-    settings: dict[str, bool | int | str | list[str]] = Field(min_length=1, max_length=200, description="Logical_Keys")
-
-
 class ResetMarker(Params):
     """A start setting value of ``{"reset": true}``: remove the value so the mail server applies its own default."""
 
@@ -205,7 +200,7 @@ class ResetMarker(Params):
 
 
 class WriteStartSettingsParams(Params):
-    settings: dict[str, bool | int | str | ResetMarker] = Field(
+    settings: dict[str, bool | int | str | list[str] | ResetMarker] = Field(
         min_length=1, max_length=50, description="Logical_Key to target value or reset"
     )
     expected_before: dict[str, str | None] = Field(
@@ -433,10 +428,6 @@ class Acknowledged(BaseModel):
     """Result of a changing operation without payload."""
 
     applied: bool
-
-
-class ExportBundle(BaseModel):
-    reference: str = Field(description="Reference to the generated and validated export")
 
 
 class OperationDefinition(BaseModel):
@@ -684,17 +675,6 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         idempotent=True,
     ),
     _change(
-        name=OPERATION_EXPORT_DEPLOYMENT,
-        semantics="Generate and validate a deployment export for settings that need a container recreate.",
-        parameters=ExportDeploymentParams,
-        result=ExportBundle,
-        capabilities=[Capability.DEPLOYMENT_EXPORT],
-        functional_errors=["setting_not_managed", "dependency_violated"],
-        security=[*_WRITE_SECURITY, "changes only settings listed in the Settings_Registry"],
-        apply_class=ApplyClass.CONTAINER_RECREATE,
-        idempotent=True,
-    ),
-    _change(
         name=OPERATION_WRITE_START_SETTINGS,
         semantics="Store or remove the value files of start settings in the given order, compared with the state "
         "observed before. A failed write restores the files it changed where their state proves them to be its own "
@@ -708,7 +688,7 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
             "changes only the managed start settings of the Settings_Registry",
             "values are validated against the registry and the shell-safe character set before any write",
         ],
-        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
         idempotent=False,
         compensating_actions=[
             {
@@ -732,7 +712,7 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
             "changes only the managed start settings of the Settings_Registry",
             "runs only inside the change set of the Apply that wrote the values, never from a client request",
         ],
-        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
         idempotent=True,
     ),
     _read(

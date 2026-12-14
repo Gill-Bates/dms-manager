@@ -33,7 +33,7 @@ from app.adapters.capability_matrix import (
     evaluate,
 )
 from app.db.sqlite.repositories import CapabilityRepository
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 from app.schemas.capabilities import Capability
 
 logger = logging.getLogger(__name__)

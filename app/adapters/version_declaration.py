@@ -31,7 +31,7 @@ from pathlib import Path
 
 from app.adapters import net_connect
 from app.adapters.contract import VersionResult
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 
 VERSION_ENV = "DMS_MANAGER_DMS_VERSION"
 DIGEST_ENV = "DMS_MANAGER_DMS_IMAGE_DIGEST"

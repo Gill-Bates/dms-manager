@@ -1,0 +1,101 @@
+#!/usr/bin/env bash
+# Purpose: converge Rspamd greylisting, auto learning, check_authenticated and move-to-Junk to the active value files.
+# Input: no arguments, root only. Output: log lines on stderr; exit 0 only when every step and the service state succeeded.
+
+DMS_WRAPPER="rspamd wrapper"
+RSPAMD_PRISTINE=/opt/dms-image/pristine/tree
+RSPAMD_CONTROLLER_PORT=11334
+SIEVE_PIPE_DIR=/usr/lib/dovecot/sieve-pipe
+SIEVE_AFTER_DIR=/usr/lib/dovecot/sieve-global/after
+SIEVE_CONF=/etc/dovecot/conf.d/90-sieve.conf
+IMAP_CONF=/etc/dovecot/conf.d/20-imap.conf
+GREYLIST_CONF=/etc/rspamd/local.d/greylist.conf
+SETTINGS_CONF=/etc/rspamd/local.d/settings.conf
+
+# Drops the top-level blocks that DMS appends for learning and move-to-Junk, and the comment line of the latter.
+# shellcheck disable=SC2016
+SIEVE_BLOCK_FILTER='
+function flush_held() { printf "%s", held; held = "" }
+inblock {
+  block = block $0 "\n"
+  if ($0 ~ /^}/) {
+    inblock = 0
+    if (block ~ /sieve_script (learn_spam|learn_ham|spam_to_junk) \{/) { held = "" } else { flush_held(); printf "%s", block }
+    block = ""
+  }
+  next
+}
+$0 ~ /^[ \t]*$/ { held = held $0 "\n"; next }
+$0 == "# Moves e-mails marked with spam headers into Junk" { held = ""; next }
+$0 ~ /^[^ \t#].*\{[ \t]*$/ { inblock = 1; block = $0 "\n"; next }
+{ flush_held(); print }
+END { if (inblock) { flush_held(); printf "%s", block } }
+'
+
+# shellcheck source=./dms-common.sh
+source "${BASH_SOURCE[0]%/*}/dms-common.sh" || exit 1
+dms_source /usr/local/bin/setup.d/security/misc.sh
+dms_source /usr/local/bin/setup.d/security/rspamd.sh
+
+# DMS edits these files in place, so the image copy is the only way back to the neutral state (ADR-005 HD3).
+function rspamd_restore_file() {
+  local SOURCE="${RSPAMD_PRISTINE}${1}"
+  [[ -f ${SOURCE} ]] || dms_fail "the pristine copy of ${1} is missing"
+  if [[ -e ${1} ]]; then
+    cat "${SOURCE}" >"${1}"
+  else
+    install -m 0644 "${SOURCE}" "${1}"
+  fi
+}
+
+function rspamd_pristine_imap_sieve() {
+  local VALUE
+  VALUE=$(sed -n -E 's|^ *imap_sieve = *(.*)$|\1|p' "${RSPAMD_PRISTINE}${IMAP_CONF}" 2>/dev/null | head -n 1)
+  [[ ${VALUE} =~ ^(yes|no)$ ]] || VALUE=no
+  echo "${VALUE}"
+}
+
+function rspamd_neutralise() {
+  local RESULT
+  RESULT=$(awk "${SIEVE_BLOCK_FILTER}" "${SIEVE_CONF}") || dms_fail "cannot filter ${SIEVE_CONF}"
+  printf '%s\n' "${RESULT}" >"${SIEVE_CONF}"
+  sed -i -E "s|^( *imap_sieve =).*|\1 $(rspamd_pristine_imap_sieve)|" "${IMAP_CONF}"
+  rm -f "${SIEVE_PIPE_DIR}"/learn-{spam,ham}.{sieve,svbin} "${SIEVE_AFTER_DIR}"/70-spam_to_junk.{sieve,svbin}
+  [[ ! -L ${SIEVE_PIPE_DIR}/rspamc ]] || rm -f "${SIEVE_PIPE_DIR}/rspamc"
+  if [[ ${ENABLE_RSPAMD} -eq 1 ]]; then
+    rspamd_restore_file "${GREYLIST_CONF}"
+    rspamd_restore_file "${SETTINGS_CONF}"
+  fi
+}
+
+function rspamd_apply_values() {
+  _setup_spam_to_junk || dms_fail "_setup_spam_to_junk failed"
+  if [[ ${ENABLE_RSPAMD} -eq 1 ]]; then
+    _rspamd_get_envs
+    __rspamd__setup_learning || dms_fail "__rspamd__setup_learning failed"
+    __rspamd__setup_greylisting || dms_fail "__rspamd__setup_greylisting failed"
+    __rspamd__setup_check_authenticated || dms_fail "__rspamd__setup_check_authenticated failed"
+  fi
+  # Same two lines as `_setup_post`: a `.svbin` must be newer than its `.sieve` source.
+  find /usr/lib/dovecot/ -iname '*.sieve' -exec touch -d '2 seconds ago' {} +
+  find /usr/lib/dovecot/ -iname '*.svbin' -exec touch -d '1 seconds ago' {} +
+}
+
+function main() {
+  [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
+  dms_load
+  # Before the first DMS start its own setup carries the values; calling the setup functions now would apply them twice.
+  [[ -e /CONTAINER_START ]] || { echo "${DMS_WRAPPER}: DMS has not started yet, the first start applies the values" >&2; return 0; }
+  rspamd_neutralise
+  rspamd_apply_values
+  if dms_dms_running; then
+    dovecot reload || dms_fail "dovecot reload failed"
+    if [[ ${ENABLE_RSPAMD} -eq 1 ]]; then
+      dms_control restart rspamd RUNNING
+      dms_wait_port "${RSPAMD_CONTROLLER_PORT}" open 120
+    fi
+  fi
+}
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi

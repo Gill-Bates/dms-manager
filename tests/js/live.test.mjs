@@ -215,6 +215,35 @@ test("the logs and onboarding hints reach their subscribers without a polling ti
 	env.sources[0].emit("onboarding.activation");
 	assert.deepEqual(seen, ["logs.changed", "onboarding.activation"]);
 });
+test("services.updated reaches its subscribers and becomes one coalesced DOM event", async () => {
+	const env = createEnvironment();
+	const client = createLiveClient(env.deps);
+	const seen = [];
+	client.subscribe(["services.updated"], (events) => seen.push(events[0].type));
+	client.start();
+	env.sources[0].emit("services.updated");
+	env.sources[0].emit("services.updated");
+	assert.deepEqual(seen, ["services.updated", "services.updated"]);
+	await env.advance(300);
+	assert.deepEqual(env.dom, ["dms-services-updated"]);
+});
+
+test("after a reconnect the services fragment gets one dms-live-sync and no stale services.updated", async () => {
+	const env = createEnvironment();
+	const client = createLiveClient(env.deps);
+	const seen = [];
+	client.subscribe(["services.updated"], (events) => seen.push(events[0].type));
+	client.start();
+	env.sources[0].emit("system.heartbeat");
+	env.sources[0].fail();
+	await env.advance(1000);
+	env.sources[1].emit("system.heartbeat");
+	env.sources[1].emit("system.heartbeat");
+	await env.advance(300);
+	assert.deepEqual(env.dom, ["dms-live-sync"]);
+	assert.deepEqual(seen, []);
+});
+
 test("without EventSource the client shows the fallback state and does not poll", async () => {
 	const env = createEnvironment({ withEventSource: false });
 	const client = createLiveClient(env.deps);

@@ -70,8 +70,7 @@
       "Adoption": {
         "description": "How far a written Start_Setting is adopted by the running mail server.",
         "enum": [
-          "recreate_pending",
-          "applied_unverified",
+          "unknown",
           "effective"
         ],
         "title": "Adoption",
@@ -100,30 +99,6 @@
             ],
             "title": "Last Written At"
           },
-          "operator_step": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperatorStep"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "recreate_evidence": {
-            "title": "Recreate Evidence",
-            "type": "null"
-          },
-          "reported_recreate": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/ReportedRecreate"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "settings": {
             "additionalProperties": {
               "anyOf": [
@@ -147,9 +122,7 @@
           "writing",
           "settings",
           "differing",
-          "operator_step",
-          "last_written_at",
-          "reported_recreate"
+          "last_written_at"
         ],
         "title": "AdoptionSummary",
         "type": "object"
@@ -192,16 +165,6 @@
             ],
             "title": "Observed At"
           },
-          "operator_step": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/OperatorStep"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "state": {
             "$ref": "#/components/schemas/Adoption"
           },
@@ -218,8 +181,7 @@
           "written_at",
           "observed_at",
           "covers",
-          "note",
-          "operator_step"
+          "note"
         ],
         "title": "AdoptionView",
         "type": "object"
@@ -585,8 +547,6 @@
         "enum": [
           "runtime_change",
           "service_reload",
-          "container_recreate",
-          "mail_server_recreate",
           "mail_server_restart",
           "operational_action",
           "unsupported"
@@ -699,56 +659,6 @@
         ],
         "title": "Availability",
         "type": "string"
-      },
-      "AwaitingView": {
-        "additionalProperties": false,
-        "description": "The display of a Change_Set in AwaitingExternalApply; showing it never changes the status (Requirement 42.15).",
-        "properties": {
-          "change_set_id": {
-            "title": "Change Set Id",
-            "type": "integer"
-          },
-          "drift_outside_export": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Drift Outside Export",
-            "type": "array"
-          },
-          "running_matches_export": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Running Matches Export"
-          },
-          "status": {
-            "title": "Status",
-            "type": "string"
-          },
-          "wait_exceeded": {
-            "title": "Wait Exceeded",
-            "type": "boolean"
-          },
-          "wait_until": {
-            "title": "Wait Until",
-            "type": "string"
-          }
-        },
-        "required": [
-          "change_set_id",
-          "status",
-          "wait_until",
-          "wait_exceeded",
-          "drift_outside_export",
-          "running_matches_export"
-        ],
-        "title": "AwaitingView",
-        "type": "object"
       },
       "BackupCoverageResponse": {
         "description": "App and DMS coverage apart; the recovery coverage is never more than the tested procedures prove.",
@@ -933,7 +843,6 @@
           "log_access",
           "config_state_read",
           "config_change_detection",
-          "deployment_export",
           "deployment_state_read",
           "start_settings"
         ],
@@ -1093,6 +1002,11 @@
               }
             ],
             "title": "Base Revision"
+          },
+          "blocked": {
+            "default": false,
+            "title": "Blocked",
+            "type": "boolean"
           },
           "content_digest": {
             "title": "Content Digest",
@@ -1446,52 +1360,6 @@
           "reason"
         ],
         "title": "DependencyView",
-        "type": "object"
-      },
-      "DeploymentExport": {
-        "additionalProperties": false,
-        "description": "The files and instructions handed to the operator.",
-        "properties": {
-          "compose_service": {
-            "title": "Compose Service",
-            "type": "string"
-          },
-          "compose_text": {
-            "title": "Compose Text",
-            "type": "string"
-          },
-          "env_text": {
-            "title": "Env Text",
-            "type": "string"
-          },
-          "instructions": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Instructions",
-            "type": "array"
-          },
-          "reference": {
-            "title": "Reference",
-            "type": "string"
-          },
-          "variables": {
-            "items": {
-              "$ref": "#/components/schemas/ExportVariable"
-            },
-            "title": "Variables",
-            "type": "array"
-          }
-        },
-        "required": [
-          "reference",
-          "compose_service",
-          "variables",
-          "env_text",
-          "compose_text",
-          "instructions"
-        ],
-        "title": "DeploymentExport",
         "type": "object"
       },
       "DesiredView": {
@@ -2287,47 +2155,6 @@
           }
         },
         "title": "ExportDocument",
-        "type": "object"
-      },
-      "ExportVariable": {
-        "additionalProperties": false,
-        "properties": {
-          "key": {
-            "title": "Key",
-            "type": "string"
-          },
-          "name": {
-            "title": "Name",
-            "type": "string"
-          },
-          "source": {
-            "title": "Source",
-            "type": "string"
-          },
-          "value": {
-            "title": "Value",
-            "type": "string"
-          }
-        },
-        "required": [
-          "key",
-          "name",
-          "value",
-          "source"
-        ],
-        "title": "ExportVariable",
-        "type": "object"
-      },
-      "ExternalApplyBody": {
-        "additionalProperties": false,
-        "properties": {
-          "reported_applied": {
-            "default": false,
-            "title": "Reported Applied",
-            "type": "boolean"
-          }
-        },
-        "title": "ExternalApplyBody",
         "type": "object"
       },
       "Finding": {
@@ -3191,36 +3018,6 @@
         "title": "OperationStatus",
         "type": "string"
       },
-      "OperatorStep": {
-        "additionalProperties": false,
-        "description": "A step the operator runs after the apply; the manager never executes it (Requirement 3.2).",
-        "properties": {
-          "command": {
-            "title": "Command",
-            "type": "string"
-          },
-          "kind": {
-            "title": "Kind",
-            "type": "string"
-          },
-          "note": {
-            "title": "Note",
-            "type": "string"
-          },
-          "working_directory": {
-            "title": "Working Directory",
-            "type": "string"
-          }
-        },
-        "required": [
-          "kind",
-          "working_directory",
-          "command",
-          "note"
-        ],
-        "title": "OperatorStep",
-        "type": "object"
-      },
       "PasswordChange": {
         "additionalProperties": false,
         "properties": {
@@ -3292,16 +3089,6 @@
           "ok": {
             "title": "Ok",
             "type": "boolean"
-          },
-          "split_offer": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SplitOffer"
-              },
-              {
-                "type": "null"
-              }
-            ]
           }
         },
         "required": [
@@ -3327,16 +3114,6 @@
             "title": "Change Set Id",
             "type": "integer"
           },
-          "deployment_export": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/DeploymentExport"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
           "journal_id": {
             "title": "Journal Id",
             "type": "string"
@@ -3345,13 +3122,6 @@
             "default": "",
             "title": "Message",
             "type": "string"
-          },
-          "operator_steps": {
-            "items": {
-              "$ref": "#/components/schemas/OperatorStep"
-            },
-            "title": "Operator Steps",
-            "type": "array"
           },
           "reconciliation_offer": {
             "default": false,
@@ -3464,23 +3234,9 @@
             "title": "Notes",
             "type": "array"
           },
-          "operator_steps": {
-            "items": {
-              "$ref": "#/components/schemas/OperatorStep"
-            },
-            "title": "Operator Steps",
-            "type": "array"
-          },
           "plan_id": {
             "title": "Plan Id",
             "type": "string"
-          },
-          "recreations": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Recreations",
-            "type": "array"
           },
           "requires_management_backup": {
             "title": "Requires Management Backup",
@@ -3517,8 +3273,6 @@
           "steps",
           "apply_classes",
           "affected_components",
-          "recreations",
-          "operator_steps",
           "interruption_expected",
           "requires_management_backup",
           "requires_risk_confirmation",
@@ -3823,29 +3577,28 @@
         "title": "QuotaUsageResponse",
         "type": "object"
       },
-      "ReportedRecreate": {
+      "RecheckResult": {
         "additionalProperties": false,
+        "description": "The outcome of Check again: the change set after re-validation; nothing was applied.",
         "properties": {
-          "actor": {
-            "title": "Actor",
-            "type": "string"
+          "applied": {
+            "default": false,
+            "title": "Applied",
+            "type": "boolean"
           },
-          "note": {
-            "default": "reported by the operator, not proven",
-            "title": "Note",
-            "type": "string"
+          "change_set": {
+            "$ref": "#/components/schemas/ChangeSetView"
           },
-          "reported_at": {
-            "format": "date-time",
-            "title": "Reported At",
-            "type": "string"
+          "valid": {
+            "title": "Valid",
+            "type": "boolean"
           }
         },
         "required": [
-          "actor",
-          "reported_at"
+          "change_set",
+          "valid"
         ],
-        "title": "ReportedRecreate",
+        "title": "RecheckResult",
         "type": "object"
       },
       "RequiredPasswordChange": {
@@ -4427,44 +4180,6 @@
         "title": "SpamStatisticsResponse",
         "type": "object"
       },
-      "SplitOffer": {
-        "additionalProperties": false,
-        "description": "The split offered for a mixed Change_Set (Requirement 43.16, 3.9).",
-        "properties": {
-          "container_recreate_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Container Recreate Keys",
-            "type": "array"
-          },
-          "mail_server_recreate_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Mail Server Recreate Keys",
-            "type": "array"
-          },
-          "message": {
-            "title": "Message",
-            "type": "string"
-          },
-          "other_keys": {
-            "items": {
-              "type": "string"
-            },
-            "title": "Other Keys",
-            "type": "array"
-          }
-        },
-        "required": [
-          "container_recreate_keys",
-          "other_keys",
-          "message"
-        ],
-        "title": "SplitOffer",
-        "type": "object"
-      },
       "StageChange": {
         "additionalProperties": false,
         "description": "Exactly one of `value` and `reset_to_default`; a reset is no `null` value (Requirement 4.7).",
@@ -4899,6 +4614,11 @@
             "title": "Gap",
             "type": "boolean"
           },
+          "mixed": {
+            "default": false,
+            "title": "Mixed",
+            "type": "boolean"
+          },
           "partial": {
             "anyOf": [
               {
@@ -4949,6 +4669,11 @@
           "metric": {
             "title": "Metric",
             "type": "string"
+          },
+          "pending": {
+            "default": false,
+            "title": "Pending",
+            "type": "boolean"
           },
           "points": {
             "items": {
@@ -5398,7 +5123,7 @@
   "info": {
     "description": "Management_API of the DMS Manager. While the simulated adapter answers, every answer that comes from or acts on DMS is marked simulated (field `simulated` and header `X-DMS-Simulated`); answers of a real adapter carry no such mark. Functions without a proven integration path answer 501.",
     "title": "DMS Manager",
-    "version": "0.4.0"
+    "version": "0.5.0"
   },
   "openapi": "3.1.0",
   "paths": {
@@ -6876,7 +6601,7 @@
     },
     "/api/v1/change-sets/{change_set_id}/apply": {
       "post": {
-        "description": "The confirmation names the content digest, base revision and plan of the review; a difference voids it.\n\nAfter a verified apply the answer lists the operator steps; the manager shows them and never runs them.",
+        "description": "The confirmation names the content digest, base revision and plan of the review; a difference voids it.",
         "operationId": "apply_api_v1_change_sets__change_set_id__apply_post",
         "parameters": [
           {
@@ -6970,97 +6695,6 @@
           }
         ],
         "summary": "Confirm and apply a Change_Set",
-        "tags": [
-          "change-sets"
-        ]
-      }
-    },
-    "/api/v1/change-sets/{change_set_id}/awaiting": {
-      "get": {
-        "description": "Shows the wait, drift outside the export and whether the running state matches; the status stays.",
-        "operationId": "awaiting_api_v1_change_sets__change_set_id__awaiting_get",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "change_set_id",
-            "required": true,
-            "schema": {
-              "title": "Change Set Id",
-              "type": "integer"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/AwaitingView"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not authenticated"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Permission, CSRF token or re-authentication missing"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Conflict: duplicate address, stale base revision, busy"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The request violates the schema or a validation rule"
-          },
-          "428": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A required initial password change is pending"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "api_key": []
-          }
-        ],
-        "summary": "State of a Change_Set that waits for an external apply",
         "tags": [
           "change-sets"
         ]
@@ -7652,107 +7286,6 @@
         ]
       }
     },
-    "/api/v1/change-sets/{change_set_id}/external-apply/verify": {
-      "post": {
-        "description": "A match completes the Change_Set; a mismatch changes its status only when the export was reported as applied.",
-        "operationId": "verify_external_api_v1_change_sets__change_set_id__external_apply_verify_post",
-        "parameters": [
-          {
-            "in": "path",
-            "name": "change_set_id",
-            "required": true,
-            "schema": {
-              "title": "Change Set Id",
-              "type": "integer"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ExternalApplyBody"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PublicApplyOutcome"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not authenticated"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Permission, CSRF token or re-authentication missing"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Conflict: duplicate address, stale base revision, busy"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The request violates the schema or a validation rule"
-          },
-          "428": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A required initial password change is pending"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "api_key": []
-          }
-        ],
-        "summary": "Verify an exported change against the running state",
-        "tags": [
-          "change-sets"
-        ]
-      }
-    },
     "/api/v1/change-sets/{change_set_id}/passwords": {
       "post": {
         "description": "Only the target hash is stored; the password itself is neither stored nor shown.",
@@ -7940,6 +7473,97 @@
           }
         ],
         "summary": "Rebase onto the latest revision",
+        "tags": [
+          "change-sets"
+        ]
+      }
+    },
+    "/api/v1/change-sets/{change_set_id}/recheck": {
+      "post": {
+        "description": "Re-validate an open Change_Set against the real state; it never applies and needs a connected DMS.",
+        "operationId": "recheck_api_v1_change_sets__change_set_id__recheck_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "change_set_id",
+            "required": true,
+            "schema": {
+              "title": "Change Set Id",
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecheckResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Check a Change_Set again",
         "tags": [
           "change-sets"
         ]
@@ -10074,7 +9698,7 @@
     },
     "/api/v1/mail-server/adoption": {
       "get": {
-        "description": "Recreate_Pending and Applied_Unverified per key and the operator step; no recreation is ever claimed.",
+        "description": "The adoption state per written start setting.",
         "operationId": "adoption_api_v1_mail_server_adoption_get",
         "responses": {
           "200": {
@@ -10147,86 +9771,6 @@
           }
         ],
         "summary": "Adoption of the written start settings",
-        "tags": [
-          "mail-server"
-        ]
-      }
-    },
-    "/api/v1/mail-server/adoption/report-recreated": {
-      "post": {
-        "description": "Logged as reported by the operator, not proven; no state changes.",
-        "operationId": "report_recreated_api_v1_mail_server_adoption_report_recreated_post",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ReportedRecreate"
-                }
-              }
-            },
-            "description": "Successful Response"
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Not authenticated"
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Permission, CSRF token or re-authentication missing"
-          },
-          "409": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "Conflict: duplicate address, stale base revision, busy"
-          },
-          "422": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "The request violates the schema or a validation rule"
-          },
-          "428": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            },
-            "description": "A required initial password change is pending"
-          }
-        },
-        "security": [
-          {
-            "session": []
-          },
-          {
-            "api_key": []
-          }
-        ],
-        "summary": "Record that the operator recreated the mail server",
         "tags": [
           "mail-server"
         ]

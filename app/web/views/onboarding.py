@@ -12,12 +12,13 @@ import json
 from http import HTTPStatus
 from typing import TYPE_CHECKING, Any
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Depends, Response
 from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import ValidationError
 
-from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.auth.service import AuthError
+from app.executor_link import probe_failure
+from app.middleware.route_limit import RATE_LIMIT_OUTBOUND, rate_limit
 from app.services.onboarding import (
     IdentityInput,
     OnboardingError,
@@ -115,6 +116,7 @@ _LOGIN_NOTICES = {
 
 def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any]:
     """What every step template needs; secrets are never part of it."""
+    dms_known, dms_failure = probe_failure()
     context: dict[str, Any] = {
         "view": "unavailable" if progress is None else progress.step.value,
         "progress": progress,
@@ -128,12 +130,15 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
         "owner": None,
         "login_needed": False,
         "hostname_suggested": False,
+        # An abort before the wizard has no other page to show on: every page redirects here.
+        "dms_failure": dms_failure,
+        "dms_state_unknown": not dms_known,
     }
-    if progress is not None and progress.step is OnboardingStep.PROFILE:
-        context["dms_version"] = SHIPPED_RELEASE.version
     if progress is not None and progress.step in {OnboardingStep.SUMMARY, OnboardingStep.CONFIRMED}:
         context |= _summary(ctx, progress)
     service = _service(ctx)
+    if context["view"] == "version" and service is not None:
+        context["version_check"] = service.version_check()
     # A posted form (even with an emptied field) and a saved identity win over the suggestion.
     if context["view"] == "identity" and service is not None and "values" not in extra and not progress.identity:
         suggestion = service.suggested_hostname()
@@ -154,25 +159,14 @@ def _context(ctx: Ctx, progress: Progress | None, **extra: Any) -> dict[str, Any
 def _summary(ctx: Ctx, progress: Progress) -> dict[str, Any]:
     profile = assess_profile(ctx.services.matrix)
     tls = progress.tls
-    warnings: list[str] = []
-    if tls is None or not tls.production_ready:
-        warnings.append("TLS is not publicly trusted: mail clients and other servers will warn or refuse.")
-    if tls is not None:
-        warnings.extend(tls.warnings)
-    warnings.append(
-        "DNS records (MX, SPF, DKIM, DMARC) are not checked by this wizard; the dashboard looks them up after "
-        "the setup. PTR is not checked."
-    )
     checks = [
         ("Identity inputs validated", True),
         ("TLS input validated", tls is not None),
         ("Mail server baseline applied", not profile.conflicts),
         ("Recovery package exported and confirmed", progress.recovery_confirmed),
-        ("Running DMS verified", False),
     ]
     return {
         "profile": profile,
-        "summary_warnings": warnings,
         "summary_checks": checks,
         "production_ready": bool(tls and tls.production_ready and not profile.conflicts),
     }
@@ -194,15 +188,11 @@ def _answer(
     return render(ctx, STEP, _context(ctx, progress, **extra), status_code=status, headers=headers)
 
 
-def _current(ctx: Ctx, service: OnboardingService) -> Progress:
-    return service.progress(ctx.principal)
-
-
 def _progress_or_none(ctx: Ctx, service: OnboardingService | None) -> Progress | None:
     if service is None:
         return None
     try:
-        return _current(ctx, service)
+        return service.progress(ctx.principal)
     except OnboardingError, PermissionDeniedError:
         return None
 
@@ -263,7 +253,12 @@ def show(ctx: Ctx) -> HTMLResponse:
 
 @router.get("/setup/step")
 def step(ctx: Ctx) -> HTMLResponse:
-    return _act(ctx, lambda service: _current(ctx, service))
+    return _act(ctx, lambda service: service.progress(ctx.principal))
+
+
+@router.post("/setup/version")
+def version(ctx: Ctx) -> HTMLResponse:
+    return _act(ctx, lambda service: service.submit_version(ctx.principal))
 
 
 @router.post("/setup/identity")
@@ -272,7 +267,6 @@ def identity(ctx: Ctx, values: FormValues) -> HTMLResponse:
         "values": {
             "hostname": first(values, "hostname"),
             "mail_domain": first(values, "mail_domain"),
-            "postmaster_address": first(values, "postmaster_address"),
         }
     }
 
@@ -280,7 +274,6 @@ def identity(ctx: Ctx, values: FormValues) -> HTMLResponse:
         data = IdentityInput(
             hostname=kept["values"]["hostname"],
             mail_domain=kept["values"]["mail_domain"],
-            postmaster_address=kept["values"]["postmaster_address"],
             postmaster_password=raw_value(values, "postmaster_password"),
         )
         return service.submit_identity(ctx.principal, data)
@@ -462,7 +455,7 @@ def activation_retry(ctx: Ctx) -> JSONResponse:
     return answer
 
 
-@router.post("/setup/activation/postmaster-login")
+@router.post("/setup/activation/postmaster-login", dependencies=[Depends(rate_limit(RATE_LIMIT_OUTBOUND))])
 def postmaster_login(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """A fresh login check with the postmaster password typed again; the password goes nowhere else."""
     service = ctx.services.activation

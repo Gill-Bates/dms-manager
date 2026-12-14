@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import socket
 import ssl
 import threading
@@ -30,6 +31,7 @@ from app.adapters.base import (
     OperationExecutor,
     TechnicalError,
 )
+from app.adapters.capability_matrix import Evidence, load_matrix
 from app.adapters.contract import (
     OperationStatus,
     Role,
@@ -39,8 +41,18 @@ from app.adapters.contract import (
     VersionResult,
 )
 from app.adapters.stale_cache import CachedRspamd, CachedServiceProbe
-from app.adapters.v17 import MANAGED_FILES, SECRET_FILES, DmsAdapterV17, MailServiceProbe, StartProfile, service_probe
-from app.adapters.v17.service_probe import ServiceCheck
+from app.adapters.v17 import (
+    IN_PLACE_FILES,
+    MANAGED_FILES,
+    SECRET_FILES,
+    DmsAdapterV17,
+    MailServiceProbe,
+    StartProfile,
+    service_probe,
+)
+from app.adapters.v17 import adapter as adapter_module
+from app.adapters.v17.adapter import DEPLOYMENT_REASON, LOG_ACCESS_REASON
+from app.adapters.v17.service_probe import ProgramProbe, ServiceCheck, combined, has_failure
 from app.adapters.v17.sources import V17Sources
 from app.adapters.v17.start_probe import MESSAGE_SIZE_KEY, RunningObservation
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR
@@ -51,28 +63,34 @@ from app.adapters.version_declaration import (
     ProbeReadings,
     VersionAttestation,
 )
+from app.config.inplace import ProtectedFiles
 from app.config.manager import UnsafeTargetError
-from app.config.volume import ManagedVolume
+from app.config.volume import LockTimeoutError, ManagedInstaller, ManagedVolume
 from app.config.volume_journal import ConfigSnapshotJournal
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, ConfigSnapshotRepository
+from app.executor_link import ExecutorLink, ExecutorUnavailableError
 from app.provisioning.tls import generate_self_signed
 from app.schemas.capabilities import Capability
 from app.schemas.domain import ObservationState
 from app.security.crypto import KeyRing
 from app.services.actual_state import ActualStateReader
 from app.settings.registry import default_registry
+from tests.executor_world import ExecutorWorld
+from tests.fake_installer import attached
 
+SECOND_ROUND = 2
 GRANT = ApplyGrant(change_set_id=1, plan_id="plan-1")
 QUOTA_2K = 2048
 BAD_HASH = "plain-secret"
 HASH = "{SHA512-CRYPT}$6$salt$abcdefghijklmnopqrstuvwxyz"
 OTHER_HASH = "{SHA512-CRYPT}$6$salt$zyxwvutsrqponmlkjihgfedcba"
 CONFIRMED = VersionResult(version="17.0.0", confirmed=True)
+CONTROL_HASH = "{SHA512-CRYPT}$6$s$h\x07"
 
 
 def _adapter(root: Path, version: VersionResult = CONFIRMED, **options: Any) -> DmsAdapterV17:
-    return DmsAdapterV17(ManagedVolume(root, MANAGED_FILES), version=lambda: version, **options)
+    return DmsAdapterV17(attached(ManagedVolume(root, MANAGED_FILES), root), version=lambda: version, **options)
 
 
 def _call(adapter: DmsAdapterV17, name: str, **parameters: Any) -> Any:
@@ -101,6 +119,44 @@ def test_a_mailbox_with_password_and_quota_is_written_to_the_files_and_listed(ro
     assert [d.name for d in _ok(adapter, "list-domains")] == ["example.test"]
     assert (root / ".manager.lock").exists()
     assert not list(root.glob(".mgr-*"))
+
+
+class _QuotaFailingVolume(ManagedVolume):
+    """Fails every write to the named files, so a quota write and the undo of the mailbox can be broken."""
+
+    def __init__(self, *args: Any, failing: set[str], **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.failing = failing
+
+    def update(self, name: str, change: Callable[[str], str]) -> None:
+        if name in self.failing:
+            raise LockTimeoutError(0.1)
+        super().update(name, change)
+
+
+def test_a_failed_quota_write_leaves_no_mailbox_behind(root: Path) -> None:
+    volume = attached(_QuotaFailingVolume(root, MANAGED_FILES, failing={"dovecot-quotas.cf"}), root)
+    adapter = DmsAdapterV17(volume, version=lambda: CONFIRMED)
+    result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH, quota_bytes=1024)
+    assert result.status is not OperationStatus.SUCCEEDED
+    assert "a@example.test" not in (root / "postfix-accounts.cf").read_text()
+
+
+def test_a_mailbox_that_stays_without_its_quota_is_reported_as_such(root: Path) -> None:
+    volume = attached(_QuotaFailingVolume(root, MANAGED_FILES, failing={"dovecot-quotas.cf"}), root)
+    adapter = DmsAdapterV17(volume, version=lambda: CONFIRMED)
+    original = volume.update
+
+    def update(name: str, change: Callable[[str], str]) -> None:
+        # The first accounts write (the create) works; the undo of it fails like the quota write.
+        if name == "postfix-accounts.cf" and (root / name).exists():
+            raise LockTimeoutError(0.1)
+        original(name, change)
+
+    volume.update = update  # type: ignore[method-assign]
+    result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH, quota_bytes=1024)
+    assert result.status is OperationStatus.FAILED
+    assert "without its quota limit" in str(result)
 
 
 def test_an_existing_mailbox_is_a_business_error_and_changes_nothing(root: Path) -> None:
@@ -575,13 +631,23 @@ def test_the_mail_probe_checks_the_core_services_and_rspamd_only_when_the_profil
         "rspamd": "check_rspamd_ping",
     }.items():
         monkeypatch.setattr(service_probe, function, fake(name))
-    probe = MailServiceProbe("h", _profile(root), rspamd=("h", 1), clock=lambda: CHECKED_AT)
+    probe = MailServiceProbe("h", _profile(root, ENABLE_RSPAMD="0"), rspamd=("h", 1), clock=lambda: CHECKED_AT)
     assert set(probe()) == {"smtp", "submission", "imap"}
     assert probe()["smtp"] == ServiceCheck("active", CHECKED_AT, "smtp")
     enabled = MailServiceProbe("h", _profile(root, ENABLE_RSPAMD="1"), rspamd=("h", 1))
     assert set(enabled()) == {"smtp", "submission", "imap", "rspamd"}
     switched_off = MailServiceProbe("h", _profile(root, ENABLE_RSPAMD="0", ENABLE_IMAP="0"), rspamd=("h", 1))
-    assert set(switched_off()) == {"smtp", "submission"}
+    assert set(switched_off()) == {"smtp", "submission", "imap"}
+
+
+def test_an_unreadable_rspamd_switch_is_an_unknown_check_and_counts_as_a_failure(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for function in ("check_smtp", "check_submission", "check_imaps", "check_rspamd_ping"):
+        monkeypatch.setattr(service_probe, function, lambda *_a, **_k: ("active", "ok"))
+    checks = MailServiceProbe("h", _profile(root), rspamd=("h", 1), clock=lambda: CHECKED_AT)()
+    assert checks["rspamd"].state == "unknown"
+    assert service_probe.has_failure(checks)
 
 
 def _states(adapter: DmsAdapterV17) -> dict[str, Any]:
@@ -602,33 +668,40 @@ def test_service_status_without_a_probe_is_not_observable_and_never_active(root:
     assert states["opendkim"].role is ServiceRole.OTHER
 
 
-def test_service_status_reports_checked_disabled_and_not_observable_services_apart(root: Path) -> None:
+def test_service_status_reports_network_and_supervisord_checks_and_not_own_programs_apart(root: Path) -> None:
     checks = {
         "smtp": ServiceCheck("active", CHECKED_AT, "220 greeting and EHLO 250"),
         "submission": ServiceCheck("inactive", CHECKED_AT, "Connection refused"),
         "imap": ServiceCheck("unknown", CHECKED_AT, "No answer within 5 s"),
         "rspamd": ServiceCheck("active", CHECKED_AT, "Ping answered"),
+        "program:clamav": ServiceCheck("inactive", CHECKED_AT, "Supervisord: STOPPED"),
     }
-    states = _states(_profiled(root, lambda: checks, ENABLE_RSPAMD="1", ENABLE_CLAMAV="0"))
+    states = _states(_profiled(root, lambda: checks, ENABLE_RSPAMD="1", ENABLE_CLAMAV="1"))
     assert (states["smtp"].state, states["smtp"].observation) == ("active", ServiceObservation.CHECKED)
     assert states["smtp"].checked_at == CHECKED_AT
     assert (states["submission"].state, states["submission"].observation) == ("inactive", ServiceObservation.CHECKED)
     assert (states["imap"].state, states["imap"].observation) == ("unknown", ServiceObservation.UNAVAILABLE)
     assert states["rspamd"].state == "active"
-    assert states["clamav"].observation is ServiceObservation.DISABLED
-    assert states["opendkim"].observation is ServiceObservation.NOT_OBSERVABLE
-    assert states["opendkim"].state == "unknown"
+    # A stopped program is an observed state, whatever its ENABLE_* file says.
+    assert (states["clamav"].state, states["clamav"].observation) == ("inactive", ServiceObservation.CHECKED)
+    assert states["clamav"].detail == "Supervisord: STOPPED"
+    assert (states["opendkim"].state, states["opendkim"].observation) == ("unknown", ServiceObservation.UNAVAILABLE)
+    assert states["pop3"].observation is ServiceObservation.NOT_OBSERVABLE
+    assert states["pop3"].state == "unknown"
 
 
 def test_a_service_before_its_first_check_is_unavailable_and_says_so(root: Path) -> None:
     states = _states(_profiled(root, CachedServiceProbe(dict), ENABLE_RSPAMD="1"))
     assert states["smtp"].observation is ServiceObservation.UNAVAILABLE
-    assert states["smtp"].detail == "Not checked yet"
+    assert states["smtp"].detail == "No check has run yet"
     assert states["smtp"].checked_at is None
-    assert states["opendkim"].observation is ServiceObservation.NOT_OBSERVABLE
+    assert states["opendkim"].observation is ServiceObservation.UNAVAILABLE
+    assert states["pop3"].observation is ServiceObservation.NOT_OBSERVABLE
 
 
-def test_a_failing_probe_after_a_success_is_unavailable_not_the_older_active(root: Path) -> None:
+def test_a_failing_probe_after_a_success_is_unavailable_not_the_older_active(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     outcomes: list[Any] = [{"smtp": ServiceCheck("active", CHECKED_AT, "ok")}, OSError("probe broke")]
 
     def load() -> Any:
@@ -638,31 +711,189 @@ def test_a_failing_probe_after_a_success_is_unavailable_not_the_older_active(roo
         return outcome
 
     probe = CachedServiceProbe(load, ttl=3600)
+    now = _fake_clock(monkeypatch)
     adapter = _profiled(root, probe)
     probe.refresh()
     assert _states(adapter)["smtp"].state == "active"
     with pytest.raises(OSError, match="probe broke"):
         probe.refresh()
+    now[0] += 6
     failed = _states(adapter)["smtp"]
     assert (failed.state, failed.observation) == ("unknown", ServiceObservation.UNAVAILABLE)
     assert failed.detail == "The service check could not run"
 
 
-def test_rspamd_without_a_readable_profile_is_unavailable_and_not_probed(root: Path) -> None:
-    checks = {"rspamd": ServiceCheck("active", CHECKED_AT, "Ping answered")}
-    states = _states(_adapter(root, probe=lambda: checks))
-    assert states["rspamd"].state == "unknown"
-    assert states["rspamd"].observation is ServiceObservation.UNAVAILABLE
-    assert states["rspamd"].detail == "The service profile could not be read"
+def _fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    now = [100.0]
+    monkeypatch.setattr(adapter_module, "_clock", lambda: now[0])
+    return now
+
+
+def test_two_service_reads_within_five_seconds_ask_the_probe_once(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[int] = []
+    now = _fake_clock(monkeypatch)
+
+    def probe() -> dict[str, ServiceCheck]:
+        calls.append(1)
+        return _program_checks(clamav="RUNNING")
+
+    adapter = _profiled(root, probe, ENABLE_CLAMAV="1")
+    _states(adapter)
+    now[0] += 4.9
+    assert _states(adapter)["clamav"].state == "active"
+    assert len(calls) == 1
+    now[0] += 0.2
+    _states(adapter)
+    assert len(calls) == SECOND_ROUND
+
+
+def test_a_failed_service_read_is_not_kept_and_is_retried_on_the_next_call(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fake_clock(monkeypatch)
+    answers: list[Any] = [OSError("probe broke"), _program_checks(), _program_checks(clamav="RUNNING")]
+
+    def probe() -> Any:
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    adapter = _profiled(root, probe, ENABLE_CLAMAV="1")
+    assert _states(adapter)["clamav"].observation is ServiceObservation.UNAVAILABLE
+    assert _states(adapter)["clamav"].observation is ServiceObservation.UNAVAILABLE  # Supervisord answer missing
+    assert _states(adapter)["clamav"].state == "active"
+    assert not answers
+
+
+def _program_checks(**states: str) -> dict[str, ServiceCheck]:
+    return dict(ProgramProbe(lambda: states, clock=lambda: CHECKED_AT)())
+
+
+@pytest.mark.parametrize(
+    ("reported", "state", "observation", "detail"),
+    [
+        ("RUNNING", "active", ServiceObservation.CHECKED, "Supervisord: RUNNING"),
+        ("STOPPED", "inactive", ServiceObservation.CHECKED, "Supervisord: STOPPED"),
+        ("EXITED", "inactive", ServiceObservation.CHECKED, "Supervisord: EXITED"),
+        ("FATAL", "inactive", ServiceObservation.CHECKED, "Supervisord: FATAL (failed)"),
+        ("BACKOFF", "inactive", ServiceObservation.CHECKED, "Supervisord: BACKOFF (failed)"),
+        ("STARTING", "unknown", ServiceObservation.UNAVAILABLE, "Supervisord: STARTING"),
+    ],
+)
+def test_a_program_service_takes_its_state_from_supervisord(
+    root: Path, reported: str, state: str, observation: ServiceObservation, detail: str
+) -> None:
+    checks = _program_checks(clamav=reported, postgrey="RUNNING")
+    # The start value file says the opposite: the observed program state wins.
+    states = _states(_profiled(root, lambda: checks, ENABLE_CLAMAV="0" if reported == "RUNNING" else "1"))
+    assert (states["clamav"].state, states["clamav"].observation, states["clamav"].detail) == (
+        state,
+        observation,
+        detail,
+    )
+    assert states["clamav"].checked_at == CHECKED_AT
+    assert (states["postgrey"].state, states["postgrey"].observation) == ("active", ServiceObservation.CHECKED)
+
+
+def test_every_mapped_program_has_its_own_state(root: Path) -> None:
+    names = ("opendkim", "opendmarc", "amavis", "postgrey", "clamav", "fail2ban", "fetchmail", "getmail")
+    states = _states(_adapter(root, probe=lambda: _program_checks(**dict.fromkeys(names, "RUNNING"))))
+    assert {name: states[name].state for name in names} == dict.fromkeys(names, "active")
+
+
+def test_an_unreadable_supervisord_answer_makes_every_program_service_unavailable(root: Path) -> None:
+    def unreachable() -> dict[str, str]:
+        message = "the privileged executor is not reachable"
+        raise ExecutorUnavailableError(message)
+
+    states = _states(_adapter(root, probe=ProgramProbe(unreachable, clock=lambda: CHECKED_AT)))
+    for name in ("clamav", "postgrey", "opendkim", "fetchmail"):
+        assert (states[name].state, states[name].observation) == ("unknown", ServiceObservation.UNAVAILABLE), name
+        assert states[name].detail == "No Supervisord answer"
+
+
+def test_a_program_missing_from_the_answer_is_unavailable_not_stopped(root: Path) -> None:
+    states = _states(_adapter(root, probe=lambda: _program_checks(clamav="RUNNING")))
+    assert states["clamav"].state == "active"
+    assert states["postgrey"].observation is ServiceObservation.UNAVAILABLE
+
+
+@pytest.mark.parametrize(
+    ("name", "parent"),
+    [("pop3", "dovecot"), ("managesieve", "dovecot"), ("spamassassin", "amavis"), ("policyd_spf", "postfix")],
+)
+def test_a_service_without_a_program_of_its_own_is_not_observable_and_names_its_parent(
+    root: Path, name: str, parent: str
+) -> None:
+    every_program = _program_checks(**dict.fromkeys(("dovecot", "amavis", "postfix", "clamav"), "RUNNING"))
+    for probe in (None, lambda: every_program):
+        state = _states(_adapter(root, probe=probe))[name]
+        assert (state.state, state.observation) == ("unknown", ServiceObservation.NOT_OBSERVABLE)
+        assert parent in (state.detail or "")
+
+
+def test_rspamd_without_a_network_check_takes_the_supervisord_state(root: Path) -> None:
+    states = _states(_adapter(root, probe=lambda: _program_checks(rspamd="STOPPED")))
+    assert (states["rspamd"].state, states["rspamd"].observation) == ("inactive", ServiceObservation.CHECKED)
+    ping = {"rspamd": ServiceCheck("active", CHECKED_AT, "Ping answered"), **_program_checks(rspamd="STOPPED")}
+    assert _states(_adapter(root, probe=lambda: ping))["rspamd"].detail == "Ping answered"
+
+
+def test_a_stopped_program_is_no_failed_round_but_an_unsettled_answer_is() -> None:
+    settled = dict.fromkeys(
+        ("rspamd", "opendkim", "opendmarc", "amavis", "postgrey", "getmail", "fetchmail"), "RUNNING"
+    )
+    assert not has_failure(_program_checks(clamav="STOPPED", fail2ban="FATAL", **settled))
+    assert has_failure(_program_checks(clamav="STARTING", fail2ban="FATAL", **settled))
+    assert has_failure(_program_checks(clamav="RUNNING"))
+    assert has_failure({"smtp": ServiceCheck("inactive", CHECKED_AT, "Connection refused")})
+
+
+def test_the_combined_probe_merges_the_rounds_of_its_probes() -> None:
+    one = {"smtp": ServiceCheck("active", CHECKED_AT, "ok")}
+    two = {"program:clamav": ServiceCheck("active", CHECKED_AT, "ok")}
+    assert set(combined(lambda: one, lambda: two)()) == {"smtp", "program:clamav"}
 
 
 def test_only_unimplemented_capabilities_are_unsupported_whatever_the_sources_are(root: Path) -> None:
-    expected = {Capability.QUOTA_USAGE, Capability.SPAM_TRAINING, Capability.MAIL_QUEUE_WRITE, Capability.RSPAMD}
+    expected = {
+        Capability.QUOTA_USAGE,
+        Capability.SPAM_TRAINING,
+        Capability.MAIL_QUEUE_WRITE,
+        Capability.RSPAMD,
+        Capability.DEPLOYMENT_STATE_READ,
+    }
+    assert Capability.LOG_ACCESS not in expected
     assert _adapter(root).unsupported_capabilities() == expected
     wired = _adapter(root, sources=V17Sources(rspamd=object(), logs=object(), queue=object()))  # type: ignore[arg-type]
     assert wired.unsupported_capabilities() == expected
     assert Capability.SPAM_STATISTICS not in expected
-    assert Capability.LOG_ACCESS not in expected
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_log_access_follows_the_readability_of_mail_log_at_runtime(root: Path, *, readable: bool) -> None:
+    # A readable mail.log is proven access; DMS 17 can make it root:root 0640, which only then refuses with the reason.
+    class Source:
+        def readable(self) -> bool:
+            return readable
+
+    adapter = _adapter(root, sources=V17Sources(logs=Source()))  # type: ignore[arg-type]
+    states = {o.capability: o.state for o in adapter.detect_capabilities()}
+    assert states[Capability.LOG_ACCESS] is (Availability.AVAILABLE if readable else Availability.UNAVAILABLE)
+    assert adapter.unsupported_reasons()[Capability.LOG_ACCESS] == LOG_ACCESS_REASON
+    assert adapter.unreadable_reasons() == ({} if readable else {Capability.LOG_ACCESS: LOG_ACCESS_REASON})
+    if not readable:
+        for name, parameters in (("read-logs", {"category": "smtp"}), ("read-log-tail", {"category": "smtp"})):
+            result = _call(adapter, name, **parameters)
+            assert (result.status, result.message) == (OperationStatus.UNSUPPORTED, LOG_ACCESS_REASON), name
+
+
+def test_the_capability_matrix_states_the_same_reason_for_log_access() -> None:
+    matrix = load_matrix()
+    entry = next(f for f in matrix.functions if f.id is Capability.LOG_ACCESS)
+    assert entry.evidence is Evidence.UNVERIFIED
+    assert any(LOG_ACCESS_REASON in text for text in entry.restrictions)
 
 
 def test_a_granted_write_snapshots_the_previous_content_under_the_change_set_of_its_grant(
@@ -671,7 +902,9 @@ def test_a_granted_write_snapshots_the_previous_content_under_the_change_set_of_
     change_set = ChangeSetRepository(database).create("op", None)
     snapshots = ConfigSnapshotRepository(database)
     journal = ConfigSnapshotJournal(snapshots, secret_files=SECRET_FILES, keyring=keyring)
-    adapter = DmsAdapterV17(ManagedVolume(root, MANAGED_FILES, journal=journal), version=lambda: CONFIRMED)
+    adapter = DmsAdapterV17(
+        attached(ManagedVolume(root, MANAGED_FILES, journal=journal), root), version=lambda: CONFIRMED
+    )
     call = OperationCall(
         operation="create-mailbox",
         parameters={"address": "a@example.test", "password_hash": HASH},
@@ -737,7 +970,7 @@ def test_a_handler_that_outlives_its_timeout_cannot_write_under_the_change_set_o
 
     monkeypatch.setattr(OperationExecutor, "__init__", short_timeout)
     journal = _RecordingJournal()
-    volume = _OverlappingVolume(root, MANAGED_FILES, journal=journal)
+    volume = attached(_OverlappingVolume(root, MANAGED_FILES, journal=journal), root)
     adapter = DmsAdapterV17(volume, version=lambda: CONFIRMED)
 
     def create(address: str, change_set: int, quota: int | None) -> OperationCall:
@@ -789,7 +1022,7 @@ def test_writing_stays_locked_until_the_background_version_check_confirmed_the_d
     attestation = VersionAttestation(
         Declaration("17.0.0", REVIEWED_RELEASES["17.0.0"]), version_probe, cache_seconds=3600, background=True
     )
-    adapter = DmsAdapterV17(ManagedVolume(tmp_path, MANAGED_FILES), version=attestation)
+    adapter = DmsAdapterV17(attached(ManagedVolume(tmp_path, MANAGED_FILES), tmp_path), version=attestation)
     pending = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH)
     assert pending.status is OperationStatus.UNSUPPORTED
     assert adapter.version_lock_reason() == PENDING_REASON
@@ -820,7 +1053,7 @@ def test_page_reads_trigger_no_network_probe_until_a_fresh_check_is_asked_for(tm
         Declaration("17.0.0", REVIEWED_RELEASES["17.0.0"]), version_probe, cache_seconds=3600, background=True
     )
     adapter = DmsAdapterV17(
-        ManagedVolume(tmp_path, MANAGED_FILES),
+        attached(ManagedVolume(tmp_path, MANAGED_FILES), tmp_path),
         version=attestation,
         probe=CachedServiceProbe(service_probe),
         sources=V17Sources(rspamd=CachedRspamd(Controller())),
@@ -891,7 +1124,7 @@ def _start_adapter(
     volume_options = {
         key: options.pop(key) for key in ("fail_on", "restore_fails", "error", "foreign") if key in options
     }
-    volume = volume_class(root, (*MANAGED_FILES, *START_FILES), journal=journal, **volume_options)
+    volume = attached(volume_class(root, (*MANAGED_FILES, *START_FILES), journal=journal, **volume_options), root)
     return DmsAdapterV17(volume, version=lambda: CONFIRMED, **options)
 
 
@@ -1144,3 +1377,107 @@ def test_a_fixed_service_switch_reads_from_the_value_file_the_wizard_wrote_and_c
     refused = _write(adapter, database, {rspamd: False}, {rspamd: "1"})
     assert refused.functional_error == "setting_not_managed"
     assert (root / "start/ENABLE_RSPAMD").read_text() == "1"
+
+
+def test_the_deployment_state_read_is_not_feasible_in_the_matrix_and_the_adapter(root: Path) -> None:
+    capability = Capability.DEPLOYMENT_STATE_READ
+    entry = next(f for f in load_matrix().functions if f.id is capability)
+    assert entry.evidence is Evidence.NOT_FEASIBLE
+    assert any(DEPLOYMENT_REASON in text for text in entry.restrictions)
+    adapter = _adapter(root)
+    assert adapter.unsupported_reasons()[capability] == DEPLOYMENT_REASON
+    assert capability in adapter.unsupported_capabilities()
+    assert _call(adapter, "read-deployment-state").status is OperationStatus.UNSUPPORTED
+
+
+@pytest.mark.parametrize(
+    ("file_name", "seed", "operation", "parameters"),
+    [
+        (
+            "postfix-virtual.cf",
+            "a@example.test b@example.test",
+            "set-alias",
+            {"source": "a@example.test", "targets": ["c@example.test"]},
+        ),
+        (
+            "postfix-virtual.cf",
+            "a@example.test b@example.test\nz@example.test y@example.test",
+            "delete-alias",
+            {"source": "a@example.test"},
+        ),
+        (
+            "postfix-regexp.cf",
+            "/^a.*@example\\.test$/ b@example.test",
+            "set-alias",
+            {"source": "^c.*@example\\.test$", "kind": "regex", "targets": ["b@example.test"]},
+        ),
+        (
+            "postfix-accounts.cf",
+            f"a@example.test|{HASH}\nb@example.test|{HASH}",
+            "set-mailbox-password",
+            {"address": "a@example.test", "password_hash": OTHER_HASH},
+        ),
+    ],
+)
+def test_an_edited_alias_file_always_ends_with_a_final_newline(
+    root: Path, file_name: str, seed: str, operation: str, parameters: dict[str, Any]
+) -> None:
+    (root / file_name).write_text(seed)
+    adapter = _adapter(root)
+    _ok(adapter, operation, **parameters)
+    assert (root / file_name).read_text().endswith("\n")
+
+
+def test_an_edited_quota_file_ends_with_a_final_newline(root: Path) -> None:
+    (root / "postfix-accounts.cf").write_text(f"a@example.test|{HASH}\n")
+    (root / "dovecot-quotas.cf").write_text("a@example.test:1024B")
+    _ok(_adapter(root), "set-quota-target", address="a@example.test", limit_bytes=2048)
+    assert (root / "dovecot-quotas.cf").read_text() == "a@example.test:2048B\n"
+
+
+def _executor_adapter(world: Any, link: Any = None) -> DmsAdapterV17:
+    managed = world.paths.managed_dir
+    (managed / "postfix-accounts.cf").write_text("")
+    (managed / "dovecot-quotas.cf").write_text("")
+    volume = ManagedVolume(
+        managed,
+        MANAGED_FILES,
+        in_place=ProtectedFiles(IN_PLACE_FILES, os.geteuid()),
+    )
+    volume.install_through(ManagedInstaller.from_link(link or world.link, MANAGED_FILES))
+    return DmsAdapterV17(volume, version=lambda: CONFIRMED)
+
+
+@pytest.fixture
+def executor_world(tmp_path: Path) -> Any:
+    world = ExecutorWorld(tmp_path / "world")
+    world.serve()
+    yield world
+    world.stop()
+
+
+def test_a_mailbox_with_a_quota_is_installed_by_the_executor(executor_world: Any) -> None:
+    adapter = _executor_adapter(executor_world)
+    _ok(adapter, "create-mailbox", address="a@example.test", password_hash=HASH, quota_bytes=2048)
+    managed = executor_world.paths.managed_dir
+    assert (managed / "postfix-accounts.cf").read_text() == f"a@example.test|{HASH}\n"
+    assert (managed / "dovecot-quotas.cf").read_text() == "a@example.test:2048B\n"
+
+
+def test_a_refusal_of_the_executor_fails_the_operation_with_its_message(executor_world: Any) -> None:
+    adapter = _executor_adapter(executor_world)
+    result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=CONTROL_HASH)
+    assert result.status is OperationStatus.FAILED
+    assert "postfix-accounts.cf:1" in str(result)
+    assert (executor_world.paths.managed_dir / "postfix-accounts.cf").read_text() == ""
+
+
+def test_an_unreachable_executor_fails_the_operation_without_a_direct_write(
+    executor_world: Any, tmp_path: Path
+) -> None:
+    gone = ExecutorLink(run_dir=tmp_path / "no-run", data_dir=executor_world.paths.data_dir, timeout=1.0)
+    adapter = _executor_adapter(executor_world, gone)
+    result = _call(adapter, "create-mailbox", address="a@example.test", password_hash=HASH)
+    assert result.status is OperationStatus.FAILED
+    assert "not reachable" in str(result)
+    assert (executor_world.paths.managed_dir / "postfix-accounts.cf").read_text() == ""

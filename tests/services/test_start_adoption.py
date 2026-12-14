@@ -22,15 +22,14 @@ from hypothesis import strategies as st
 
 from app.adapters.base import OperationCall, OperationResult
 from app.adapters.simulated import SimulatedDmsAdapter
-from app.db.sqlite.repositories import AuditLogRepository, GenerationTarget, StartGenerationRepository
+from app.db.sqlite.repositories import GenerationTarget
 from app.schemas.domain import Adoption, ObservationState
 from app.services.actual_state import Observed
 from app.services.ports import Actor, PermissionDeniedError
-from app.services.staging import PERMISSION_APPLY, PERMISSION_VIEW
+from app.services.staging import PERMISSION_VIEW
 from app.services.start_adoption import (
-    AUDIT_RECREATE_REPORTED,
     MEASUREMENT_INTERVAL,
-    NOTE_REPORTED,
+    NOTE_PENDING,
     NOTE_UNCONFIRMED,
     AdoptionDependencies,
     AdoptionOptions,
@@ -156,18 +155,14 @@ def test_property_6_an_adoption_state_needs_an_observation_and_never_assumes_a_r
         assert view is not None
         assert view.written_at == case.generation.written_at
         assert "recreated" not in view.note.lower()
-        if view.operator_step is not None:
-            assert "recreated" not in view.operator_step.note.lower()
         if CONTRACTS[key].observation == "none":
-            assert view.state is Adoption.APPLIED_UNVERIFIED
+            assert view.state is Adoption.UNKNOWN
             assert view.note.startswith(NOTE_UNCONFIRMED)
         elif view.state is Adoption.EFFECTIVE:
             assert evidence_exists(case, CONTRACTS[key], now)
-            assert view.operator_step is None
             assert view.observed_at is not None
         else:
             assert not evidence_exists(case, CONTRACTS[key], now)
-            assert view.operator_step is not None
 
 
 @EXAMPLES
@@ -184,12 +179,12 @@ def test_property_6_a_key_does_not_depend_on_another_key(
 
 @EXAMPLES
 @given(case=key_cases(SIZE), later=st.integers(0, 120), data=st.data())
-def test_property_6_noise_never_turns_pending_into_another_state(
+def test_property_6_noise_never_turns_unknown_into_another_state(
     case: KeyCase, later: int, data: st.DataObject
 ) -> None:
     now = at(later)
     base = evaluate({SIZE: case}, now)[SIZE]
-    if base is None or base.state is not Adoption.RECREATE_PENDING:
+    if base is None or base.state is not Adoption.UNKNOWN:
         return
     written_at = case.generation.written_at
     expected = expected_of(case, CONTRACTS[SIZE])
@@ -206,7 +201,7 @@ def test_property_6_noise_never_turns_pending_into_another_state(
     )
     # A fresh Known observation before the write cannot be the newest evidence either, so it joins the noise.
     noisy = KeyCase(case.generation, case.written, (*case.observations, noise))
-    assert evaluate({SIZE: noisy}, now)[SIZE].state is Adoption.RECREATE_PENDING
+    assert evaluate({SIZE: noisy}, now)[SIZE].state is Adoption.UNKNOWN
 
 
 def case_with(value: int, observations: tuple[Observation, ...], written_at: float = 10) -> KeyCase:
@@ -219,22 +214,20 @@ def test_a_value_of_zero_is_never_effective_from_a_missing_number() -> None:
     unknown = Observation("unknown", None, at(20), at(21))
     view = evaluate({SIZE: case_with(0, (unknown,))}, at(25))[SIZE]
     assert view is not None
-    assert view.state is Adoption.APPLIED_UNVERIFIED
+    assert view.state is Adoption.UNKNOWN
     assert view.note.startswith(NOTE_UNCONFIRMED)
-    assert view.operator_step is not None
     zero = Observation("known", 0, at(20), at(21))
-    assert evaluate({SIZE: case_with(0, (zero,))}, at(25))[SIZE].state is Adoption.APPLIED_UNVERIFIED
+    assert evaluate({SIZE: case_with(0, (zero,))}, at(25))[SIZE].state is Adoption.UNKNOWN
 
 
 def test_a_known_observation_after_the_write_is_effective_and_names_what_it_covers() -> None:
     known = Observation("known", 52_428_800, at(20), at(21))
     view = evaluate({SIZE: case_with(52_428_800, (known,))}, at(25))[SIZE]
     assert view is not None
-    assert (view.state, view.covers, view.observed_at, view.operator_step) == (
+    assert (view.state, view.covers, view.observed_at) == (
         Adoption.EFFECTIVE,
         "the SMTP greeting",
         at(21),
-        None,
     )
 
 
@@ -252,7 +245,8 @@ def test_an_observation_that_is_old_or_began_too_early_is_no_evidence(observatio
     now = at(100) if observation.observed_at == at(21) else at(25)
     view = evaluate({SIZE: case_with(52_428_800, (observation,))}, now)[SIZE]
     assert view is not None
-    assert view.state is Adoption.RECREATE_PENDING
+    assert view.state is Adoption.UNKNOWN
+    assert view.note == f"{NOTE_UNCONFIRMED}: {NOTE_PENDING}"
 
 
 def test_a_later_unknown_observation_removes_the_earlier_known_evidence() -> None:
@@ -260,7 +254,7 @@ def test_a_later_unknown_observation_removes_the_earlier_known_evidence() -> Non
     failed = Observation("unknown", None, at(30), at(31))
     view = evaluate({SIZE: case_with(52_428_800, (known, failed))}, at(35))[SIZE]
     assert view is not None
-    assert view.state is Adoption.RECREATE_PENDING
+    assert view.state is Adoption.UNKNOWN
 
 
 def test_a_reset_is_compared_with_the_registry_default() -> None:
@@ -275,7 +269,7 @@ def test_a_reset_is_compared_with_the_registry_default() -> None:
         return views[SIZE].state
 
     assert state(default) is Adoption.EFFECTIVE
-    assert state(other) is Adoption.RECREATE_PENDING
+    assert state(other) is Adoption.UNKNOWN
 
 
 # --- the service ---------------------------------------------------------------------------------------------
@@ -335,7 +329,6 @@ def build_rig(permissions: ScriptedPermissions | None = None, interval: timedelt
         registry=default_registry(),
         adapter=adapter,
         permissions=permissions or world.dependencies.permissions,
-        audit=world.dependencies.audit,
         writing=lambda: writing[0],
     )
     service = StartAdoptionService(dependencies, AdoptionOptions(clock=clock, interval=interval))
@@ -353,42 +346,27 @@ def apply_size(rig: Rig, value: int = NEW_SIZE) -> int:
     return change_set
 
 
-def test_restart_leaves_the_state_pending_and_recreate_makes_it_effective() -> None:
+def test_an_applied_value_is_effective_only_from_an_observation_newer_than_the_write() -> None:
     rig = build_rig(interval=timedelta())
     apply_size(rig)
     rig.clock.advance(timedelta(seconds=1))
-
-    pending = rig.service.summary(ADMIN).settings[SIZE]
-    assert pending is not None
-    assert pending.state is Adoption.RECREATE_PENDING
-    assert pending.operator_step is not None
-    assert pending.operator_step.working_directory == "docker/"
-
-    rig.adapter.inner.restart()
-    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.RECREATE_PENDING
-
-    rig.adapter.inner.recreate()
     summary = rig.service.summary(ADMIN)
     effective = summary.settings[SIZE]
     assert effective is not None
     assert effective.state is Adoption.EFFECTIVE
-    assert effective.operator_step is None
-    assert summary.operator_step is None
-    assert summary.recreate_evidence is None
 
 
-def test_a_limit_of_zero_stays_unconfirmed_even_after_a_recreate() -> None:
+def test_a_limit_of_zero_stays_unconfirmed() -> None:
     rig = build_rig()
     apply_size(rig, 0)
-    rig.adapter.inner.recreate()
     rig.clock.advance(timedelta(seconds=1))
     view = rig.service.summary(ADMIN).settings[SIZE]
     assert view is not None
-    assert view.state is Adoption.APPLIED_UNVERIFIED
+    assert view.state is Adoption.UNKNOWN
     assert view.note.startswith(NOTE_UNCONFIRMED)
 
 
-def test_a_key_without_a_running_value_is_unconfirmed_with_the_operator_step() -> None:
+def test_a_key_without_a_running_value_is_unconfirmed() -> None:
     rig = build_rig()
     change_set = rig.world.stage({MAILBOX: 2_000_000_000})
     _, confirmation = rig.world.review(change_set, risk=True)
@@ -396,10 +374,7 @@ def test_a_key_without_a_running_value_is_unconfirmed_with_the_operator_step() -
     rig.clock.advance(timedelta(seconds=1))
     view = rig.service.summary(ADMIN).settings[MAILBOX]
     assert view is not None
-    assert view.state is Adoption.APPLIED_UNVERIFIED
-    assert view.operator_step is not None
-    assert "after" in view.operator_step.note
-    assert view.operator_step.note.endswith("shows no value for this setting.")
+    assert view.state is Adoption.UNKNOWN
 
 
 def test_a_changed_stored_value_gives_no_state_and_is_listed_as_differing() -> None:
@@ -414,7 +389,6 @@ def test_a_changed_stored_value_gives_no_state_and_is_listed_as_differing() -> N
 def test_one_measurement_per_interval_is_shared_and_a_failed_one_drops_the_evidence() -> None:
     rig = build_rig()
     apply_size(rig)
-    rig.adapter.inner.recreate()
     rig.clock.advance(timedelta(seconds=1))
     assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.EFFECTIVE
     rig.service.summary(ADMIN)
@@ -424,37 +398,38 @@ def test_one_measurement_per_interval_is_shared_and_a_failed_one_drops_the_evide
 
     rig.adapter.fail_running = True
     rig.clock.advance(timedelta(seconds=2))
-    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.RECREATE_PENDING
+    failed = rig.service.summary(ADMIN).settings[SIZE]
+    assert failed.state is Adoption.UNKNOWN
+    assert failed.note != NOTE_PENDING
+    assert "could not be read" in failed.note
     assert rig.adapter.calls.count("read-running-settings") == CALLS_AFTER_FAILURE
 
 
 def test_a_new_generation_discards_the_cached_measurement() -> None:
     rig = build_rig()
     apply_size(rig)
-    rig.adapter.inner.recreate()
     rig.clock.advance(timedelta(seconds=1))
     assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.EFFECTIVE
 
     rig.world.clock.now = rig.clock()
     apply_size(rig, 20_000_000)
     rig.clock.advance(timedelta(seconds=1))
-    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.RECREATE_PENDING
+    assert rig.service.summary(ADMIN).settings[SIZE].state is Adoption.UNKNOWN
     assert rig.adapter.calls.count("read-running-settings") == CALLS_AFTER_FAILURE
 
 
-def test_while_a_start_write_runs_the_summary_reports_writing_without_a_step_or_a_read() -> None:
+def test_while_a_start_write_runs_the_summary_reports_writing_or_a_read() -> None:
     rig = build_rig()
     apply_size(rig)
     rig.adapter.calls.clear()
     rig.writing[0] = True
     summary = rig.service.summary(ADMIN)
     assert summary.writing is True
-    assert summary.operator_step is None
     assert summary.settings == {}
     assert rig.adapter.calls == []
 
 
-def test_a_denied_actor_triggers_no_read_and_no_audit_entry() -> None:
+def test_a_denied_actor_triggers_no_read() -> None:
     nobody = Actor("nobody")
     rig = build_rig(ScriptedPermissions())
     apply_size(rig)
@@ -462,32 +437,44 @@ def test_a_denied_actor_triggers_no_read_and_no_audit_entry() -> None:
     with pytest.raises(PermissionDeniedError) as view_denied:
         rig.service.summary(nobody)
     assert view_denied.value.permission == PERMISSION_VIEW
-    with pytest.raises(PermissionDeniedError) as report_denied:
-        rig.service.report_recreated(Actor("viewer"))
-    assert report_denied.value.permission == PERMISSION_APPLY
     assert rig.adapter.calls == []
-    assert AuditLogRepository(rig.world.database).query(action=AUDIT_RECREATE_REPORTED) == []
 
 
-def test_the_operator_report_writes_one_audit_entry_and_changes_no_state() -> None:
-    rig = build_rig()
-    apply_size(rig)
-    rig.clock.advance(timedelta(seconds=1))
-    before = rig.service.summary(ADMIN)
-    assert before.reported_recreate is None
-    generations_before = StartGenerationRepository(rig.world.database).latest_per_key()
-    stored_before = dict(rig.adapter.inner.state.start_values)
+CLAMAV = "services.clamav.enabled"
 
-    reported = rig.service.report_recreated(ADMIN)
 
-    rows = AuditLogRepository(rig.world.database).query(action=AUDIT_RECREATE_REPORTED)
-    assert [(row["actor"], row["result"]) for row in rows] == [("admin", "reported")]
-    assert reported.note == NOTE_REPORTED
-    after = rig.service.summary(ADMIN)
-    assert after.reported_recreate is not None
-    assert after.reported_recreate.actor == "admin"
-    assert after.settings == before.settings
-    assert after.recreate_evidence is None
-    assert StartGenerationRepository(rig.world.database).latest_per_key() == generations_before
-    assert rig.adapter.inner.state.start_values == stored_before
-    assert rig.adapter.inner.state.running[SIZE] != NEW_SIZE
+def _runtime_view(observation: Observation | None, *, contract: ObservationContract | None = None) -> Any:
+    target = GenerationTarget(present=True, value=True, value_source="user_override")
+    generation = Generation(CLAMAV, 1, BASE, target)
+    views = evaluate_adoption(
+        {CLAMAV: generation},
+        {CLAMAV: Observed(ObservationState.KNOWN, True)},
+        {CLAMAV: [] if observation is None else [observation]},
+        {CLAMAV: contract or ObservationContract("executor", None, False)},
+        now=at(5),
+    )
+    return views[CLAMAV]
+
+
+def test_a_confirming_observation_makes_a_runtime_key_effective_without_a_recreate_step() -> None:
+    view = _runtime_view(Observation("known", True, at(2), at(3)))
+    assert view.state is Adoption.EFFECTIVE
+
+
+@pytest.mark.parametrize(
+    ("observation", "contract"),
+    [
+        (None, None),
+        (Observation("unknown", None, at(2), at(3)), None),
+        (Observation("known", False, at(2), at(3)), None),
+        (Observation("known", True, at(-9), at(-8)), None),
+        (None, ObservationContract("unreadable", None, False)),
+        (None, ObservationContract("none", None, False)),
+    ],
+    ids=["no observation", "unknown reading", "other value", "older than the write", "unreadable", "no contract"],
+)
+def test_without_a_confirmation_a_runtime_key_stays_unconfirmed_and_asks_for_no_recreate(
+    observation: Observation | None, contract: ObservationContract | None
+) -> None:
+    view = _runtime_view(observation, contract=contract)
+    assert view.state is Adoption.UNKNOWN

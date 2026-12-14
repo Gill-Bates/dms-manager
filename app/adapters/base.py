@@ -291,6 +291,8 @@ class OperationExecutor:
     ) -> None:
         self._handlers = dict(handlers)
         self._availability = availability
+        # An adapter that knows why a capability can never be available sets this after construction.
+        self.unavailable_reason: Callable[[Capability], str | None] = lambda _capability: None
         self._simulated = simulated
         self._timeout_for = timeout_for
         # A slot is held until the handler really returns, so timed-out handlers count too.
@@ -329,7 +331,7 @@ class OperationExecutor:
         for capability in definition.capabilities:
             state = self._availability(capability)
             if state is Availability.UNAVAILABLE or (strict and state is not Availability.AVAILABLE):
-                return f"Capability {capability.value} is {state.value}"
+                return self.unavailable_reason(capability) or f"Capability {capability.value} is {state.value}"
         return None
 
     def _unsupported(self, definition: OperationDefinition, reason: str) -> OperationResult:

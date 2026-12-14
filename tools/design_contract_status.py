@@ -47,8 +47,23 @@ class Demonstration:
     reports: str = ""
 
 
+MODES = frozenset({"append", "create", "swap", "replace"})
+
+
+def demonstration_problem(demo: Demonstration) -> str | None:
+    """Why a demonstration cannot be applied: unknown mode or a swap/replace value without its separator."""
+    if not all(isinstance(value, str) for value in (demo.file, demo.append, demo.mode, demo.reports)):
+        return f"demonstration of {demo.file!r} has a non-text field"
+    if demo.mode not in MODES:
+        return f"demonstration mode {demo.mode!r} of {demo.file} is unknown"
+    if demo.mode in {"swap", "replace"} and "|" not in demo.append:
+        return f"demonstration {demo.mode} of {demo.file} needs a value of the form first|second"
+    return None
+
+
 def load_demonstrations(path: Path) -> tuple[dict[str, Demonstration], str | None]:
-    """Demonstrations by rule ID (without DMS-), and a problem text when the file is unusable."""
+    """Demonstrations by rule ID (without DMS-), and a problem text when the file or an entry is unusable.
+    An invalid entry stays in the result, so the status shows it as unknown evidence under its ID."""
     if not path.is_file():
         return {}, None
     try:
@@ -65,7 +80,33 @@ def load_demonstrations(path: Path) -> tuple[dict[str, Demonstration], str | Non
         }
     except (ValueError, KeyError, TypeError, AttributeError) as error:
         return {}, f"{path.name} is unusable: {error}"
+    invalid = [f"DMS-{rule}: {text}" for rule, demo in found.items() if (text := demonstration_problem(demo))]
+    if invalid:
+        return found, f"{path.name} holds invalid demonstrations: " + "; ".join(invalid)
     return found, None
+
+
+def safe_files(base: Path, pattern: str, root: Path) -> list[Path]:
+    """Regular files below ``base`` that stay inside ``root``; symlinks are not followed."""
+    if not base.is_dir():
+        return []
+    return sorted(
+        path
+        for path in base.rglob(pattern)
+        if path.is_file() and not path.is_symlink() and root in path.resolve().parents
+    )
+
+
+def _copy_safe(source: Path, destination: Path, root: Path) -> None:
+    """Copy the files of ``source`` (a file or a directory) that stay inside ``root``; others are left out."""
+    if source.is_dir():
+        files = safe_files(source, "*", root)
+    else:
+        files = [source] if source.is_file() and not source.is_symlink() and root in source.resolve().parents else []
+    for path in files:
+        target = destination / path.relative_to(source) if source.is_dir() else destination
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, target)
 
 
 def cited_by_tests(root: Path, rule_ids: list[str]) -> dict[str, list[str]]:
@@ -88,8 +129,8 @@ def cited_by_tests(root: Path, rule_ids: list[str]) -> dict[str, list[str]]:
 
 def apply_demonstration(copy: Path, demo: Demonstration) -> str | None:
     """Apply the violation to the tree at ``copy``; the problem text, or None when it was applied."""
-    if demo.mode not in {"append", "create", "swap", "replace"}:
-        return f"demonstration mode {demo.mode!r} of {demo.file} is unknown"
+    if problem := demonstration_problem(demo):
+        return problem
     target = (copy / demo.file).resolve()
     if copy.resolve() not in target.parents or (demo.mode != "create" and not target.is_file()):
         return f"demonstration file {demo.file} is not part of the copied tree"
@@ -115,17 +156,11 @@ def _demonstrate(root: Path, demo: Demonstration, run: Callable[[Path], list[Any
     counted = f"DMS-{demo.reports or demo.rule}"
     with tempfile.TemporaryDirectory(prefix="dcg-demo-") as scratch:
         copy = Path(scratch)
+        base = root.resolve()
         for name in COPIED:
-            source = root / name
-            if source.is_dir():
-                shutil.copytree(source, copy / name, symlinks=False)
-            elif source.is_file():
-                (copy / name).parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, copy / name)
-        for vendor in (root / "app/static/vendor").rglob("*.css"):
-            target = copy / vendor.relative_to(root)
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(vendor, target)
+            _copy_safe(root / name, copy / name, base)
+        for vendor in safe_files(root / "app/static/vendor", "*.css", base):
+            _copy_safe(vendor, copy / vendor.relative_to(base), base)
         # The copy lacks tests/ and tools/, so its own baseline (not the repository's) is the reference.
         before = sum(1 for f in run(copy) if f.rule == counted)
         if problem := apply_demonstration(copy, demo):

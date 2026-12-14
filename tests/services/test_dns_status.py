@@ -8,23 +8,41 @@
 
 from __future__ import annotations
 
+import socket
 import threading
+import time
+from datetime import UTC, datetime
 
+import dns.flags
+import dns.message
+import dns.resolver
+import dns.rrset
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
 from app.services.diagnostics import CheckStatus, DnsCheckItem, DnsReport
 from app.services.dkim_keygen import dns_record
-from app.services.dkim_overview import DkimState, DkimTarget, build_dkim_overview, describe_key
+from app.services.dkim_overview import (
+    DkimState,
+    DkimTarget,
+    build_dkim_overview,
+    describe_key,
+    dkim_provenance,
+)
+from app.services.dmarc_overview import build_dmarc_overview
 from app.services.dns_record_state import MAX_SHOWN_LENGTH, RecordState
+from app.services.dns_resolver import DnspythonResolver
 from app.services.dns_status import (
     DnsRefresher,
     DnsStatusCache,
+    build_dmarc_record,
     build_spf_record,
     display_status,
+    dkim_display,
     dns_verdict,
-    dns_warnings,
+    mx_display,
     parse_spf,
+    spf_warnings,
 )
 from app.services.spf_overview import build_spf_overview
 
@@ -46,6 +64,16 @@ def _item(record: str, status: CheckStatus) -> DnsCheckItem:
 def test_only_a_found_record_maps_to_ok(status: CheckStatus, kind: str) -> None:
     assert display_status(_item("SPF", status)) == kind
     assert display_status(None) == "unknown"
+
+
+def test_the_default_cache_keeps_a_lookup_for_a_day(monkeypatch: pytest.MonkeyPatch) -> None:
+    cache = DnsStatusCache()
+    cache.store(DnsReport("example.org", (_item("SPF", CheckStatus.CORRECT),)))
+    now = time.monotonic()
+    monkeypatch.setattr(time, "monotonic", lambda: now + 23 * 3600)
+    assert cache.get("example.org") is not None
+    monkeypatch.setattr(time, "monotonic", lambda: now + 25 * 3600)
+    assert cache.get("example.org") is None
 
 
 def test_cache_serves_stored_spf_and_dkim_and_expires() -> None:
@@ -81,16 +109,34 @@ def test_spf_builder_rejects_an_include_host_with_a_bad_label(host: str) -> None
         build_spf_record(use_mx=False, includes=[host], addresses=[], policy="~all")
 
 
-@pytest.mark.parametrize("host", ["spf.mail.example.org", "xn--bcher-kva.example", "a-b.example.org"])
+@pytest.mark.parametrize(
+    "host", ["spf.mail.example.org", "xn--bcher-kva.example", "a-b.example.org", "_spf.example.org"]
+)
 def test_spf_builder_accepts_valid_include_hosts(host: str) -> None:
     assert f"include:{host}" in build_spf_record(use_mx=False, includes=[host], addresses=[], policy="~all")
+
+
+def test_spf_builder_refuses_more_than_ten_dns_lookups() -> None:
+    includes = [f"s{index}.io" for index in range(11)]
+    with pytest.raises(ValueError, match="10 DNS lookups"):
+        build_spf_record(use_mx=False, includes=includes, addresses=[], policy="~all")
+    assert build_spf_record(use_mx=False, includes=includes[:10], addresses=[], policy="~all")
+    with pytest.raises(ValueError, match="10 DNS lookups"):
+        build_spf_record(use_mx=True, includes=includes[:10], addresses=[], policy="~all")
+
+
+@pytest.mark.parametrize("policy", ["-all", "~all", "?all"])
+def test_a_built_spf_record_parses_back_to_its_builder_settings(policy: str) -> None:
+    settings = {"use_mx": True, "includes": ["_spf.example.org", "spf.example.net"], "addresses": ["192.0.2.0/24"]}
+    assert parse_spf(build_spf_record(**settings, policy=policy)) == settings | {"policy": policy}
 
 
 HOST = "mail.example.org"
 
 
-def _report(**statuses: CheckStatus) -> DnsReport:
+def _report(*, dkim_expected: str | None = "v=DKIM1; p=KEY", **statuses: CheckStatus) -> DnsReport:
     actual = {"MX": f"10 {HOST}"}
+    expected = {"DKIM": dkim_expected}
     base = {
         "MX": CheckStatus.CORRECT,
         "SPF": CheckStatus.CORRECT,
@@ -100,7 +146,10 @@ def _report(**statuses: CheckStatus) -> DnsReport:
     base |= {name.upper(): status for name, status in statuses.items()}
     return DnsReport(
         "example.org",
-        tuple(DnsCheckItem(record, "example.org", status, None, actual.get(record)) for record, status in base.items()),
+        tuple(
+            DnsCheckItem(record, "example.org", status, expected.get(record), actual.get(record))
+            for record, status in base.items()
+        ),
     )
 
 
@@ -112,6 +161,10 @@ def _verdict(report: DnsReport, host: str = HOST) -> tuple[bool | None, str]:
 
 def test_correct_records_for_the_mail_host_pass() -> None:
     assert _verdict(_report()) == (True, "")
+
+
+def test_a_published_dkim_key_without_a_local_key_is_unknown_never_a_pass() -> None:
+    assert _verdict(_report(dkim_expected=None)) == (None, "DKIM: no local key to compare")
 
 
 def test_missing_and_deviating_records_are_named_and_fail() -> None:
@@ -209,25 +262,18 @@ def _status(**items: tuple[CheckStatus, str | None, str]) -> object:
     return cache.get("example.org")
 
 
-def test_warnings_name_unknown_open_policy_lookup_limit_and_foreign_mx() -> None:
+def test_spf_notes_name_an_open_policy_and_the_lookup_limit_and_a_foreign_mx_is_a_mismatch() -> None:
     lookups = " ".join(f"include:h{n}.example" for n in range(11))
     status = _status(
         spf=(CheckStatus.CORRECT, f"v=spf1 {lookups} +all", ""),
         mx=(CheckStatus.CORRECT, "10 other.example.net", ""),
-        dkim=(CheckStatus.UNAVAILABLE, None, ""),
     )
-    texts = [warning.text for warning in dns_warnings(status, mail_host="mail.example.org")]
+    texts = [warning.text for warning in spf_warnings(status.spf)]
     assert any("+all" in text for text in texts)
     assert any("more than 10 DNS lookups" in text for text in texts)
-    assert any("do not name the mail host mail.example.org" in text for text in texts)
-    assert any("DKIM record could not be looked up" in text for text in texts)
-
-
-def test_multiple_spf_records_are_a_mismatch_warning_and_correct_records_warn_nothing() -> None:
-    status = _status(spf=(CheckStatus.DIVERGENT, "v=spf1 -all | v=spf1 mx -all", "multiple SPF records"))
-    assert "multiple SPF records" in dns_warnings(status)[0].text
-    assert dns_warnings(_status(spf=(CheckStatus.CORRECT, "v=spf1 mx -all", ""))) == []
-    assert dns_warnings(None) == []
+    assert mx_display(status.mx, "mail.example.org") == "mismatch"
+    assert spf_warnings(_status(spf=(CheckStatus.CORRECT, "v=spf1 mx -all", "")).spf) == []
+    assert spf_warnings(None) == []
 
 
 def _dkim_status(status: CheckStatus, actual: str | None = None, detail: str = "", selector: str = "mail"):
@@ -242,15 +288,15 @@ def staged_record() -> str:
     return dns_record(rsa.generate_private_key(65537, 2048), "example.org", "mail").record_value
 
 
-def test_a_published_key_is_read_and_judged_correct_without_using_itself_as_expectation(staged_record: str) -> None:
+def test_a_published_key_without_a_local_key_is_unknown_never_correct(staged_record: str) -> None:
     status = _dkim_status(CheckStatus.CORRECT, staged_record)
     overview = build_dkim_overview(DkimTarget("example.org", "mail", "default"), status)
-    assert overview.state is DkimState.CORRECT
+    assert overview.state is DkimState.UNKNOWN
     assert (overview.key_type, overview.key_bits) == ("rsa", 2048)
     assert overview.expected is None
-    assert "was not compared" in overview.reason
+    assert "no local key to compare" in overview.reason
+    assert overview.regenerate_offered
     assert not overview.generator_open
-    assert not overview.generator_offered
 
 
 def test_a_staged_key_is_the_only_expected_record_and_a_stale_cached_pass_is_compared_again(
@@ -264,9 +310,10 @@ def test_a_staged_key_is_the_only_expected_record_and_a_stale_cached_pass_is_com
         DkimTarget("example.org", "mail", "staged", staged_record), _dkim_status(CheckStatus.CORRECT, other)
     )
     assert (same.state, differs.state) == (DkimState.CORRECT, DkimState.MISMATCH)
-    assert "matches the staged key" in same.reason
-    assert "differs from the staged key" in differs.reason
+    assert "matches the key on this server" in same.reason
+    assert "does not belong to the key on this server" in differs.reason
     assert differs.expected == staged_record
+    assert (same.regenerate_offered, differs.regenerate_offered) == (False, True)
 
 
 def test_an_unusable_published_record_is_a_mismatch_with_the_reason() -> None:
@@ -282,8 +329,9 @@ def test_a_missing_key_opens_the_generator_unless_one_is_staged(staged_record: s
     bare = build_dkim_overview(DkimTarget("example.org", "mail", "default"), status)
     staged = build_dkim_overview(DkimTarget("example.org", "mail", "staged", staged_record), status)
     assert bare.state is DkimState.MISSING
-    assert (bare.generator_open, bare.generator_offered) == (True, False)
-    assert (staged.generator_open, staged.generator_offered) == (False, True)
+    assert (bare.generator_open, bare.generator_beside, bare.generator_offered) == (True, False, False)
+    assert (staged.generator_open, staged.generator_beside, staged.generator_offered) == (False, True, False)
+    assert bare.generator_unavailable is staged.generator_unavailable is None
 
 
 @pytest.mark.parametrize("status", [CheckStatus.TIMEOUT, CheckStatus.UNAVAILABLE])
@@ -294,6 +342,109 @@ def test_a_failed_lookup_is_unknown_and_never_opens_the_generator(status: CheckS
     assert bare.state is staged.state is DkimState.UNKNOWN
     assert (bare.generator_open, bare.generator_offered) == (False, True)
     assert (staged.generator_open, staged.generator_offered) == (False, False)
+
+
+@pytest.fixture(scope="module")
+def long_record() -> str:
+    return dns_record(rsa.generate_private_key(65537, 3072), "example.org", "mail").record_value
+
+
+def test_the_local_key_metadata_comes_from_the_actual_key_even_while_dns_is_missing(long_record: str) -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "staged", long_record), _dkim_status(CheckStatus.MISSING)
+    )
+    assert overview.state is DkimState.MISSING
+    assert (overview.local_key_type, overview.local_key_bits) == ("rsa", 3072)
+    assert (overview.key_type, overview.key_bits) == (None, None)
+
+
+def test_local_and_published_key_metadata_are_kept_apart(staged_record: str, long_record: str) -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "staged", long_record), _dkim_status(CheckStatus.CORRECT, staged_record)
+    )
+    assert (overview.local_key_bits, overview.key_bits) == (3072, 2048)
+
+
+def test_without_a_prepared_key_there_is_no_local_metadata_and_no_provenance() -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "default"),
+        _dkim_status(CheckStatus.MISSING),
+        provenance=dkim_provenance([], "x"),
+    )
+    assert (overview.local_key_type, overview.local_key_bits, overview.provenance) == (None, None, None)
+
+
+@pytest.mark.parametrize(
+    ("status", "needle"),
+    [
+        (CheckStatus.CORRECT, "replacing a published key is not supported"),
+        (CheckStatus.TIMEOUT, "is never replaced"),
+    ],
+)
+def test_an_unavailable_generator_is_explained_where_a_key_is_published_or_prepared(
+    status: CheckStatus, needle: str, staged_record: str
+) -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "staged", staged_record), _dkim_status(status, staged_record)
+    )
+    assert overview.generator_unavailable is not None
+    assert needle in overview.generator_unavailable
+
+
+def test_a_malformed_published_record_is_a_mismatch_and_offers_a_new_key() -> None:
+    status = _dkim_status(CheckStatus.DIVERGENT, "v=DKIM1; k=rsa; p=%%%", "key is not valid base64")
+    overview = build_dkim_overview(DkimTarget("example.org", "mail", "default"), status)
+    assert overview.state is DkimState.MISMATCH
+    assert overview.regenerate_offered
+    assert overview.generator_unavailable is None
+
+
+def test_the_rotation_selector_is_mail_and_the_month() -> None:
+    overview = build_dkim_overview(
+        DkimTarget("example.org", "mail", "default"), None, now=datetime(2026, 12, 8, tzinfo=UTC)
+    )
+    assert overview.rotation_selector == "mail202612"
+    assert not overview.regenerate_offered
+
+
+def test_the_dkim_cell_never_passes_a_key_without_a_local_key_to_compare(staged_record: str) -> None:
+    bare = _dkim_status(CheckStatus.CORRECT, staged_record).dkim
+    compared = DnsCheckItem("DKIM", bare.name, CheckStatus.CORRECT, staged_record, staged_record)
+    assert (dkim_display(bare), dkim_display(compared)) == ("unknown", "correct")
+    assert dkim_display(None) == "unknown"
+
+
+def test_provenance_is_proven_only_by_a_successful_generation_of_the_same_record_newest_first() -> None:
+    name = "mail._domainkey.example.org"
+    generate = "dkim.key.generate"
+    rows = [
+        {
+            "action": generate,
+            "result": "rejected",
+            "target": name,
+            "actor": "mallory",
+            "ts_utc": "2026-12-03T00:00:00+00:00",
+        },
+        {"action": generate, "result": "success", "target": "s2._domainkey.example.org", "actor": "eve", "ts_utc": "t"},
+        {
+            "action": generate,
+            "result": "success",
+            "target": name,
+            "actor": "root",
+            "ts_utc": "2026-12-01T10:00:00+00:00",
+        },
+        {
+            "action": generate,
+            "result": "success",
+            "target": name,
+            "actor": "older",
+            "ts_utc": "2026-11-01T10:00:00+00:00",
+        },
+    ]
+    proven = dkim_provenance(rows, name)
+    assert (proven.origin, proven.actor, proven.when) == ("proven", "root", "2026-12-01T10:00:00+00:00")
+    unproven = dkim_provenance(rows[:2], name)
+    assert (unproven.origin, unproven.actor, unproven.when) == ("unproven", None, None)
 
 
 def test_without_a_lookup_of_this_selector_the_state_is_checking_or_unknown_but_never_missing() -> None:
@@ -407,3 +558,94 @@ def test_an_older_check_never_overwrites_a_newer_result() -> None:
     cache.store(newer, started_at=20.0)
     cache.store(older, started_at=10.0)
     assert cache.get("example.org").spf.status is CheckStatus.CORRECT
+
+
+def test_the_dmarc_record_is_a_monitoring_start_for_the_domain_alone() -> None:
+    assert build_dmarc_record("example.org") == "v=DMARC1; p=none; rua=mailto:postmaster@example.org"
+
+
+@pytest.mark.parametrize(
+    "domain",
+    ["", "localhost", "bad_domain.example", "Example.org", "a b.example", "example.org;p=reject", "x@example.org"],
+)
+def test_the_dmarc_record_is_refused_for_an_invalid_domain(domain: str) -> None:
+    with pytest.raises(ValueError, match="valid domain"):
+        build_dmarc_record(domain)
+
+
+def _dmarc_status(status: CheckStatus, actual: str | None = None, detail: str = "") -> object:
+    cache = DnsStatusCache()
+    cache.store(DnsReport("example.org", (DnsCheckItem("DMARC", "_dmarc.example.org", status, None, actual, detail),)))
+    return cache.get("example.org")
+
+
+@pytest.mark.parametrize(
+    ("status", "state"),
+    [
+        (CheckStatus.CORRECT, RecordState.CORRECT),
+        (CheckStatus.MISSING, RecordState.MISSING),
+        (CheckStatus.DIVERGENT, RecordState.MISMATCH),
+        (CheckStatus.TIMEOUT, RecordState.UNKNOWN),
+        (CheckStatus.UNAVAILABLE, RecordState.UNKNOWN),
+    ],
+)
+def test_the_dmarc_overview_judges_the_cached_lookup_with_the_shared_states(
+    status: CheckStatus, state: RecordState
+) -> None:
+    overview = build_dmarc_overview("example.org", _dmarc_status(status, "v=DMARC1; p=none"))
+    assert overview.state is state
+    assert overview.record_name == "_dmarc.example.org"
+    assert overview.suggestion == "v=DMARC1; p=none; rua=mailto:postmaster@example.org"
+    assert overview.suggestion_open is (state is RecordState.MISSING)
+
+
+def test_the_dmarc_overview_without_a_lookup_is_checking_while_one_is_expected_else_unknown() -> None:
+    assert build_dmarc_overview("example.org", None, waiting=True).state is RecordState.CHECKING
+    assert build_dmarc_overview("example.org", None).state is RecordState.UNKNOWN
+    no_dmarc = DnsStatusCache()
+    no_dmarc.store(DnsReport("example.org", ()))
+    assert build_dmarc_overview("example.org", no_dmarc.get("example.org")).state is RecordState.UNKNOWN
+
+
+def test_the_dmarc_overview_of_an_invalid_domain_suggests_nothing_and_bounds_the_published_text() -> None:
+    assert build_dmarc_overview("bad_domain", None).suggestion is None
+    long_text = "v=DMARC1; p=none; " + "x" * (MAX_SHOWN_LENGTH + 10)
+    overview = build_dmarc_overview("example.org", _dmarc_status(CheckStatus.DIVERGENT, long_text, "malformed entry"))
+    assert overview.published is not None
+    assert len(overview.published) <= MAX_SHOWN_LENGTH + 1
+    assert "malformed entry" in overview.reason
+
+
+def test_a_txt_answer_over_512_bytes_is_read_from_a_resolver_that_fails_the_tcp_retry() -> None:
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+    server.settimeout(5)
+    port = server.getsockname()[1]
+    chunks = [f"v=spf1 {n}" + "a" * 200 for n in range(4)]
+
+    def serve() -> None:
+        data, peer = server.recvfrom(4096)
+        query = dns.message.from_wire(data)
+        reply = dns.message.make_response(query)
+        if query.edns < 0:
+            reply.flags |= dns.flags.TC
+        else:
+            reply.answer.append(dns.rrset.from_text_list("big.test.", 60, "IN", "TXT", [f'"{c}"' for c in chunks]))
+        server.sendto(reply.to_wire(), peer)
+
+    resolver_class = dns.resolver.Resolver
+
+    def local_resolver() -> dns.resolver.Resolver:
+        resolver = resolver_class(configure=False)
+        resolver.nameservers = ["127.0.0.1"]
+        resolver.nameserver_ports = {"127.0.0.1": port}
+        return resolver
+
+    thread = threading.Thread(target=serve)
+    thread.start()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(dns.resolver, "Resolver", local_resolver)
+        texts = DnspythonResolver().txt("big.test", 5.0)
+    thread.join()
+    server.close()
+    assert sorted(texts) == chunks

@@ -12,12 +12,13 @@ measurement gap and never a negative or zero value. An incomplete bucket is ``No
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from app.adapters.contract import SPAM_ACTIONS, action_counter
+from app.metrics.tsdb import Point
 from app.schemas.capabilities import Capability
 
 GAP_COUNTER_RESET = "counter_reset"
@@ -61,7 +62,7 @@ class UnknownMetricError(ValueError):
 
 
 class UnsupportedRangeError(ValueError):
-    """Only the 24 h range exists."""
+    """The requested range is not available from the data source."""
 
 
 @dataclass(frozen=True)
@@ -194,11 +195,23 @@ def spam_rate(spam: Sequence[Delta], scanned: Sequence[Delta], *, expected_inter
     return SpamRate(sum(spam_value for spam_value, _ in pairs) / total, len(pairs), expected_intervals)
 
 
+FIRST_INTERVAL_ROUNDS = 2
+
+
+def first_interval_pending(deltas: Sequence[Delta]) -> bool:
+    """No valid interval yet and fewer than two sampler rounds recorded (a base and a first delta)."""
+    return len(deltas) < FIRST_INTERVAL_ROUNDS and not any(delta.value is not None for delta in deltas)
+
+
 def deltas_from_rows(rows: Sequence[Mapping[str, Any]]) -> list[Delta]:
     return [
         Delta(datetime.fromisoformat(row["bucket_ts"]), row["value"], row["gap_reason"], row["raw_counter"])
         for row in rows
     ]
+
+
+def deltas_from_points(points: Iterable[Point]) -> list[Delta]:
+    return [Delta(point.ts, point.value, point.gap_reason, point.raw_counter) for point in points]
 
 
 def timeseries_payload(

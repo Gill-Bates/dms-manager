@@ -5,16 +5,20 @@
 #
 
 """What the GUI says about operational readiness (Requirements 8 and 12 of the first-start task).
-Pure: it adds up facts that their owners observed. A fact nobody observed is None and counts as unknown,
-and the container healthcheck is deliberately no input, so reachability alone never means production ready.
-READY follows only from the freshly measured check facts. The activation state can block READY ("failed",
-"awaiting_external_apply") but never grants it: "restored" and every other state add no reason and imply no success.
+Pure apart from the DMS abort text read from the executor: it adds up facts that their owners observed.
+A fact nobody observed is None and counts as unknown, and the container healthcheck is deliberately no input,
+so reachability alone never means production ready. READY follows only from the freshly measured check facts.
+The activation state can block READY ("failed", "starting") but never grants it.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import StrEnum
+
+from app.adapters.version_declaration import LockState
+from app.executor_link import probe_failure
+from app.services.read_state import BADGE_KEY_PENDING
 
 
 class Level(StrEnum):
@@ -56,6 +60,13 @@ class ReadinessFacts:
     dns_detail: str = ""
     postmaster_configured: bool | None = None
     activation: str | None = None
+    adapter_selected: bool | None = None
+    adapter_detail: str = ""
+    dms_pending: bool | None = None
+    version_lock: str | None = None
+    dms_partial: bool | None = None
+    dms_failure: str = ""
+    executor_busy: bool = False
 
 
 @dataclass(frozen=True)
@@ -120,7 +131,7 @@ _LABELS = {
 
 
 _ACTIVATION_FAILED = "failed"
-_ACTIVATION_AWAITING_APPLY = "awaiting_external_apply"
+_ACTIVATION_AWAITING_APPLY = "starting"
 
 
 def production_reasons(readiness: Readiness | None) -> tuple[Reason, ...]:
@@ -130,7 +141,19 @@ def production_reasons(readiness: Readiness | None) -> tuple[Reason, ...]:
     return tuple(reason for reason in readiness.reasons if reason.code in PRODUCTION_CODES)
 
 
+def _with_executor_failure(facts: ReadinessFacts) -> ReadinessFacts:
+    """The executor knows an abort at once; the cached snapshot may still show the DMS that was running before it."""
+    known, failure = probe_failure()
+    if not known:
+        # No executor answer younger than 30 s: neither "reachable" nor "unreachable" can be vouched for.
+        return facts if facts.dms_reachable is False else replace(facts, dms_reachable=None, executor_busy=True)
+    if not failure:
+        return facts
+    return replace(facts, dms_reachable=False, dms_partial=False, dms_pending=False, dms_failure=failure)
+
+
 def assess(facts: ReadinessFacts) -> Readiness:
+    facts = _with_executor_failure(facts)
     reasons = tuple(
         Reason(
             code,
@@ -172,9 +195,13 @@ def assess(facts: ReadinessFacts) -> Readiness:
 
 
 def _text(code: str, text: str, facts: ReadinessFacts) -> str:
-    """The DNS reason names the records that were found missing or could not be looked up."""
+    """The DNS reason names the records that were found missing or could not be looked up; the DMS reason the abort."""
     if code == "dns" and facts.dns_detail:
         return f"{text.rstrip('.')}: {facts.dns_detail}."
+    if code == "dms" and facts.executor_busy:
+        return EXECUTOR_BUSY_REASON
+    if code == "dms" and facts.dms_failure:
+        return f"{text.rstrip('.')}: {facts.dms_failure}."
     return text
 
 
@@ -186,3 +213,82 @@ def _stage(facts: ReadinessFacts) -> Stage:
     if facts.prepared is False:
         return Stage.NOT_STARTED
     return Stage.UNKNOWN
+
+
+class ConnectionState(StrEnum):
+    CONNECTED = "connected"
+    PENDING = "pending"
+    VERSION_CHECKING = "version_checking"
+    VERSION_NOT_CONFIRMED = "version_not_confirmed"
+    NOT_CONNECTED = "not_connected"
+    NO_ADAPTER = "no_adapter"
+
+
+class NextStepTarget(StrEnum):
+    SETUP = "setup"
+    SERVICES = "services"
+
+
+@dataclass(frozen=True)
+class DmsConnection:
+    """The one answer to "is the DMS connected"; ``badge`` is a key of the status vocabulary, empty when connected."""
+
+    state: ConnectionState
+    title: str = ""
+    badge: str = ""
+    reason: str = ""
+    next_step: str = ""
+    target: NextStepTarget | None = None
+
+    @property
+    def connected(self) -> bool:
+        return self.state is ConnectionState.CONNECTED
+
+
+TITLE_NOT_CONNECTED = "Mail server not connected"
+TITLE_VERSION_NOT_CONFIRMED = "Mail server version not confirmed"
+TITLE_PENDING = "Mail server is being read"
+TITLE_NO_ADAPTER = "No adapter for this mail server"
+PARTIAL_READ_REASON = "Part of the mail server state could not be read yet; it is read again in the background."
+EXECUTOR_BUSY_REASON = "The executor is busy; the mail server state is checked again."
+NO_ADAPTER_REASON = "No DMS adapter is active for this mail server version."
+SETUP_NEXT_STEP = "Open the setup page to finish the mail server setup."
+_REASONS = {code: (failed, unknown) for code, _name, failed, unknown in _CHECKS}
+
+
+def connection(facts: ReadinessFacts) -> DmsConnection:
+    """Derives the DMS connection from the facts alone: no adapter, unconfirmed version, first read, unreachable DMS.
+    An unconfirmed version outranks reachability because its reads fail for that very reason."""
+    facts = _with_executor_failure(facts)
+    dms_failed, dms_unknown = _REASONS["dms"]
+    version_failed, version_unknown = _REASONS["version"]
+    if facts.adapter_selected is False:
+        return _signal(
+            facts, ConnectionState.NO_ADAPTER, TITLE_NO_ADAPTER, "failed", facts.adapter_detail or NO_ADAPTER_REASON
+        )
+    if facts.version_confirmed is False and facts.version_lock != LockState.UNREACHABLE.value:
+        if facts.version_lock == LockState.CHECKING.value:
+            return _signal(
+                facts, ConnectionState.VERSION_CHECKING, TITLE_VERSION_NOT_CONFIRMED, BADGE_KEY_PENDING, version_unknown
+            )
+        return _signal(
+            facts, ConnectionState.VERSION_NOT_CONFIRMED, TITLE_VERSION_NOT_CONFIRMED, "unknown", version_failed
+        )
+    if facts.version_confirmed is False or (facts.dms_reachable is False and not facts.dms_partial):
+        failure = facts.dms_failure
+        reason = f"{dms_failed.rstrip('.')}: {failure}." if failure else dms_failed
+        return _signal(facts, ConnectionState.NOT_CONNECTED, TITLE_NOT_CONNECTED, "unavailable", reason)
+    # Connected needs a positive observation of each fact; an unobserved one stays pending.
+    observed = facts.adapter_selected is True and facts.version_confirmed is True and facts.dms_reachable is True
+    if facts.dms_partial or facts.dms_pending or not observed:
+        reason = (
+            PARTIAL_READ_REASON if facts.dms_partial else EXECUTOR_BUSY_REASON if facts.executor_busy else dms_unknown
+        )
+        return _signal(facts, ConnectionState.PENDING, TITLE_PENDING, BADGE_KEY_PENDING, reason)
+    return DmsConnection(ConnectionState.CONNECTED)
+
+
+def _signal(facts: ReadinessFacts, state: ConnectionState, title: str, badge: str, reason: str) -> DmsConnection:
+    if facts.setup_offered:
+        return DmsConnection(state, title, badge, reason, SETUP_NEXT_STEP, NextStepTarget.SETUP)
+    return DmsConnection(state, title, badge, reason, _LABELS["dms"][1], NextStepTarget.SERVICES)

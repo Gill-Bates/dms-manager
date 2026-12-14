@@ -12,7 +12,7 @@ import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/dashboard-charts.js", import.meta.url), "utf8");
 const context = vm.createContext({});
 vm.runInContext(SOURCE, context);
-const { chartModel, summarize, readConfig, seriesCue, totalsText, resolveColors, PARTIAL_POINT_STYLE } = context.DmsDashboardCharts;
+const { chartModel, summarize, readConfig, seriesCue, totalsText, resolveColors, PARTIAL_POINT_STYLE, SERIES_COLORS, LINE_WIDTH } = context.DmsDashboardCharts;
 
 // Values built inside the vm context have another Array prototype; compare plain copies.
 const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -205,6 +205,13 @@ test("DMS-CHART-004: seven series of the Rspamd chart are told apart by marker s
 	assert.equal(new Set([0, 1, 2, 3, 4, 5, 6].map((index) => seriesCue(index).pointStyle)).size, 7);
 });
 
+test("DMS-CHART-004: lines are 1.5 px and the first seven series differ in colour and line pattern together", () => {
+	assert.equal(LINE_WIDTH, 1.5);
+	const pairs = Array.from({ length: 7 }, (_, index) => JSON.stringify([SERIES_COLORS[index % SERIES_COLORS.length], plain(seriesCue(index).borderDash)]));
+	assert.equal(new Set(pairs).size, 7);
+	assert.equal(new Set(SERIES_COLORS).size, SERIES_COLORS.length);
+});
+
 test("DMS-CHART-001/003: the totals text sums valid values, marks gaps as a lower bound and names a series without data unknown", () => {
 	const model = chartModel([
 		{ state: "available", points: [point("2026-01-01T00:00:00Z", 2), point("2026-01-01T01:00:00Z", 3)] },
@@ -214,7 +221,7 @@ test("DMS-CHART-001/003: the totals text sums valid values, marks gaps as a lowe
 	assert.equal(totalsText(model, ["A", "B", "C"]), "Totals of the values shown: A: 5; B: at least 4; C: unknown.");
 });
 
-test("a failed range request clears values from the previously selected range", async () => {
+test("a failed range request keeps the previous drawing and says so in the summary", async () => {
 	const page = loadDashboard();
 	page.requests[0].resolve({ ok: true, json: async () => ({ points: [point("2026-01-01T00:00:00Z", 24)] }) });
 	await flush();
@@ -222,12 +229,21 @@ test("a failed range request clears values from the previously selected range", 
 	page.choose("7d");
 	page.requests[1].resolve({ ok: false, status: 503 });
 	await flush();
-	assert.deepEqual(plain(page.chart.data.labels), []);
-	assert.deepEqual(plain(page.chart.data.datasets[0].data), []);
+	assert.deepEqual(plain(page.chart.data.datasets[0].data), [24]);
 	assert.match(page.summary.textContent, /could not be loaded/);
-	assert.equal(page.attributes.has("data-chart-empty"), true);
+	assert.equal(page.attributes.has("data-chart-empty"), false);
 });
 
+test("the summary says Analyzing while the first interval is pending and states the plain result once settled", async () => {
+	const page = loadDashboard();
+	page.requests[0].resolve({ ok: true, json: async () => ({ state: "available", pending: true, points: [point("2026-01-01T00:00:00Z", null, true)] }) });
+	await flush();
+	assert.match(page.summary.textContent, /^Analyzing/);
+	page.choose("7d");
+	page.requests[1].resolve({ ok: true, json: async () => ({ state: "available", pending: false, points: [point("2026-01-01T00:00:00Z", null, true)] }) });
+	await flush();
+	assert.match(page.summary.textContent, /^No valid measurements/);
+});
 test("repeated same-range refresh hints keep the active request and schedule one fresh read", async () => {
 	const page = loadDashboard();
 	const first = page.requests[0];

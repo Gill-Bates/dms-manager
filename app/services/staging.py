@@ -66,6 +66,7 @@ from app.services.ports import (
     PermissionChecker,
     PermissionDeniedError,
 )
+from app.services.readiness import DmsConnection
 from app.settings.registry import (
     KEY_ALIAS_TARGETS,
     KEY_DOMAIN_EXISTS,
@@ -73,6 +74,7 @@ from app.settings.registry import (
     KEY_MAILBOX_EXISTS,
     KEY_MAILBOX_QUOTA,
     KEY_REGEX_ALIAS_TARGETS,
+    MANAGER_INTERNAL_KEYS,
     STAGE_PERMISSION,
     ApplyClass,
     SettingDefinition,
@@ -95,7 +97,6 @@ PERMISSION_APPLY = "changeset.apply"
 STATUS_STAGED = "staged"
 STATUS_IN_REVIEW = "in_review"
 STATUS_APPLYING = "applying"
-STATUS_AWAITING_EXTERNAL = "awaiting_external_apply"
 STATUS_SUCCEEDED = "succeeded"
 STATUS_PARTIAL = "partial"
 STATUS_FAILED = "failed"
@@ -106,7 +107,6 @@ STATUS_LABELS = {
     STATUS_STAGED: "staged",
     STATUS_IN_REVIEW: "in review",
     STATUS_APPLYING: "applying",
-    STATUS_AWAITING_EXTERNAL: "awaiting external apply",
     STATUS_SUCCEEDED: "applied",
     STATUS_PARTIAL: "partially applied",
     STATUS_FAILED: "failed",
@@ -119,20 +119,13 @@ LABEL_LAST_APPROVED = "last approved"
 TRANSITIONS: dict[str, frozenset[str]] = {
     STATUS_STAGED: frozenset({STATUS_IN_REVIEW, STATUS_DISCARDED}),
     STATUS_IN_REVIEW: frozenset({STATUS_STAGED, STATUS_APPLYING}),
-    STATUS_APPLYING: frozenset(
-        {STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED, STATUS_AWAITING_EXTERNAL}
-    ),
-    STATUS_AWAITING_EXTERNAL: frozenset(
-        {STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED, STATUS_DISCARDED}
-    ),
+    STATUS_APPLYING: frozenset({STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED}),
     STATUS_CONFLICTED: frozenset({STATUS_STAGED}),
 }
 EDITABLE_STATUSES = frozenset({STATUS_STAGED, STATUS_IN_REVIEW})
 # Only the Apply_Engine reaches these: they follow from execution, verification and the Desired_State_Snapshot.
-ENGINE_ONLY_STATUSES = frozenset(
-    {STATUS_APPLYING, STATUS_AWAITING_EXTERNAL, STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED}
-)
-OPEN_STATUSES = frozenset({STATUS_STAGED, STATUS_IN_REVIEW, STATUS_APPLYING, STATUS_AWAITING_EXTERNAL})
+ENGINE_ONLY_STATUSES = frozenset({STATUS_APPLYING, STATUS_SUCCEEDED, STATUS_PARTIAL, STATUS_FAILED, STATUS_CONFLICTED})
+OPEN_STATUSES = frozenset({STATUS_STAGED, STATUS_IN_REVIEW, STATUS_APPLYING})
 
 VALIDATION_OPEN = "open"
 VALIDATION_VALID = "valid"
@@ -145,6 +138,8 @@ CHANGE_REMOVED = "removed"
 CHANGE_RESET = "reset"
 UNKNOWN_TEXT = "unknown"
 RESET_TEXT = "Reset to DMS default"
+
+DMS_NOT_CONNECTED = "dms_not_connected"
 
 CONFLICT_STALE = "stale_base_revision"
 CONFLICT_OVERLAP = "overlapping_key"
@@ -200,6 +195,18 @@ class ChangeSetView(BaseModel):
     journal_id: str | None
     content_digest: str
     items: list[ChangeItemView]
+    # Derived from the connection signal on every read; never stored.
+    blocked: bool = False
+
+
+class RecheckResult(BaseModel):
+    """The outcome of Check again: the change set after re-validation; nothing was applied."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    change_set: ChangeSetView
+    valid: bool
+    applied: bool = False
 
 
 class DiffEntry(BaseModel):
@@ -264,6 +271,8 @@ class StagingOptions:
     clock: Callable[[], datetime] = utc_now
     changed: Callable[[], None] = lambda: None
     remember_password: Callable[[str, str, str], None] | None = None
+    # None leaves staging unguarded; the container always passes the connection signal.
+    connection: Callable[[], DmsConnection] | None = None
 
 
 @dataclass
@@ -282,6 +291,13 @@ def content_digest(base_revision: int | None, items: Iterable[Record]) -> str:
     return hashlib.sha256(json.dumps(material, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
+def _is_blocked(status: str, items: Iterable[Record], connection: DmsConnection | None) -> bool:
+    """An open set with a DMS-backed change waits while the DMS is not connected; manager-owned keys never wait."""
+    if connection is None or connection.connected or status not in EDITABLE_STATUSES | {STATUS_CONFLICTED}:
+        return False
+    return any(item["logical_key"] not in MANAGER_INTERNAL_KEYS for item in items)
+
+
 class StagingService:
     """Creates and edits Change_Sets in the staging area."""
 
@@ -295,6 +311,7 @@ class StagingService:
         self._hasher = dependencies.hasher
         self._changed = options.changed
         self._remember_password = options.remember_password
+        self._connection = options.connection
         self._deferred = threading.local()
         self._scope = threading.local()
         self._policy = options.policy
@@ -363,6 +380,7 @@ class StagingService:
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
             definition = self._definition(key, actor)
+            self._require_connection(definition)
             self._reject_restricted(definition)
             self._reject_direct_secret(definition)
             checked = self._checked(definition, key, value)
@@ -383,8 +401,9 @@ class StagingService:
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
             definition = self._definition(key, actor)
+            self._require_connection(definition)
             self._reject_restricted(definition)
-            if definition.apply_class is not ApplyClass.MAIL_SERVER_RECREATE:
+            if definition.apply_class is not ApplyClass.MAIL_SERVER_RESTART:
                 raise StagingError("reset_not_supported", f"{key} has no stored value that a reset could remove")
             self._reject_direct_secret(definition)
             self._reject_duplicate(self._items(change_set_id), key, resetting=True)
@@ -407,6 +426,7 @@ class StagingService:
         def work() -> ChangeItemView:
             change_set = self._editable(change_set_id)
             definition = self._definition(key, actor)
+            self._require_connection(definition)
             problems = self._policy.problems(address, password)
             if problems:
                 raise StagingError("password_policy", "; ".join(problems), {"problems": problems})
@@ -457,6 +477,7 @@ class StagingService:
             item = self._item_of(change_set_id, item_id)
             action.target = item["logical_key"]
             definition = self._definition(item["logical_key"], actor)
+            self._require_connection(definition)
             self._reject_restricted(definition)
             self._reject_direct_secret(definition)
             if item["kind"] == ChangeItemKind.RESET:
@@ -506,6 +527,7 @@ class StagingService:
 
         def work() -> DomainRemovalPlan:
             change_set = self._editable(change_set_id)
+            self._require_connection()
             items = self._items(change_set_id)
             inventory = self._read_inventory()
             staged = self._staged(items)
@@ -585,14 +607,12 @@ class StagingService:
         return [i for i in items if i["logical_key"].startswith(prefix)]
 
     def discard_change_set(self, actor: Actor, change_set_id: int) -> ChangeSetView:
-        """Discard a whole Change_Set; one in AwaitingExternalApply needs the apply permission (Requirement 42.14)."""
+        """Discard a whole Change_Set."""
 
         def work() -> ChangeSetView:
             change_set = self._load(change_set_id)
             status = change_set["status"]
-            if status == STATUS_AWAITING_EXTERNAL:
-                self._permissions.require(actor, PERMISSION_APPLY)
-            elif status == STATUS_IN_REVIEW:
+            if status == STATUS_IN_REVIEW:
                 self._change_sets.set_status(change_set_id, STATUS_STAGED)
             elif status != STATUS_STAGED:
                 raise StagingError("status_conflict", f"a change set in status {STATUS_LABELS[status]} is kept")
@@ -601,6 +621,20 @@ class StagingService:
 
         return self._act(actor, _Action("changeset.discard", PERMISSION_STAGE, change_set_id), work)
 
+    def recheck_change_set(self, actor: Actor, change_set_id: int) -> RecheckResult:
+        """Check again: re-validate an open set against the real state; it never applies and needs a connected DMS."""
+
+        def work() -> RecheckResult:
+            change_set = self._editable(change_set_id)
+            self.require_connected()
+            if any(self._is_mail_object(item["logical_key"]) for item in self._items(change_set_id)):
+                self._read_inventory()
+            self._after_edit(change_set)
+            view = self._view(change_set_id)
+            return RecheckResult(change_set=view, valid=view.validation_status == VALIDATION_VALID)
+
+        return self._act(actor, _Action("changeset.recheck", PERMISSION_STAGE, change_set_id), work)
+
     def rebase_change_set(self, actor: Actor, change_set_id: int) -> ChangeSetView:
         """Move a Change_Set to the latest Desired_State revision; a confirmation is void afterwards (43.2)."""
 
@@ -608,6 +642,7 @@ class StagingService:
             change_set = self._load(change_set_id)
             if change_set["status"] not in EDITABLE_STATUSES | {STATUS_CONFLICTED}:
                 raise StagingError("status_conflict", "the change set cannot be adjusted in this status")
+            self._refuse_if_blocked(change_set)
             self._change_sets.set_base_revision(change_set_id, self._latest_revision())
             # The old values are re-read, so the next Apply compares against the state the user has now seen.
             for item in self._items(change_set_id):
@@ -644,6 +679,25 @@ class StagingService:
 
         return self._act(actor, _Action("changeset.transition", PERMISSION_APPLY, change_set_id, new_status), work)
 
+    def require_not_blocked(self, change_set_id: int) -> None:
+        """Refuse prepare and apply of a change set that waits for the mail server; a no-op without a signal."""
+        self._refuse_if_blocked(self._load(change_set_id))
+
+    def require_connected(self) -> None:
+        """Refuse an action that reads the mail server by nature while it is not connected; a no-op without a signal."""
+        if self._connection is None:
+            return
+        signal = self._connection()
+        if not signal.connected:
+            raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
+
+    def _refuse_if_blocked(self, record: Record) -> None:
+        if self._connection is None:
+            return
+        signal = self._connection()
+        if _is_blocked(record["status"], self._items(int(record["id"])), signal):
+            raise StagingError(DMS_NOT_CONNECTED, signal.reason, {"state": signal.state.value})
+
     def get_change_set(self, actor: Actor, change_set_id: int) -> ChangeSetView:
         self._permissions.require(actor, PERMISSION_VIEW)
         return self._view(change_set_id)
@@ -655,7 +709,8 @@ class StagingService:
         self._permissions.require(actor, PERMISSION_VIEW)
         records = self._change_sets.list_filtered(statuses, newest=newest)
         items = self._change_sets.items_of(int(record["id"]) for record in records)
-        return [self._view_of(record, items[int(record["id"])]) for record in records]
+        connection = None if self._connection is None else self._connection()
+        return [self._view_of(record, items[int(record["id"])], connection) for record in records]
 
     def diff(self, actor: Actor, change_set_id: int) -> list[DiffEntry]:
         """The complete Configuration_Diff; a password shows only the fact of the change (Requirement 27.3)."""
@@ -673,9 +728,9 @@ class StagingService:
         for item in items:
             definition, _ = self._registry.lookup(item["logical_key"])
             for dependency in definition.dependencies:
-                if effective.get(dependency.when.key) != dependency.when.equals:
+                if not dependency.when.holds(effective.get(dependency.when.key)):
                     continue
-                satisfied = effective.get(dependency.requires.key) == dependency.requires.equals
+                satisfied = dependency.requires.holds(effective.get(dependency.requires.key))
                 views.append(
                     DependencyView(
                         key=item["logical_key"],
@@ -866,6 +921,11 @@ class StagingService:
             self._permissions.require(actor, definition.required_permission)
         return definition
 
+    def _require_connection(self, definition: SettingDefinition | None = None) -> None:
+        """Refuse a change that is written to DMS while the DMS connection signal is not connected."""
+        if definition is None or definition.key not in MANAGER_INTERNAL_KEYS:
+            self.require_connected()
+
     @staticmethod
     def _reject_restricted(definition: SettingDefinition) -> None:
         if definition.restriction is not None:
@@ -1020,7 +1080,7 @@ class StagingService:
             return None
         if definition.key in MAIL_OBJECT_TEMPLATES:
             return self._current_mail_value(key, definition)
-        if definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE:
+        if definition.apply_class is ApplyClass.MAIL_SERVER_RESTART:
             written = self._read_written(key)
             return None if written is None else written.value
         return self._read_state_value(key)
@@ -1090,12 +1150,12 @@ class StagingService:
         source = placeholders["alias"]
         return list(inventory.aliases.get((alias_kind_of(source), source), ()))
 
-    def _item_view(self, item: Record, definition: SettingDefinition) -> ChangeItemView:
-        sensitive = definition.sensitive
+    def _item_view(self, item: Record, definition: SettingDefinition | None) -> ChangeItemView:
+        sensitive = definition is None or definition.sensitive
         return ChangeItemView(
             id=int(item["id"]),
             logical_key=item["logical_key"],
-            apply_class=item["apply_class"],
+            apply_class=item["apply_class"] if definition is not None else ApplyClass.UNSUPPORTED.value,
             kind=ChangeItemKind(item["kind"]),
             old_value=None if sensitive else item["old_value"],
             new_value=None if sensitive else item["new_value"],
@@ -1105,10 +1165,24 @@ class StagingService:
     def _view(self, change_set_id: int) -> ChangeSetView:
         return self._view_of(self._load(change_set_id))
 
-    def _view_of(self, record: Record, items: list[Record] | None = None) -> ChangeSetView:
+    def _view_of(
+        self, record: Record, items: list[Record] | None = None, connection: DmsConnection | None = None
+    ) -> ChangeSetView:
         change_set_id = int(record["id"])
         items = self._items(change_set_id) if items is None else items
+        if connection is None and self._connection is not None:
+            connection = self._connection()
+        definitions: list[SettingDefinition | None] = []
+        unmanaged = False
+        for item in items:
+            try:
+                definition, _ = self._registry.lookup(item["logical_key"])
+            except UnknownSettingError:
+                definition = None
+                unmanaged = True
+            definitions.append(definition)
         return ChangeSetView(
+            blocked=unmanaged or _is_blocked(record["status"], items, connection),
             id=change_set_id,
             creator=record["creator"],
             created_at=record["created_at"],
@@ -1120,13 +1194,16 @@ class StagingService:
             result=record["result"],
             journal_id=record["journal_id"],
             content_digest=content_digest(record["base_revision"], items),
-            items=[self._item_view(item, self._registry.lookup(item["logical_key"])[0]) for item in items],
+            items=[self._item_view(item, definition) for item, definition in zip(items, definitions, strict=True)],
         )
 
     def _diff_entry(self, item: Record) -> DiffEntry:
         key = item["logical_key"]
-        definition, _ = self._registry.lookup(key)
-        if definition.sensitive:
+        try:
+            definition, _ = self._registry.lookup(key)
+        except UnknownSettingError:
+            definition = None
+        if definition is None or definition.sensitive:
             return DiffEntry(logical_key=key, change=CHANGE_CHANGED, sensitive=True, text=f"{key}: {MASKED_TEXT}")
         old, new = item["old_value"], item["new_value"]
         if item["kind"] == ChangeItemKind.RESET:

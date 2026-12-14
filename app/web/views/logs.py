@@ -21,7 +21,7 @@ from pydantic import BaseModel, Field
 from app.services.dms_views import LOG_CATEGORIES, DmsUnavailableError
 from app.services.log_events import KIND_OPTIONS, RANGE_OPTIONS, LogEvent, LogFilter, bound, parse
 from app.services.log_tail import CURSOR_PATTERN, TailState
-from app.web.support import Ctx, Problem, page, read_view, render
+from app.web.support import Ctx, Problem, connected_read_error, page, read_view, render
 
 router = APIRouter()
 BODY = "web/logs_body.html"
@@ -38,7 +38,6 @@ UNREADABLE_TEXT = "The log file exists but the manager cannot read it."
 @dataclass(frozen=True)
 class _History:
     events: list[LogEvent]
-    total: int
     truncated: bool
     cursor: str
     tail_state: TailState
@@ -61,16 +60,18 @@ def _history(ctx: Ctx, category: str, log_filter: LogFilter) -> _History | _Fail
     now = datetime.now(UTC)
     events = [parse(category, bound(line)) for line in reversed(lines)]
     shown = [event for event in events if log_filter.matches(event, now)]
-    return _History(shown, len(shown), truncated, cursor, state)
+    return _History(shown, truncated, cursor, state)
 
 
 def _read(ctx: Ctx, category: str, log_filter: LogFilter) -> tuple[_History | None, Problem | None]:
-    result, problem = read_view(lambda: _history(ctx, category, log_filter))
+    result, problem = read_view(lambda: _history(ctx, category, log_filter), ctx.services.dms_connection)
     if isinstance(result, _Failed):
-        state = "unavailable" if result.reason == UNAVAILABLE_TEXT else "unreadable"
-        return None, Problem(state, result.reason, None)
+        return None, Problem("unknown", result.reason, None)
     if problem is not None and problem.status is not None and problem.status.availability == "unavailable":
-        return None, Problem("unavailable", UNAVAILABLE_TEXT, problem.status)
+        if problem.status.evidence == "not_feasible":
+            return None, problem
+        return None, Problem("unknown", problem.reason or UNAVAILABLE_TEXT, problem.status)
+    problem = connected_read_error(problem)
     if result is not None and result.tail_state in (TailState.UNAVAILABLE, TailState.UNREADABLE):
         # The history read just succeeded, so the last tick's failed state is stale; the tail reports its own.
         result = replace(result, tail_state=TailState.READABLE)
@@ -91,8 +92,9 @@ def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
     log_filter = LogFilter.of(query.q, query.event, query.time_range)
     q = log_filter.q
     chosen = category if category in LOG_CATEGORIES else "smtp"
-    history, problem = _read(ctx, chosen, log_filter)
-    pages = 1 if history is None else max(1, -(-history.total // PAGE_SIZE))
+    connection = ctx.services.dms_connection()
+    history, problem = _read(ctx, chosen, log_filter) if connection.connected else (None, None)
+    pages = 1 if history is None else max(1, -(-len(history.events) // PAGE_SIZE))
     if page_number > pages:
         # A page beyond the last one would render "0 lines" next to a page count that disagrees.
         target = {"category": chosen, "q": q, "page": pages}
@@ -120,11 +122,12 @@ def show(ctx: Ctx, query: Annotated[LogsQuery, Query()]) -> Response:
         range_options=RANGE_OPTIONS,
         page_number=page_number,
         pages=pages,
-        result=None if history is None else _Shown(shown or [], history.total, history.truncated),
+        result=None if history is None else _Shown(shown or [], len(history.events), history.truncated),
         cursor="" if history is None else history.cursor,
         tail_state="unknown" if history is None else history.tail_state.value,
         live=history is not None and page_number == 1 and history.tail_state is TailState.READABLE,
         problem=problem,
+        connection=connection,
     )
 
 

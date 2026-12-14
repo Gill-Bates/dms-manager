@@ -29,7 +29,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
-from app.logging_throttle import EscalatingLog
+from app.runtime.logging_throttle import EscalatingLog
 
 # RFC 8305 section 5 recommends 250 ms as the connection attempt delay.
 ATTEMPT_DELAY = 0.25
@@ -416,7 +416,11 @@ class IMAP4TLS(imaplib.IMAP4_SSL):
 
     def _create_socket(self, timeout: float | None) -> socket.socket:
         sock = create_connection((self.host or None, self.port), timeout)
-        return self.ssl_context.wrap_socket(sock, server_hostname=self._tls_hostname)
+        try:
+            return self.ssl_context.wrap_socket(sock, server_hostname=self._tls_hostname)
+        except BaseException:
+            sock.close()
+            raise
 
 
 class HTTPConnection(http.client.HTTPConnection):

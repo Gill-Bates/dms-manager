@@ -29,10 +29,9 @@ from app.adapters.registry import (
 )
 from app.adapters.v17 import MANAGED_FILES, DmsAdapterV17
 from app.adapters.version_declaration import DIGEST_ENV, REVIEWED_RELEASES, VERSION_ENV
-from app.apply.deployment_export import DeploymentExportError, build_variables
 from app.config.volume import ManagedVolume
 from app.schemas.capabilities import Capability
-from app.settings.registry import default_registry
+from tests.fake_installer import attached
 
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / ".agents" / "contracts"
@@ -52,7 +51,7 @@ def test_only_a_registered_and_reviewed_release_selects_an_adapter() -> None:
         assert real_adapter_spec(version) is None
 
 
-@pytest.mark.parametrize("version", [UNRELEASED, ""])
+@pytest.mark.parametrize("version", [UNRELEASED, "", "17.0.1", "16.0.0", "latest"])
 def test_no_start_set_exists_for_an_unreleased_or_missing_version(version: str) -> None:
     with pytest.raises(KeyError):
         start_settings_for(version)
@@ -105,14 +104,13 @@ def test_every_registered_release_has_a_reviewed_digest_and_every_reviewed_relea
         assert re.fullmatch(r"sha256:[0-9a-f]{64}", digest)
 
 
-def test_every_registered_release_has_matrix_evidence_and_a_gate_result() -> None:
+def test_every_registered_release_has_matrix_evidence() -> None:
     matrix = load_matrix()
     tested = {entry.version for entry in matrix.tested_versions}
     assert tested == set(REAL_ADAPTERS)
     for version in REAL_ADAPTERS:
         proven = [f for f in matrix.functions if f.evidence is Evidence.PROVEN and version in f.tested_versions]
         assert proven, f"no proven function for {version}"
-        assert (CONTRACTS / "integration" / f"gate-result-{version}.json").is_file()
     for function in matrix.functions:
         assert set(function.tested_versions) <= set(REAL_ADAPTERS)
 
@@ -129,7 +127,7 @@ def test_every_adapter_contract_admits_every_registered_release() -> None:
 def _v17_with_files(root: Path, confirmed: bool) -> DmsAdapterV17:
     (root / "postfix-accounts.cf").write_text("a@example.test|{SHA512-CRYPT}$6$salt$hash\n")
     version = VersionResult(version="17.0.0" if confirmed else None, confirmed=confirmed)
-    return DmsAdapterV17(ManagedVolume(root, MANAGED_FILES), version=lambda: version)
+    return DmsAdapterV17(attached(ManagedVolume(root, MANAGED_FILES), root), version=lambda: version)
 
 
 @pytest.mark.parametrize("operation", ["list-mailboxes", "list-domains", "list-aliases"])
@@ -166,14 +164,6 @@ def test_only_the_apply_engine_creates_the_grant_that_a_configuration_operation_
     assert creators == {"apply/engine.py"}
 
 
-def test_the_bootstrap_start_set_exists_only_for_a_released_and_reviewed_version() -> None:
-    released = next(iter(REAL_ADAPTERS))
-    assert callable(start_settings_for(released))
-    for other in ("", "17.0.1", "16.0.0", "latest"):
-        with pytest.raises(KeyError):
-            start_settings_for(other)
-
-
-def test_a_deployment_export_cannot_be_built_without_a_released_adapter() -> None:
-    with pytest.raises(DeploymentExportError):
-        build_variables(IncompatibleDmsAdapter("no adapter"), {"services.rspamd.enabled": True}, {}, default_registry())
+def test_a_start_set_exists_for_every_registered_release() -> None:
+    for version in REAL_ADAPTERS:
+        assert callable(start_settings_for(version))

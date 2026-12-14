@@ -22,15 +22,14 @@ from app.db.sqlite.repositories import Record
 from app.schemas.domain import ObservationState
 from app.services.actual_state import ActualState, Observed
 from app.services.staging import content_digest
-from app.settings.registry import ApplyClass
+from app.settings.registry import ApplyClass, default_registry
 from tests.apply.support import PHRASE, build_world
-from tests.legacy_registry import legacy_registry
 from tests.services.doubles import ADMIN
 from tests.strategies import keys_for, values_for
 
 EXAMPLES = settings(max_examples=100, deadline=None, suppress_health_check=[HealthCheck.too_slow])
 QUOTA_FOR_NEW_MAILBOX = 5
-REGISTRY = legacy_registry()
+REGISTRY = default_registry()
 READ_AT = datetime(2026, 11, 28, tzinfo=UTC)
 ADAPTER_STATE = {"simulated": True, "version": "unknown", "writes_allowed": True, "capabilities": {}}
 PLANNABLE = [
@@ -60,10 +59,8 @@ def inputs(items: list[Record], actual: ActualState | None = None) -> PlanInputs
 
 @st.composite
 def staged_items(draw: st.DrawFn) -> list[Record]:
-    """Distinct valid items of one Apply class: a runtime-only or a recreate-only Change_Set."""
-    recreate = draw(st.booleans())
-    classes = {ApplyClass.CONTAINER_RECREATE} if recreate else {ApplyClass.RUNTIME_CHANGE}
-    definitions = [d for d in PLANNABLE if d.apply_class in classes]
+    """Distinct valid items of the runtime-change class."""
+    definitions = [d for d in PLANNABLE if d.apply_class is ApplyClass.RUNTIME_CHANGE]
     picked: dict[str, object] = {}
     for definition in draw(st.lists(st.sampled_from(definitions), min_size=1, max_size=6)):
         picked[draw(keys_for(definition))] = draw(values_for(definition))
@@ -75,7 +72,6 @@ def staged_items(draw: st.DrawFn) -> list[Record]:
 
 @EXAMPLES
 @given(items=staged_items(), data=st.data())
-@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_7_the_plan_is_the_same_for_the_same_change_set_and_actual_state(
     items: list[Record], data: st.DataObject
 ) -> None:
@@ -93,7 +89,6 @@ def test_property_7_the_plan_is_the_same_for_the_same_change_set_and_actual_stat
 
 @EXAMPLES
 @given(items=staged_items())
-@pytest.mark.usefixtures("legacy_container_recreate")
 def test_property_7_the_time_of_the_reading_does_not_change_the_plan(items: list[Record]) -> None:
     later = ActualState(datetime(2027, 1, 1, tzinfo=UTC), {}, simulated=True)
 
@@ -161,22 +156,6 @@ def test_a_plan_never_carries_a_secret() -> None:
     assert plan.steps[0].secret_parameters == ["password_hash"]
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_a_container_recreate_plan_names_the_recreation_the_interruption_and_the_risk() -> None:
-    plan = build_plan(inputs([record("services.fail2ban.enabled", False)]))
-
-    assert plan.recreations == ["DMS container (recreation)"]
-    assert plan.interruption_expected
-    assert plan.requires_management_backup
-    assert plan.last_verified_dms_backup is None
-    assert plan.requires_risk_confirmation
-    assert any("DMS backup" in reason for reason in plan.risk_reasons)
-    (step,) = plan.steps
-    assert step.operation == "export-deployment"
-    assert step.parameters["settings"]["services.fail2ban.enabled"] is False
-    assert "services.rspamd.enabled" in step.parameters["settings"]  # every service of the profile is explicit
-
-
 MESSAGE_LIMIT = "mail.message_size_limit"
 MAILBOX_LIMIT = "mail.mailbox_size_limit"
 
@@ -187,13 +166,13 @@ def start_inputs(items: list[Record], stored: dict[str, str]) -> PlanInputs:
     return replace(inputs(items), prepare_start_write=adapter.prepare_start_write)
 
 
-def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_over_the_recreate() -> None:
+def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter() -> None:
     items = [record(MESSAGE_LIMIT, 20_000_000), {**record(MAILBOX_LIMIT, None), "kind": "reset"}]
     plan = build_plan(start_inputs(items, {"POSTFIX_MAILBOX_SIZE_LIMIT": "30000000"}))
 
     (step,) = plan.steps
     assert step.operation == "write-start-settings"
-    assert step.apply_class == "mail_server_recreate"
+    assert step.apply_class == "mail_server_restart"
     assert step.parameters["settings"] == {MESSAGE_LIMIT: 20_000_000, MAILBOX_LIMIT: {"reset": True}}
     assert step.parameters["expected_before"] == {MESSAGE_LIMIT: None, MAILBOX_LIMIT: "30000000"}
     assert step.parameters["order"] == [MAILBOX_LIMIT, MESSAGE_LIMIT]
@@ -202,14 +181,10 @@ def test_a_start_settings_plan_is_one_batch_prepared_by_the_adapter_and_hands_ov
     assert step.compensation is not None
     assert step.compensation["operation"] == "restore-start-settings"
     assert plan.interruption_expected
-    assert plan.recreations == ["DMS container (recreation)"]
-    (operator,) = plan.operator_steps
-    assert operator.working_directory == "docker/"
-    assert operator.command == "docker compose up -d --force-recreate mailserver"
-    assert "docker compose restart" in operator.note
+    assert not hasattr(plan, "operator_steps")
 
 
-START_KEYS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RECREATE]
+START_KEYS = [d for d in REGISTRY.definitions if d.apply_class is ApplyClass.MAIL_SERVER_RESTART]
 
 
 @st.composite
@@ -229,14 +204,12 @@ def staged_start_items(draw: st.DrawFn) -> list[Record]:
     return items
 
 
-# Property 7: Plan für Start_Settings
+# Property 7: the plan for start settings
 
 
 @EXAMPLES
 @given(items=staged_start_items(), data=st.data())
-def test_property_7_a_start_settings_plan_is_one_write_step_with_one_operator_step(
-    items: list[Record], data: st.DataObject
-) -> None:
+def test_property_7_a_start_settings_plan_is_one_write_step(items: list[Record], data: st.DataObject) -> None:
     shuffled = data.draw(st.permutations(items))
 
     plan = build_plan(start_inputs(items, {}))
@@ -244,18 +217,30 @@ def test_property_7_a_start_settings_plan_is_one_write_step_with_one_operator_st
 
     (step,) = plan.steps
     assert step.operation == "write-start-settings"
-    assert "export-deployment" not in [s.operation for s in plan.steps]
     for item in items:
         key = item["logical_key"]
         if item["kind"] == "reset":
             assert step.expected[key] == {"present": False}  # never the Registry_Default
         else:
             assert step.expected[key] == {"present": True, "value": item["new_value"]}
-    (operator,) = plan.operator_steps
-    assert operator.working_directory == "docker/"
-    assert operator.command == "docker compose up -d --force-recreate mailserver"
     assert plan.interruption_expected
     assert plan.plan_id == reordered.plan_id
+
+
+def test_an_srs_exclusion_list_is_written_as_one_file_and_an_empty_list_removes_it() -> None:
+    domains = "forwarding.srs.exclude_domains"
+    plan = build_plan(
+        start_inputs(
+            [record("forwarding.srs.enabled", True), record(domains, ["example.org", "example.net"])],
+            {},
+        )
+    )
+    (step,) = plan.steps
+    assert step.parameters["order"] == ["forwarding.srs.enabled", domains]
+    assert step.expected[domains] == {"present": True, "value": ["example.org", "example.net"]}
+    emptied = build_plan(start_inputs([record(domains, [])], {"SRS_EXCLUDE_DOMAINS": "example.org"}))
+    assert emptied.steps[0].parameters["expected_before"] == {domains: "example.org"}
+    assert emptied.steps[0].expected == {domains: {"present": False}}
 
 
 def test_the_plan_id_follows_the_observed_start_files() -> None:
@@ -280,14 +265,14 @@ def test_start_settings_without_a_safe_order_or_a_planner_are_not_planned() -> N
     assert unplanned.value.code == "unplannable_key"
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
 def test_the_plan_id_covers_the_backup_and_risks_the_confirmation_shows() -> None:
-    items = [record("services.fail2ban.enabled", False)]
-    without = build_plan(inputs(items))
-    older = build_plan(replace(inputs(items), last_verified_dms_backup="2026-01-01T00:00:00+00:00"))
-    newer = build_plan(replace(inputs(items), last_verified_dms_backup="2026-02-01T00:00:00+00:00"))
+    items = [record(MESSAGE_LIMIT, 20_000_000)]
+    without = build_plan(start_inputs(items, {}))
+    older = build_plan(replace(start_inputs(items, {}), last_verified_dms_backup="2026-01-01T00:00:00+00:00"))
+    newer = build_plan(replace(start_inputs(items, {}), last_verified_dms_backup="2026-02-01T00:00:00+00:00"))
 
     assert without.risk_reasons != older.risk_reasons
+    assert without.requires_risk_confirmation
     assert newer.plan_id not in {without.plan_id, older.plan_id}
     assert without.plan_id != older.plan_id
 

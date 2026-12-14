@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from app.adapters.v17.start_set import DMS_MANAGED_MOUNT, TLS_MOUNT
 from app.config.volume import LOCK_NAME, ManagedVolume
 from app.provisioning import keys, master
 from app.provisioning import prepare as prepare_module
@@ -236,25 +237,25 @@ def test_installation_state_command_prints_the_state_and_writes_nothing(
     assert list(cli["secrets"].iterdir()) == []
 
 
-def test_prepare_needs_no_domain_and_no_hostname(cli: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+def test_bootstrap_needs_no_domain_and_no_hostname(cli: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     for name in ("DMS_HOSTNAME", "DMS_MANAGER_BOOTSTRAP_DOMAIN"):
         monkeypatch.delenv(name, raising=False)
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     assert (cli["secrets"] / SESSION_KEY_FILE).is_file()
     assert (cli["secrets"] / BACKUP_KEY_FILE).is_file()
 
 
-def test_prepare_hands_over_every_manager_directory_on_every_start(cli: dict[str, Path]) -> None:
-    assert main(["prepare"]) == EXIT_OK
+def test_bootstrap_hands_over_every_manager_directory_on_every_start(cli: dict[str, Path]) -> None:
+    assert main(["bootstrap"]) == EXIT_OK
     for name in ("data", "backups", "managed", "tls"):
         info = cli[name].stat()
         assert (info.st_uid, info.st_gid) == (UID, GID), name
-    assert prepare_module.DIR_MODES == {"/srv/dms-managed": MANAGED_MODE, "/srv/dms-tls": TLS_MODE}
+    assert prepare_module.DIR_MODES == {DMS_MANAGED_MOUNT: MANAGED_MODE, TLS_MOUNT: TLS_MODE}
 
 
-def test_prepare_links_the_managed_files_from_the_config_root_and_keeps_foreign_entries(cli: dict[str, Path]) -> None:
+def test_bootstrap_links_the_managed_files_from_the_config_root_and_keeps_foreign_entries(cli: dict[str, Path]) -> None:
     (cli["config"] / "postfix-virtual.cf").write_text("operator\n")
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     link = cli["config"] / "postfix-accounts.cf"
     assert link.is_symlink()
     assert link.readlink().as_posix() == "managed/postfix-accounts.cf"
@@ -263,19 +264,20 @@ def test_prepare_links_the_managed_files_from_the_config_root_and_keeps_foreign_
     assert (cli["config"] / "postfix-virtual.cf").read_text() == "operator\n"
 
 
-def test_prepare_twice_changes_no_key_and_no_link(cli: dict[str, Path]) -> None:
-    assert main(["prepare"]) == EXIT_OK
+def test_bootstrap_twice_changes_no_key_and_no_link(cli: dict[str, Path]) -> None:
+    assert main(["bootstrap"]) == EXIT_OK
     first = {name: (cli["secrets"] / name).read_bytes() for name in (SESSION_KEY_FILE, BACKUP_KEY_FILE)}
     links = sorted(path.readlink().as_posix() for path in cli["config"].iterdir() if path.is_symlink())
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     assert {name: (cli["secrets"] / name).read_bytes() for name in first} == first
     assert sorted(path.readlink().as_posix() for path in cli["config"].iterdir() if path.is_symlink()) == links
     assert not (cli["secrets"] / MARKER_FILE).exists()
 
 
 def test_the_managers_own_lock_file_keeps_a_prepared_installation_first(cli: dict[str, Path]) -> None:
-    assert main(["prepare"]) == EXIT_OK
-    ManagedVolume(cli["managed"], []).recover_in_place()
+    assert main(["bootstrap"]) == EXIT_OK
+    with ManagedVolume(cli["managed"], []).lock():
+        pass
     assert (cli["managed"] / LOCK_NAME).is_file()
     assert detect(cli) is InstallationState.PARTIAL
     (cli["managed"] / LOCK_NAME).unlink()
@@ -283,23 +285,23 @@ def test_the_managers_own_lock_file_keeps_a_prepared_installation_first(cli: dic
     assert detect(cli) is InstallationState.EXISTING
 
 
-def test_prepare_fails_for_an_existing_key_the_manager_cannot_use_and_leaves_it_alone(cli: dict[str, Path]) -> None:
+def test_bootstrap_fails_for_an_existing_key_the_manager_cannot_use_and_leaves_it_alone(cli: dict[str, Path]) -> None:
     key = cli["secrets"] / SESSION_KEY_FILE
     key.write_text("x\n")
     key.chmod(0)
-    assert main(["prepare"]) == EXIT_STATE
+    assert main(["bootstrap"]) == EXIT_STATE
     assert stat.S_IMODE(key.lstat().st_mode) == 0
     assert not (cli["secrets"] / BACKUP_KEY_FILE).exists()
 
 
-def test_prepare_never_creates_keys_for_an_existing_installation(cli: dict[str, Path]) -> None:
+def test_bootstrap_never_creates_keys_for_an_existing_installation(cli: dict[str, Path]) -> None:
     (cli["data"] / "manager.sqlite").write_text("")
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     assert not (cli["secrets"] / SESSION_KEY_FILE).exists()
     assert not (cli["secrets"] / BACKUP_KEY_FILE).exists()
 
 
-@pytest.mark.parametrize(("command", "code"), [("prepare", EXIT_OK), ("keys", EXIT_STATE)])
+@pytest.mark.parametrize(("command", "code"), [("bootstrap", EXIT_OK), ("keys", EXIT_STATE)])
 def test_existing_dms_config_with_empty_manager_directories_gets_no_new_key(
     cli: dict[str, Path], command: str, code: int
 ) -> None:
@@ -315,7 +317,7 @@ def test_an_unwritable_config_root_fails_with_the_correction(cli: dict[str, Path
     try:
         if os.access(cli["config"], os.W_OK):
             pytest.skip("directory permissions are not enforced for this user")
-        assert main(["prepare"]) == EXIT_STORAGE
+        assert main(["bootstrap"]) == EXIT_STORAGE
     finally:
         cli["config"].chmod(0o755)
 
@@ -329,8 +331,8 @@ def _credential(layout: dict[str, Path]) -> Path:
     return layout["secrets"] / CREDENTIAL
 
 
-def test_prepare_generates_the_quota_master_credential_for_the_manager_group(cli: dict[str, Path]) -> None:
-    assert main(["prepare"]) == EXIT_OK
+def test_bootstrap_generates_the_quota_master_credential_for_the_manager_group(cli: dict[str, Path]) -> None:
+    assert main(["bootstrap"]) == EXIT_OK
     info = _credential(cli).lstat()
     assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (UID, GID, SECRET_MODE)
     stored = json.loads(_credential(cli).read_text())
@@ -339,28 +341,28 @@ def test_prepare_generates_the_quota_master_credential_for_the_manager_group(cli
 
 
 @pytest.mark.skipif(os.geteuid() != 0, reason="chown to the manager group needs root")
-def test_prepare_gives_the_credential_to_root_and_group_10001(
+def test_bootstrap_gives_the_credential_to_root_and_group_10001(
     cli: dict[str, Path], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     for module in (master, keys, prepare_module):
         monkeypatch.setattr(module, "MANAGER_GID", MANAGER_GROUP)
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     info = _credential(cli).lstat()
     assert (info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode)) == (0, MANAGER_GROUP, SECRET_MODE)
 
 
 def test_the_manager_can_neither_replace_the_credential_nor_create_files_next_to_it(cli: dict[str, Path]) -> None:
     # Simulated: the test may run as root, so the contract is checked through the recorded owner and mode bits.
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     write_bits = stat.S_IWGRP | stat.S_IWOTH
     assert not _credential(cli).lstat().st_mode & (write_bits | stat.S_IWUSR | stat.S_IROTH)
     assert not cli["secrets"].lstat().st_mode & write_bits
 
 
 def test_a_second_prepare_run_keeps_the_credential_byte_identical(cli: dict[str, Path]) -> None:
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     before = (_credential(cli).read_bytes(), _credential(cli).lstat().st_ino)
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     assert (_credential(cli).read_bytes(), _credential(cli).lstat().st_ino) == before
 
 
@@ -369,7 +371,7 @@ def test_an_interrupted_first_install_with_only_the_credential_is_resumed_withou
 ) -> None:
     master.provision_credential(cli["secrets"], first_install=True)
     before = _credential(cli).read_bytes()
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     assert _credential(cli).read_bytes() == before
     assert (cli["secrets"] / SESSION_KEY_FILE).is_file()
 
@@ -377,7 +379,7 @@ def test_an_interrupted_first_install_with_only_the_credential_is_resumed_withou
 def test_the_prepared_credential_keeps_the_installation_fresh_or_interrupted_never_existing(
     cli: dict[str, Path], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     assert detect(cli) is InstallationState.PARTIAL
     assert config_state(cli["config"]) == "fresh"
     master.provision_credential(cli["secrets"], first_install=True)
@@ -387,6 +389,23 @@ def test_the_prepared_credential_keeps_the_installation_fresh_or_interrupted_nev
     capsys.readouterr()
     assert main(["installation-state"]) == EXIT_OK
     assert capsys.readouterr().out.strip() == "partial"
+
+
+def _secrets_state(directory: Path) -> dict[str, tuple[int, int, int, int, int, int, int]]:
+    """Everything a write would change; atime is left out because reading a file updates it."""
+    return {
+        item.name: (
+            info.st_ino,
+            info.st_mode,
+            info.st_uid,
+            info.st_gid,
+            info.st_size,
+            info.st_mtime_ns,
+            info.st_ctime_ns,
+        )
+        for item in directory.iterdir()
+        for info in (item.lstat(),)
+    }
 
 
 @pytest.mark.parametrize("damage", ["garbage", "wrong-mode", "symlink", "foreign-master"])
@@ -406,10 +425,10 @@ def test_a_contradictory_credential_aborts_with_a_recovery_hint_and_changes_noth
         path.symlink_to(cli["secrets"] / "elsewhere")
     else:
         (cli["managed"] / master.MASTERS_FILE).write_bytes(master.build_master().masters_file)
-    snapshot = {item.name: item.lstat() for item in cli["secrets"].iterdir()}
-    assert main(["prepare"]) == EXIT_STATE
+    snapshot = _secrets_state(cli["secrets"])
+    assert main(["bootstrap"]) == EXIT_STATE
     assert "Nothing was changed" in caplog.text
-    assert {item.name: item.lstat() for item in cli["secrets"].iterdir()} == snapshot
+    assert _secrets_state(cli["secrets"]) == snapshot
     assert not (cli["secrets"] / SESSION_KEY_FILE).exists()
 
 
@@ -417,7 +436,8 @@ def test_a_matching_master_entry_is_accepted(cli: dict[str, Path]) -> None:
     master.provision_credential(cli["secrets"], first_install=True)
     password = json.loads(_credential(cli).read_text())["password"]
     (cli["managed"] / master.MASTERS_FILE).write_bytes(master.build_master(password).masters_file)
-    assert main(["prepare"]) == EXIT_OK
+    (cli["managed"] / master.MASTERS_FILE).chmod(0o640)
+    assert main(["bootstrap"]) == EXIT_OK
 
 
 @pytest.mark.parametrize("evidence", ["data", "config", "secret", "tls"])
@@ -430,5 +450,5 @@ def test_an_installation_that_is_not_demonstrably_first_gets_no_credential(cli: 
         (cli["secrets"] / "other-secret").write_text("x")
     else:
         (cli["tls"] / "fullchain.pem").write_text("x")
-    assert main(["prepare"]) == EXIT_OK
+    assert main(["bootstrap"]) == EXIT_OK
     assert not _credential(cli).exists()

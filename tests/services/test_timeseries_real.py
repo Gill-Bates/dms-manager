@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
 from app.adapters.base import Availability, CapabilityObservation
 from app.schemas.capabilities import Capability
 from app.services.metrics_sampler import MetricsSampler, SamplerOptions
@@ -86,3 +88,23 @@ def test_missing_capability_and_missing_live_source_stay_unavailable_with_reason
         ACTOR, "mail.inbound"
     )
     assert (body["state"], body["reason"]) == (TileState.UNAVAILABLE.value, REASON_NOT_WIRED)
+
+
+@pytest.mark.parametrize(("rounds", "pending"), [(1, True), (2, False)])
+def test_the_series_is_pending_until_the_sampler_has_finished_a_base_and_a_first_delta_round(rounds, pending):
+    adapter = _RealAdapter({Capability.SPAM_STATISTICS, Capability.LOG_ACCESS}, {})
+    database = fresh_database()
+    sampler = MetricsSampler(database, None, lambda: set(Capability), SamplerOptions(live=adapter.read_live_counters))
+    for step in range(rounds):
+        adapter.counters = {"scanned": ("rspamd", None), "inbound": ("log", None)}
+        sampler.sample_once(NOW - timedelta(minutes=5 * (rounds - step)))
+    body = TimeseriesService(database, adapter, _AllowAll(), SamplerOptions(), lambda: NOW).query(ACTOR, "spam.scanned")
+    assert body["pending"] is pending
+
+
+def test_a_series_with_valid_intervals_and_an_unavailable_one_are_not_pending():
+    adapter = _RealAdapter({Capability.SPAM_STATISTICS, Capability.LOG_ACCESS}, {})
+    service = TimeseriesService(_sampled(adapter), adapter, _AllowAll(), SamplerOptions(), lambda: NOW)
+    assert service.query(ACTOR, "spam.scanned")["pending"] is False
+    unavailable = TimeseriesService(fresh_database(), _NoLive(), _AllowAll(), SamplerOptions(), lambda: NOW)
+    assert unavailable.query(ACTOR, "mail.inbound")["pending"] is False

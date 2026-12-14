@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# Starts the manager as UID 10001 without any capability and with no_new_privs (Requirement 8.1, 8.2).
+# Supervisord's user= would not empty the bounding or ambient set.
+exec env PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1 HOME=/nonexistent \
+    setpriv --reuid=10001 --regid=10001 --init-groups \
+    --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- \
+    /opt/dms-manager/venv/bin/python -m app

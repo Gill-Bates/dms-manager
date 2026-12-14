@@ -4,7 +4,7 @@
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
-"""Builders shared by the Apply_Engine, Deployment_Export and drift tests.
+"""Builders shared by the Apply_Engine and drift tests.
 
 A "world" is a migrated in-memory database, a simulated adapter, the staging service, the Apply_Engine and
 the drift service wired together on the real Auth_Module and the real Audit_Log (`RealSecurity`).
@@ -75,6 +75,17 @@ class FakeClock:
         self.now += delta
 
 
+def confirmation_of(package: ReviewPackage, *, risk: bool = False) -> ApplyConfirmation:
+    """Confirm exactly what the review package showed."""
+    assert package.plan is not None, package.preflight
+    return ApplyConfirmation(
+        content_digest=package.change_set.content_digest,
+        base_revision=package.change_set.base_revision,
+        plan_id=package.plan.plan_id,
+        risk_acknowledged=risk,
+    )
+
+
 @dataclass
 class World:
     database: Database
@@ -108,13 +119,7 @@ class World:
         self, change_set_id: int, actor: Actor = ADMIN, *, risk: bool = False
     ) -> tuple[ReviewPackage, ApplyConfirmation]:
         package = self.engine.prepare(actor, change_set_id)
-        assert package.plan is not None, package.preflight
-        return package, ApplyConfirmation(
-            content_digest=package.change_set.content_digest,
-            base_revision=package.change_set.base_revision,
-            plan_id=package.plan.plan_id,
-            risk_acknowledged=risk,
-        )
+        return package, confirmation_of(package, risk=risk)
 
     def apply(
         self,
@@ -225,9 +230,6 @@ class FaultyAdapter:
 
     def credential_matches(self, address: str, target_hash: str) -> bool | None:
         return self.inner.credential_matches(address, target_hash)
-
-    def simulate_recreate(self) -> None:
-        self.inner.simulate_recreate()
 
     def detect_version(self) -> Any:
         return self.version or self.inner.detect_version()

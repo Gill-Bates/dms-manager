@@ -17,13 +17,12 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
-from enum import StrEnum
 from typing import Any
 
 from app.adapters import imap_quota
 from app.adapters.base import DmsAdapter
 from app.adapters.capability_matrix import CapabilityMatrix, Evidence
-from app.adapters.contract import QueueReadingState, ServiceObservation, ServiceRole, ServiceState
+from app.adapters.contract import QueueReadingState, ServiceRole, ServiceState
 from app.adapters.v17.definitions import CORE_SERVICES
 from app.db.sqlite.connection import Database
 from app.db.sqlite.repositories import ChangeSetRepository, DriftRepository, MetricSampleRepository
@@ -33,8 +32,10 @@ from app.services.dms_views import DmsUnavailableError, DmsViewService, NotSuppo
 from app.services.metrics import (
     HOURS_24,
     Delta,
+    deltas_from_points,
     deltas_from_rows,
     expected_per_hour,
+    first_interval_pending,
     spam_rate,
 )
 from app.services.metrics_sampler import SamplerOptions, available_capabilities
@@ -47,6 +48,8 @@ from app.services.quota_tile import (
 from app.services.quota_tile import TILE_ID as QUOTA_TILE_ID
 from app.services.quota_usage import QuotaUsageSource
 from app.services.read_state import REASON_REFRESH_EXHAUSTED, FieldRead, exhausted, settle
+from app.services.service_condition import ACTIVE_STATE, ServiceCondition, service_condition
+from app.services.service_widget import SERVICE_DISPLAY, ServiceWidget, build_service_widget
 from app.services.staging import PERMISSION_VIEW, STATUS_IN_REVIEW, STATUS_STAGED
 from app.services.tiles import (
     TILES,
@@ -61,10 +64,7 @@ from app.services.tiles import (
 STATE_HEALTHY = "healthy"
 STATE_PARTIAL = "partially_verified"
 STATE_DEGRADED = "degraded"
-# A check result older than this is no current proof (cache TTL 10 s + a 15 s SMTP check + one slow refresh).
-SERVICE_STATUS_MAX_AGE = timedelta(seconds=120)
 _TRAFFIC_TILE = next(tile for tile in TILES if tile.id == "traffic-24h")
-_ACTIVE = "active"
 
 REASON_KIND_NOT_SUPPORTED = "not_supported"
 REASON_KIND_UNAVAILABLE = "unavailable"
@@ -72,20 +72,12 @@ REASON_KIND_UNREADABLE = "unreadable"
 REASON_KIND_LABELS = {
     REASON_KIND_NOT_SUPPORTED: "Not supported by the current DMS Manager adapter",
     REASON_KIND_UNAVAILABLE: "Unavailable",
-    REASON_KIND_UNREADABLE: "Unreadable",
+    REASON_KIND_UNREADABLE: "Unknown (unreadable)",
 }
 # The quota source exists but is not set up or still loading; every other quota reason is a failed read.
 _QUOTA_UNAVAILABLE_REASONS = frozenset(
     {REASON_NO_SOURCE, REASON_NO_DETAIL, imap_quota.REASON_LOADING, imap_quota.REASON_NOT_PROVISIONED}
 )
-
-
-class ServiceCondition(StrEnum):
-    ACTIVE = "active"
-    FAILED = "failed"
-    DISABLED = "disabled"
-    NOT_OBSERVABLE = "not_observable"
-    UNKNOWN = "unknown"
 
 
 CONDITION_LABELS = {
@@ -95,30 +87,17 @@ CONDITION_LABELS = {
     ServiceCondition.NOT_OBSERVABLE: "Unknown",
     ServiceCondition.UNKNOWN: "Unknown",
 }
-SERVICE_DISPLAY = {"smtp": "SMTP (25)", "submission": "Submission (587)", "imap": "IMAPS (993)", "rspamd": "Rspamd"}
 _RSPAMD = "rspamd"
 _SERVICE_TILE = "dms-status"
-
-
-def service_condition(item: ServiceState, now: datetime, *, force_stale: bool = False) -> tuple[ServiceCondition, bool]:
-    """The condition of one service and whether it rests on an outdated check (then it is only ``unknown``)."""
-    observation = item.observation
-    if observation is ServiceObservation.DISABLED:
-        return ServiceCondition.DISABLED, False
-    if observation is ServiceObservation.NOT_OBSERVABLE:
-        return ServiceCondition.NOT_OBSERVABLE, False
-    if observation is not ServiceObservation.CHECKED:
-        return ServiceCondition.UNKNOWN, False
-    if force_stale or item.checked_at is None or now - item.checked_at > SERVICE_STATUS_MAX_AGE:
-        return ServiceCondition.UNKNOWN, True
-    return (ServiceCondition.ACTIVE if item.state == _ACTIVE else ServiceCondition.FAILED), False
+_SPAM_TILE = "spam-rate"
+_DRIFT_TILE = "drift"
 
 
 def _service_entry(item: ServiceState, now: datetime, *, force_stale: bool) -> dict[str, Any]:
     condition, stale = service_condition(item, now, force_stale=force_stale)
     label = CONDITION_LABELS[condition]
     if stale:
-        last = ServiceCondition.ACTIVE if item.state == _ACTIVE else ServiceCondition.FAILED
+        last = ServiceCondition.ACTIVE if item.state == ACTIVE_STATE else ServiceCondition.FAILED
         label = f"{CONDITION_LABELS[last]} (outdated)"
     return {
         "service": item.service,
@@ -190,6 +169,8 @@ class TileView:
     # Web only: a first read is in flight (Analyzing), and the fields of the value that are not known.
     pending: bool = False
     fields: tuple[FieldRead, ...] = ()
+    # Web only: the Services widget of the dms-status tile.
+    services: ServiceWidget | None = None
 
 
 def settle_tile(tile: TileView, attempt: int) -> TileView:
@@ -209,6 +190,7 @@ class DashboardDependencies:
     views: DmsViewService
     permissions: PermissionChecker
     quota_usage: QuotaUsageSource | None = None
+    first_drift_round_pending: Callable[[], bool] = lambda: False
 
 
 def traffic_total(deltas: list[Delta], expected_intervals: int) -> tuple[int | None, float]:
@@ -234,6 +216,7 @@ class DashboardService:
         self._sampler_options = sampler_options
         self._clock = clock
         self._quota_usage = dependencies.quota_usage
+        self._first_drift_round_pending = dependencies.first_drift_round_pending
         self._store: MetricStore | None = None
 
     def use_metric_store(self, store: MetricStore) -> None:
@@ -268,16 +251,43 @@ class DashboardService:
                 if tile.id == QUOTA_TILE_ID
                 else (self._value(actor, tile) if states[tile.id].value_allowed else None),
                 reason_kind=self._reason_kind(tile, states[tile.id]),
-                pending=states[tile.id].pending or (tile.id == _SERVICE_TILE and self.service_status_pending()),
+                pending=states[tile.id].pending
+                or (tile.id == _SERVICE_TILE and self.service_status_pending())
+                or (tile.id == _SPAM_TILE and states[tile.id].value_allowed and self.first_interval_pending())
+                or (tile.id == _DRIFT_TILE and states[tile.id].value_allowed and self.first_drift_check_pending()),
                 fields=states[tile.id].fields,
+                services=self._service_widget(actor)
+                if tile.id == _SERVICE_TILE and states[tile.id].value_allowed
+                else None,
             )
             for tile in TILES
         ]
+
+    def _service_widget(self, actor: Actor) -> ServiceWidget:
+        """The widget from the same service read as System → Services."""
+        try:
+            states = self._views.service_status(actor).data
+        except NotSupportedError, DmsUnavailableError:
+            states = []
+        if not isinstance(states, list):
+            states = []
+        return build_service_widget(states, self._views.service_runtime(actor))
 
     def service_status_pending(self) -> bool:
         """The first background service check is still running; the adapter decides, a missing check is not pending."""
         reader = getattr(self._adapter, "service_status_pending", None)
         return bool(reader is not None and reader())
+
+    def first_drift_check_pending(self) -> bool:
+        """No drift check is stored and the first background round has not finished."""
+        return self._first_drift_round_pending() and DriftRepository(self._db).latest_check() is None
+
+    def first_interval_pending(self) -> bool:
+        """No valid interval and fewer than two sampler rounds recorded: the first interval is still being measured."""
+        now = self._clock()
+        since = now - timedelta(hours=HOURS_24)
+        deltas = self._deltas("spam.scanned", since, now)
+        return first_interval_pending(deltas)
 
     def _unsupported(self, tile: TileDefinition) -> bool:
         """The real adapter has no implementation for every capability of the tile; a missing source is not this."""
@@ -288,6 +298,13 @@ class DashboardService:
         capabilities = set(tile.capabilities)
         not_feasible = all(self._evidence.get(c, Evidence.UNVERIFIED) is Evidence.NOT_FEASIBLE for c in capabilities)
         return capabilities <= unsupported or not_feasible
+
+    def _unsupported_reason(self, tile: TileDefinition) -> str:
+        """The reason the adapter states for an unsupported capability of the tile; else the generic label."""
+        reader = getattr(self._adapter, "unsupported_reasons", None)
+        reasons = {} if reader is None else reader()
+        stated = next((reasons[c] for c in tile.capabilities if c in reasons), None)
+        return REASON_KIND_LABELS[REASON_KIND_NOT_SUPPORTED] if stated is None else stated
 
     def _reason_kind(self, tile: TileDefinition, status: TileStatus) -> str:
         """Why a tile has no value: not implemented by the adapter, not available (yet), or a failed read."""
@@ -302,7 +319,7 @@ class DashboardService:
         if not tile.capabilities:
             return tile_status(tile, self._evidence)
         if self._unsupported(tile):
-            return TileStatus(tile.id, TileState.UNAVAILABLE, REASON_KIND_LABELS[REASON_KIND_NOT_SUPPORTED])
+            return TileStatus(tile.id, TileState.UNAVAILABLE, self._unsupported_reason(tile))
         if not self._adapter.simulated:
             live = hasattr(self._adapter, "read_live_counters") and bool(available & set(tile.capabilities))
             return tile_status(tile, self._evidence, live_sampling=live)
@@ -384,10 +401,7 @@ class DashboardService:
     def _deltas(self, metric: str, since: datetime, now: datetime) -> list[Delta]:
         if self._store is None:
             return deltas_from_rows(MetricSampleRepository(self._db).range(metric, since, now))
-        return [
-            Delta(point.ts, point.value, point.gap_reason, point.raw_counter)
-            for point in self._store.query(metric, TIER_RAW, since, now)
-        ]
+        return deltas_from_points(self._store.query(metric, TIER_RAW, since, now))
 
     def _expected_intervals(self) -> int:
         return HOURS_24 * expected_per_hour(self._sampler_options.interval)

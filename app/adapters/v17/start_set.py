@@ -7,8 +7,9 @@
 """The DMS 17 start set: every variable DMS must know before the first GUI session.
 
 The variables are defined in app/adapters/v17/definitions.py; this module selects and checks them. The
-manager validates them against the allowlist below and writes one value file per variable (see
-`render_value_files`); text is parsed as data and never sourced. Verified against
+manager validates them against the allowlist below and renders one value file per variable (see
+`render_value_files`); the Privileged_Executor installs them (executor_start.py).
+Text is parsed as data and never sourced. Verified against
 ghcr.io/docker-mailserver/docker-mailserver:17.0.0 (tools/provisioning-integration/run.sh): DMS starts without any other
 variable. ENABLE_QUOTAS needs no entry, DMS 17 enables it by default.
 """
@@ -25,14 +26,25 @@ from app.adapters.v17.definitions import SERVICE_ENV, STARTING_PROPOSAL_ENV
 from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.schemas.domain import SettingScalar, ValueSource
 from app.settings.registry import (
+    KEY_LOGROTATE_COUNT,
+    KEY_LOGROTATE_INTERVAL,
+    KEY_LOGWATCH_INTERVAL,
+    KEY_LOGWATCH_RECIPIENT,
+    KEY_LOGWATCH_SENDER,
     KEY_MAILBOX_SIZE_LIMIT,
     KEY_MESSAGE_SIZE_LIMIT,
+    KEY_PFLOGSUMM_RECIPIENT,
+    KEY_PFLOGSUMM_SENDER,
+    KEY_PFLOGSUMM_TRIGGER,
+    KEY_RELAY_DEFAULT_HOST,
+    KEY_REPORT_RECIPIENT,
+    KEY_REPORT_SENDER,
+    KEY_SRS_EXCLUDE_DOMAINS,
     SettingsRegistry,
     SettingValueError,
     default_registry,
 )
 
-START_SET_FILE = "dms-start.conf"
 # One value file per start variable below the managed directory; DMS reads `<NAME>__FILE=<path>` at every start.
 START_VALUE_DIR = "start"
 DMS_MANAGED_MOUNT = f"{SHIPPED_RELEASE.config_root}/managed"
@@ -48,6 +60,26 @@ _SHELL_SAFE = re.compile(r"[\x21-\x26\x28-\x7e]{1,256}")
 # Layer 4: DMS evaluates size limits in bash arithmetic (a leading 0 is octal) and compares switches with -eq.
 _SIZE_LIMIT_CHARSET = re.compile(r"0|[1-9][0-9]{0,18}")
 _SWITCH_CHARSET = re.compile(r"[01]")
+# Layer 4 for the enum variables: exactly the DMS values, so no other text reaches a value file.
+_TLS_LEVEL_CHARSET = re.compile(r"modern|intermediate")
+_POSTSCREEN_ACTION_CHARSET = re.compile(r"enforce|drop|ignore")
+_SRS_SENDER_CLASSES_CHARSET = re.compile(r"envelope_sender|header_sender|envelope_sender,header_sender")
+# A comma list of lowercase domain names; the registry validator is the stricter layer 1, this is layer 4.
+_DOMAIN_LIST_CHARSET = re.compile(r"[a-z0-9.\-]+(,[a-z0-9.\-]+)*")
+# DEFAULT_RELAY_HOST goes into postconf: host names and addresses, brackets and a port, never a login ('@') or a space.
+_RELAY_HOST_CHARSET = re.compile(r"(\[[a-z0-9.:\-]+\]|[a-z0-9.\-]+)(:[1-9][0-9]{0,4})?")
+# Report addresses: the registry validator is layer 1; this is layer 4. A recipient list is comma separated; DMS 17.0.0
+# only calls it "address(es)", so the separator is UNPROVEN until gate check SS-15A has run (Requirement 10.2).
+REPORT_RECIPIENT_SEPARATOR = ","
+_REPORT_ADDRESS = r"[a-z0-9][a-z0-9._+\-]{0,63}@[a-z0-9.\-]+"
+_REPORT_ADDRESS_CHARSET = re.compile(_REPORT_ADDRESS)
+_REPORT_RECIPIENTS_CHARSET = re.compile(
+    rf"{_REPORT_ADDRESS}({re.escape(REPORT_RECIPIENT_SEPARATOR)}{_REPORT_ADDRESS})*"
+)
+_PFLOGSUMM_TRIGGER_CHARSET = re.compile(r"daily_cron|logrotate")
+_LOGWATCH_INTERVAL_CHARSET = re.compile(r"none|daily|weekly")
+_LOGROTATE_INTERVAL_CHARSET = re.compile(r"daily|weekly|monthly")
+_LOGROTATE_COUNT_CHARSET = re.compile(r"[1-9][0-9]{0,2}")
 _OBSERVATION_EHLO_SIZE = "ehlo_size"
 
 
@@ -89,6 +121,35 @@ def _decode_switch(text: str) -> SettingScalar:
     return text == "1"
 
 
+def _encode_text(value: SettingScalar) -> str:
+    return str(value)
+
+
+def _decode_text(text: str) -> SettingScalar:
+    return text
+
+
+def _decode_optional_text(text: str) -> SettingScalar | None:
+    """DMS treats an empty DEFAULT_RELAY_HOST as no relay; the registry shows that as no value."""
+    return text or None
+
+
+def _encode_list(value: SettingScalar) -> str:
+    return ",".join(value) if isinstance(value, list) else str(value)
+
+
+def _decode_list(text: str) -> SettingScalar:
+    return text.split(",") if text else []
+
+
+def _encode_recipients(value: SettingScalar) -> str:
+    return REPORT_RECIPIENT_SEPARATOR.join(value) if isinstance(value, list) else str(value)
+
+
+def _decode_recipients(text: str) -> SettingScalar:
+    return text.split(REPORT_RECIPIENT_SEPARATOR) if text else []
+
+
 @cache
 def _registry() -> SettingsRegistry:
     return default_registry()
@@ -101,21 +162,27 @@ class StartVariable:
     logical_key: str
     name: str
     encode: Callable[[SettingScalar], str]
-    decode: Callable[[str], SettingScalar]
+    decode: Callable[[str], SettingScalar | None]
     charset: re.Pattern[str]
     dms_default: str
     observation: Literal["none", "ehlo_size"] = "none"
     covers: str = ""
+    # An empty value file is the DMS default (no relay, exclusion or report address) and so the way back to it.
+    empty_resets: bool = False
 
     def check_text(self, text: str) -> None:
-        """Layers 3 and 4: shell safety and the character set of this variable."""
+        """Layers 3 and 4: shell safety and the character set; an empty file needs `empty_resets`."""
+        if text == "" and self.empty_resets:
+            return
         if not _shell_safe(text) or not self.charset.fullmatch(text):
             message = f"start set value of {self.name} holds characters that are not allowed"
             raise StartValueError(message)
 
-    def parse(self, text: str) -> SettingScalar:
+    def parse(self, text: str) -> SettingScalar | None:
         """The registry value of a file text; raises StartValueError for text that is not a valid value."""
         self.check_text(text)
+        if text == "" and self.empty_resets:
+            return self.decode(text)
         return self._validated(self.decode(text))
 
     def render(self, value: object) -> str:
@@ -127,6 +194,10 @@ class StartVariable:
             message = f"the codec of {self.name} does not round-trip"
             raise RuntimeError(message)
         return text
+
+    def file_text(self, value: object) -> str | None:
+        """The file text of a value, or None for an empty list: it is DMS's own default and has no file."""
+        return None if self._validated(value) == [] else self.render(value)
 
     def _validated(self, value: object) -> SettingScalar:
         try:
@@ -168,9 +239,152 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
         StartVariable(
             "spam.learning.auto.enabled", "RSPAMD_LEARN", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
         ),
+        StartVariable(
+            "spam.move_to_junk.enabled", "MOVE_SPAM_TO_JUNK", _encode_switch, _decode_switch, _SWITCH_CHARSET, "1"
+        ),
+        StartVariable(
+            "spam.check_authenticated.enabled",
+            "RSPAMD_CHECK_AUTHENTICATED",
+            _encode_switch,
+            _decode_switch,
+            _SWITCH_CHARSET,
+            "0",
+        ),
+        StartVariable(
+            "security.sender_spoof_protection.enabled",
+            "SPOOF_PROTECTION",
+            _encode_switch,
+            _decode_switch,
+            _SWITCH_CHARSET,
+            "0",
+        ),
+        StartVariable("forwarding.srs.enabled", "ENABLE_SRS", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
+        StartVariable(
+            KEY_SRS_EXCLUDE_DOMAINS,
+            "SRS_EXCLUDE_DOMAINS",
+            _encode_list,
+            _decode_list,
+            _DOMAIN_LIST_CHARSET,
+            "",
+            empty_resets=True,
+        ),
+        StartVariable(
+            "forwarding.srs.sender_classes",
+            "SRS_SENDER_CLASSES",
+            _encode_text,
+            _decode_text,
+            _SRS_SENDER_CLASSES_CHARSET,
+            "envelope_sender",
+        ),
+        StartVariable(
+            KEY_RELAY_DEFAULT_HOST,
+            "DEFAULT_RELAY_HOST",
+            _encode_text,
+            _decode_optional_text,
+            _RELAY_HOST_CHARSET,
+            "",
+            empty_resets=True,
+        ),
+        StartVariable(
+            KEY_PFLOGSUMM_TRIGGER,
+            "PFLOGSUMM_TRIGGER",
+            _encode_text,
+            _decode_optional_text,
+            _PFLOGSUMM_TRIGGER_CHARSET,
+            "",
+            empty_resets=True,
+        ),
+        StartVariable(
+            KEY_PFLOGSUMM_RECIPIENT,
+            "PFLOGSUMM_RECIPIENT",
+            _encode_recipients,
+            _decode_recipients,
+            _REPORT_RECIPIENTS_CHARSET,
+            "",
+            empty_resets=True,
+        ),
+        StartVariable(
+            KEY_PFLOGSUMM_SENDER,
+            "PFLOGSUMM_SENDER",
+            _encode_text,
+            _decode_optional_text,
+            _REPORT_ADDRESS_CHARSET,
+            "",
+            empty_resets=True,
+        ),
+        StartVariable(
+            KEY_LOGWATCH_INTERVAL,
+            "LOGWATCH_INTERVAL",
+            _encode_text,
+            _decode_text,
+            _LOGWATCH_INTERVAL_CHARSET,
+            "none",
+        ),
+        StartVariable(
+            KEY_LOGWATCH_RECIPIENT,
+            "LOGWATCH_RECIPIENT",
+            _encode_recipients,
+            _decode_recipients,
+            _REPORT_RECIPIENTS_CHARSET,
+            "",
+            empty_resets=True,
+        ),
+        StartVariable(
+            KEY_LOGWATCH_SENDER,
+            "LOGWATCH_SENDER",
+            _encode_text,
+            _decode_optional_text,
+            _REPORT_ADDRESS_CHARSET,
+            "",
+            empty_resets=True,
+        ),
+        StartVariable(
+            KEY_REPORT_RECIPIENT,
+            "REPORT_RECIPIENT",
+            _encode_text,
+            _decode_optional_text,
+            _REPORT_ADDRESS_CHARSET,
+            "",
+            empty_resets=True,
+        ),
+        StartVariable(
+            KEY_REPORT_SENDER,
+            "REPORT_SENDER",
+            _encode_text,
+            _decode_optional_text,
+            _REPORT_ADDRESS_CHARSET,
+            "",
+            empty_resets=True,
+        ),
+        StartVariable(
+            KEY_LOGROTATE_INTERVAL,
+            "LOGROTATE_INTERVAL",
+            _encode_text,
+            _decode_text,
+            _LOGROTATE_INTERVAL_CHARSET,
+            "weekly",
+        ),
+        StartVariable(
+            KEY_LOGROTATE_COUNT,
+            "LOGROTATE_COUNT",
+            _encode_integer,
+            _decode_integer,
+            _LOGROTATE_COUNT_CHARSET,
+            "4",
+        ),
+        StartVariable("tls.level", "TLS_LEVEL", _encode_text, _decode_text, _TLS_LEVEL_CHARSET, "modern"),
+        StartVariable("smtp.dnsbl.enabled", "ENABLE_DNSBL", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
+        StartVariable(
+            "smtp.postscreen.action",
+            "POSTSCREEN_ACTION",
+            _encode_text,
+            _decode_text,
+            _POSTSCREEN_ACTION_CHARSET,
+            "enforce",
+        ),
     )
 }
-_MANAGED_BY_KEY = {variable.logical_key: variable for variable in MANAGED_START_VARIABLES.values()}
+START_VARIABLE_BY_KEY: dict[str, StartVariable] = {v.logical_key: v for v in MANAGED_START_VARIABLES.values()}
 PROFILE_FIXED_VARIABLES = frozenset(STARTING_PROPOSAL_ENV) - MANAGED_START_VARIABLES.keys()
 # Service switches the wizard fixes: read for display and dependencies, never written (Property 4). The DMS
 # default is the one DMS applies to a missing variable, not the registry default of the starting profile.
@@ -250,17 +464,6 @@ def check_consistency(settings: Mapping[str, str], *, hostname: str, domain: str
     return problems
 
 
-def missing_variables(settings: Mapping[str, str]) -> list[str]:
-    """Allowlisted variables a complete start set must carry.
-
-    The certificate paths only for SSL_TYPE=manual; a managed variable the starting proposal leaves out
-    stays absent until its first change, which is the DMS default.
-    """
-    optional = set() if settings.get("SSL_TYPE") == SSL_TYPE_MANUAL else set(_TLS_VARIABLES)
-    optional |= MANAGED_START_VARIABLES.keys() - STARTING_PROPOSAL_ENV.keys()
-    return sorted(ALLOWED_VARIABLES - optional - settings.keys())
-
-
 def value_file_pointers() -> dict[str, str]:
     """The fixed `NAME__FILE` pointers Compose carries, as DMS sees the managed directory."""
     return {f"{name}__FILE": f"{DMS_MANAGED_MOUNT}/{START_VALUE_DIR}/{name}" for name in sorted(ALLOWED_VARIABLES)}
@@ -291,12 +494,12 @@ def render_managed_values(changes: Mapping[str, SettingScalar | Reset]) -> list[
     """
     entries: list[tuple[str, str | None]] = []
     for key, value in changes.items():
-        variable = _MANAGED_BY_KEY.get(key)
+        variable = START_VARIABLE_BY_KEY.get(key)
         if variable is None:
             fixed = key in FIXED_SERVICE_VARIABLES
             message = f"{key} is fixed by the setup" if fixed else f"{key} is not a managed start setting"
             raise StartValueError(message)
-        text = None if isinstance(value, Reset) else variable.render(value)
+        text = None if isinstance(value, Reset) else variable.file_text(value)
         entries.append((f"{START_VALUE_DIR}/{variable.name}", text))
     return entries
 
@@ -341,7 +544,6 @@ def running_observation_contract() -> dict[str, Any]:
             variable.logical_key: {"observation": variable.observation, "covers": variable.covers or None}
             for variable in MANAGED_START_VARIABLES.values()
         },
-        "recreate_evidence": [],
     }
 
 

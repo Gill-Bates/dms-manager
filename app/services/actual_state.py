@@ -124,7 +124,6 @@ class ActualStateReader:
         wanted = sorted(set(keys))
         values: dict[str, Observed] = {}
         readable: list[str] = []
-        deployment: list[str] = []
         written: list[str] = []
         for key in wanted:
             kind = self._channel(key)
@@ -132,14 +131,11 @@ class ActualStateReader:
                 values[key] = Observed(ObservationState.UNKNOWN, source=SOURCE_NONE)
             elif kind == SOURCE_STATE:
                 readable.append(key)
-            elif kind == SOURCE_RUNNING:
-                deployment.append(key)
             elif kind == SOURCE_WRITTEN:
                 written.append(key)
             else:
                 values[key] = Observed(ObservationState.NOT_OBSERVABLE, source=SOURCE_NONE)
         complete = self._read_state(readable, values)
-        complete = self._read_running(deployment, values) and complete
         complete = self._read_written(written, values) and complete
         return ActualState(self._clock(), values, self._adapter.simulated, complete)
 
@@ -169,11 +165,11 @@ class ActualStateReader:
         if definition.sensitive:
             return SOURCE_NONE
         # A fixed or unsupported service switch is read from the value file the setup wrote; no file means Unknown.
-        if definition.apply_class is ApplyClass.MAIL_SERVER_RECREATE or definition.restriction is not None:
+        if definition.apply_class is ApplyClass.MAIL_SERVER_RESTART or definition.restriction is not None:
             return SOURCE_WRITTEN
         if definition.readable_actual:
             return SOURCE_STATE
-        return SOURCE_RUNNING if definition.apply_class is ApplyClass.CONTAINER_RECREATE else None
+        return None
 
     def _read_state(self, keys: list[str], values: dict[str, Observed]) -> bool:
         if not keys:
@@ -196,7 +192,12 @@ class ActualStateReader:
     def _read_running(self, keys: list[str], values: dict[str, Observed]) -> bool:
         if not keys:
             return True
-        result = self._adapter.run_operation(OperationCall(operation="read-deployment-state", role=Role.READ_ONLY))
+        try:
+            result = self._adapter.run_operation(OperationCall(operation="read-deployment-state", role=Role.READ_ONLY))
+        except Exception:
+            logger.warning("reading the running configuration failed", exc_info=True)
+            values.update({key: Observed(ObservationState.UNKNOWN, source=SOURCE_NONE) for key in keys})
+            return False
         if result.status is OperationStatus.UNSUPPORTED:
             # No proven observation path: the values stay Not_Observable, which is no failed reading.
             values.update({key: Observed(ObservationState.NOT_OBSERVABLE, source=SOURCE_NONE) for key in keys})
@@ -255,7 +256,11 @@ class ActualStateReader:
         return found, True
 
     def _list(self, name: str) -> list[Any] | None:
-        result = self._adapter.run_operation(OperationCall(operation=name, role=Role.READ_ONLY))
+        try:
+            result = self._adapter.run_operation(OperationCall(operation=name, role=Role.READ_ONLY))
+        except Exception:
+            logger.warning("reading the actual-state inventory failed", exc_info=True)
+            return None
         return list(result.data) if result.status is OperationStatus.SUCCEEDED else None
 
 

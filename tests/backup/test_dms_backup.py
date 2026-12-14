@@ -30,6 +30,7 @@ from app.services.dms_backup import (
     read_header,
 )
 from tests.conftest import OTHER_KEY_TEXT
+from tests.fake_installer import attached
 
 PRIVATE_MODE = 0o600
 HASH_MARKER = "{SHA512-CRYPT}$6$marker-hash-that-must-not-appear-in-a-backup-file"
@@ -42,7 +43,7 @@ def _volume(root: Path) -> ManagedVolume:
     root.mkdir(parents=True, exist_ok=True)
     for name, text in ORIGINAL.items():
         (root / name).write_text(text, encoding="utf-8")
-    return ManagedVolume(root, MANAGED_FILES)
+    return attached(ManagedVolume(root, MANAGED_FILES), root)
 
 
 def _service(
@@ -195,7 +196,7 @@ def test_the_restore_needs_the_right_key_and_never_falls_back_to_plaintext(
 def test_without_a_key_there_is_no_backup(volume: ManagedVolume, backup_dir: Path) -> None:
     with pytest.raises(MissingKeyError):
         _service(volume, backup_dir, None).create()
-    assert not list(backup_dir.glob("*")) if backup_dir.exists() else True
+    assert not backup_dir.exists() or not any(backup_dir.iterdir())
 
 
 def test_only_a_plain_dms_backup_name_is_found(service: DmsBackupService) -> None:

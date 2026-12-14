@@ -179,17 +179,13 @@ def test_values_without_a_proven_back_translation_are_unknown() -> None:
     )
 
 
-@pytest.mark.usefixtures("legacy_container_recreate")
-def test_a_deployment_export_changes_the_declared_environment_but_not_the_running_one() -> None:
+def test_the_running_deployment_state_follows_the_running_environment_not_the_declared_one() -> None:
     adapter = SimulatedDmsAdapter()
-    result = change(adapter, "export-deployment", settings={"services.opendmarc.enabled": True})
-    assert result.status is OperationStatus.SUCCEEDED
-    assert result.data.reference.startswith("simulated-export-")
-    assert adapter.state.env["ENABLE_OPENDMARC"] == "1"
-    assert adapter.state.running_env["ENABLE_OPENDMARC"] == "0"
+    adapter.state.env["ENABLE_OPENDMARC"] = "1"
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
     assert running["services.opendmarc.enabled"].value is False
-    adapter.simulate_recreate()
+    adapter.state.running_env = dict(adapter.state.env)
+    adapter.state.operational.update({"rspamd": "active", "opendkim": "inactive"})
     running = {v.key: v for v in read(adapter, "read-deployment-state").data}
     assert running["services.opendmarc.enabled"].value is True
     status = {s.service: s for s in read(adapter, "read-service-status").data}
@@ -202,18 +198,6 @@ def test_a_deployment_export_changes_the_declared_environment_but_not_the_runnin
     aged = datetime(2026, 1, 1, tzinfo=UTC)
     adapter.state.service_checked_at = aged
     assert {s.service: s.checked_at for s in read(adapter, "read-service-status").data}["rspamd"] == aged
-
-
-def test_a_deployment_export_rejects_unmanaged_and_wrongly_classified_settings_and_broken_dependencies() -> None:
-    adapter = SimulatedDmsAdapter()
-    before = adapter.state.snapshot()
-    unmanaged = change(adapter, "export-deployment", settings={"unknown.key": True})
-    runtime = change(adapter, "export-deployment", settings={"mailbox.a@example.org.quota": 5})
-    start_setting = change(adapter, "export-deployment", settings={"spam.greylisting.enabled": True})
-    assert unmanaged.functional_error == "setting_not_managed"
-    assert runtime.functional_error == "setting_not_managed"
-    assert start_setting.functional_error == "setting_not_managed"
-    assert adapter.state.snapshot() == before
 
 
 def test_a_configuration_change_by_an_external_writer_changes_the_fingerprint() -> None:
@@ -322,7 +306,7 @@ def test_start_settings_translate_to_the_value_file_representation_and_back() ->
     )
 
 
-def test_a_written_start_value_is_running_only_after_a_recreate_not_after_a_restart() -> None:
+def test_a_written_start_value_is_applied_and_observed_running_at_once() -> None:
     adapter = SimulatedDmsAdapter()
     started = adapter.state.running_started_at
     written = write_start(adapter, {SIZE_KEY: NEW_SIZE, GREYLIST_KEY: {"reset": True}}, **{SIZE_KEY: None})
@@ -333,13 +317,14 @@ def test_a_written_start_value_is_running_only_after_a_recreate_not_after_a_rest
     assert stored[GREYLIST_KEY].value_source == "never_set"
     running = read(adapter, "read-running-settings", keys=[SIZE_KEY, GREYLIST_KEY]).data
     assert [(r.key, r.state) for r in running] == [(SIZE_KEY, "known"), (GREYLIST_KEY, "not_observable")]
-    assert running[0].value != NEW_SIZE
-    adapter.restart()
-    assert read(adapter, "read-running-settings", keys=[SIZE_KEY]).data[0].value != NEW_SIZE
-    adapter.recreate()
-    after = read(adapter, "read-running-settings", keys=[SIZE_KEY]).data[0]
-    assert after.value == NEW_SIZE
-    assert after.started_at > started
+    assert running[0].value == NEW_SIZE
+    assert running[0].started_at > started
+
+
+def test_a_failed_read_of_the_running_state_raises_instead_of_answering() -> None:
+    adapter = SimulatedDmsAdapter()
+    adapter.start.fail_running = True
+    assert read(adapter, "read-running-settings", keys=[SIZE_KEY]).status is OperationStatus.FAILED
 
 
 def test_a_write_against_a_changed_value_file_changes_nothing() -> None:
@@ -350,18 +335,17 @@ def test_a_write_against_a_changed_value_file_changes_nothing() -> None:
     assert adapter.state.start_values == {SIZE_FILE: "1"}
 
 
-def test_a_recreate_between_two_files_shows_only_the_first_one_and_a_failed_write_is_restored() -> None:
+def test_a_failed_second_file_leaves_the_first_one_running_until_the_write_is_restored() -> None:
     adapter = SimulatedDmsAdapter()
     seen: list[dict[str, Any]] = []
 
-    def recreate_after_first(key: str) -> None:
-        adapter.recreate()
+    def fail_after_second(key: str) -> None:
         seen.append(dict(adapter.state.running))
         if key == GREYLIST_KEY:
             message = "simulated failure"
             raise RuntimeError(message)
 
-    adapter.start.after_file_written = recreate_after_first
+    adapter.start.after_file_written = fail_after_second
     failed = write_start(adapter, {SIZE_KEY: NEW_SIZE, GREYLIST_KEY: True})
     assert seen[0][SIZE_KEY] == NEW_SIZE
     assert seen[0][GREYLIST_KEY] is False
@@ -371,6 +355,21 @@ def test_a_recreate_between_two_files_shows_only_the_first_one_and_a_failed_writ
     restored = change(adapter, "restore-start-settings", keys=[SIZE_KEY, GREYLIST_KEY])
     assert restored.status is OperationStatus.SUCCEEDED
     assert adapter.state.start_values == {}
+
+
+def test_a_rolled_back_write_restores_the_running_state_of_every_written_value() -> None:
+    adapter = SimulatedDmsAdapter()
+    before = dict(adapter.state.running)
+
+    def fail_after_first(_key: str) -> None:
+        message = "simulated failure"
+        raise RuntimeError(message)
+
+    adapter.start.after_file_written = fail_after_first
+    failed = write_start(adapter, {SIZE_KEY: NEW_SIZE, GREYLIST_KEY: True})
+    assert failed.data.state is StartWriteState.ROLLED_BACK
+    assert adapter.state.start_values == {}
+    assert adapter.state.running == before
 
 
 def test_a_failed_write_puts_a_stored_value_back_and_removes_a_missing_one_and_reports_foreign_text_as_unclear() -> (
@@ -446,3 +445,10 @@ def test_a_fixed_service_switch_reads_from_the_wizard_file_and_a_missing_file_is
     del adapter.state.wizard_files["ENABLE_RSPAMD"]
     missing = read(adapter, "read-start-settings", keys=["services.rspamd.enabled"]).data[0]
     assert (missing.state, missing.value, missing.error) == ("unknown", None, "value_file_missing")
+
+
+def test_an_unset_service_stamp_is_fixed_by_the_first_read() -> None:
+    adapter = SimulatedDmsAdapter()
+    first = {s.service: s.checked_at for s in read(adapter, "read-service-status").data}
+    second = {s.service: s.checked_at for s in read(adapter, "read-service-status").data}
+    assert first == second

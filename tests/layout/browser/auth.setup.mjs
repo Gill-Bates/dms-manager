@@ -4,7 +4,7 @@
 //
 
 // One login of the demo Administrator; the specs reuse the stored session.
-import { expect, test as setup } from "@playwright/test";
+import { diagnosticsTest as setup, expect } from "./fixtures.mjs";
 import { CONTROL_URL, adminState, signIn } from "./support.mjs";
 
 setup("sign in as the demo Administrator", async ({ page, request, browserName }) => {

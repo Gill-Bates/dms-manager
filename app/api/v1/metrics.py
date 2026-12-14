@@ -34,6 +34,7 @@ class TimeseriesPoint(BaseModel):
     value: int | None
     gap: bool
     partial: int | None
+    mixed: bool = False
     coverage: Coverage
 
 
@@ -46,6 +47,7 @@ class TimeseriesResponse(BaseModel):
     simulated: bool
     state: str
     reason: str
+    pending: bool = False
     points: list[TimeseriesPoint]
 
 

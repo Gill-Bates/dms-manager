@@ -24,13 +24,11 @@ DISPLAY_TEXT = {
     "supported": "Supported",
     "version_unknown": "DMS version unknown",
     "successfully verified": "Successfully verified",
-    "awaiting external apply": "Awaiting external apply",
-    "external apply verified": "External apply verified",
     "available": "Available",
     "unavailable": "Unavailable",
     "unknown": "Unknown",
     "not_supported": "Not supported by the current DMS Manager adapter",
-    "unreadable": "Unreadable",
+    "unreadable": "Unknown",
     "healthy": "Healthy",
     "partially_verified": "Partially verified",
     "degraded": "Degraded",
@@ -45,7 +43,6 @@ DISPLAY_TEXT = {
     "added": "Added",
     "removed": "Removed",
     "changed": "Changed",
-    "awaiting_external_apply": "Awaiting external apply",
     "unverified": "Unknown",
     "verified": "Verified",
     "not_feasible": "Not feasible",
@@ -96,6 +93,10 @@ ERROR_TEXT = {
         "The current mailboxes and aliases could not be read from the mail server, so nothing was staged. "
         "Check that the mail server is running on the System page, then try again."
     ),
+    "dms_not_connected": (
+        "The mail server is not connected or its version is not confirmed, so nothing was staged. "
+        "Check the status on the System page, then try again."
+    ),
     "reset_not_supported": "This setting has no stored value to reset.",
     "reset_not_editable": "A reset has no value to edit. Remove it and stage a value instead.",
     "profile_fixed_setting": "This setting is fixed by the setup and cannot be reset.",
@@ -142,6 +143,17 @@ ERROR_TEXT = {
 }
 
 
+STARTING_POINT_REASONS = {
+    "foreign_configuration": "The mail server already holds mailboxes or aliases that the setup did not create.",
+    "volume_changed": "Managed files on the mail server volume were changed outside DMS Manager.",
+    "apply_running": "Another apply was running when the setup finished.",
+    "actual_incomplete": "Part of the mail server state could not be read when the setup finished.",
+    "volume_unreadable": "The managed files on the mail server volume could not be read.",
+    "permission_denied": "The setup was not allowed to save the starting point.",
+}
+STARTING_POINT_DEFAULT = "No starting point has been saved for this mail server yet."
+
+
 def display_text(value: object) -> object:
     if not isinstance(value, str):
         return value
@@ -166,15 +178,7 @@ AUDIT_ACTION_TEXT = {
 }
 
 # Keys are `ui.status_badge` statuses chosen for their tone; refusals never use a success tone.
-_AUDIT_RESULT_BADGE = {
-    "success": "success",
-    "failed": "failed",
-    "rejected": "rejected",
-    "denied": "denied",
-    "locked": "locked",
-    "started": "started",
-    "pending": "pending",
-}
+_AUDIT_RESULT_STATUSES = frozenset({"success", "failed", "rejected", "denied", "locked", "started", "pending"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -193,7 +197,6 @@ def audit_result(value: object) -> AuditResult:
     """Badge status key and known reason explanation for a stored `result` such as `rejected: <code>`."""
     raw = "" if value is None else str(value)
     outcome, _, reason = raw.partition(": ")
-    badge = _AUDIT_RESULT_BADGE.get(outcome)
-    if badge is None:
+    if outcome not in _AUDIT_RESULT_STATUSES:
         return AuditResult("unknown", raw, None)
-    return AuditResult(badge, reason, ERROR_TEXT.get(reason) if reason else None)
+    return AuditResult(outcome, reason, ERROR_TEXT.get(reason) if reason else None)

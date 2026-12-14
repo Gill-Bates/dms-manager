@@ -9,7 +9,9 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import vm from "node:vm";
 const SOURCE = readFileSync(new URL("../../app/static/js/quota-usage-chart.js", import.meta.url), "utf8");
+const LOCALE_SOURCE = readFileSync(new URL("../../app/static/js/locale-format.js", import.meta.url), "utf8");
 const context = vm.createContext({});
+vm.runInContext(LOCALE_SOURCE, context);
 vm.runInContext(SOURCE, context);
 const api = context.DmsQuotaChart;
 const row = (data) => ({ dataset: data });
@@ -72,7 +74,7 @@ test("a missing byte value is unknown, never a measured zero", () => {
 	for (const missing of [null, undefined, "", "n/a"]) assert.equal(api.formatBytes(missing), null);
 	assert.match(api.formatBytes(0), /^0\sB$/);
 	assert.match(api.formatBytes(1536), /^1[.,]5\sKiB$/);
-	assert.equal(api.tooltipText({ used: null, limit: 1024, ratio: 0.5 }).startsWith("Unknown / "), true);
+	assert.equal(api.tooltipText({ used: null, limit: 1024, ratio: 0.5 }).startsWith("n/a / "), true);
 });
 
 test("a newer quota refresh and HTMX cleanup abort obsolete requests", async () => {

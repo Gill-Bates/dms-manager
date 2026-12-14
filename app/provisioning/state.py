@@ -32,13 +32,13 @@ if TYPE_CHECKING:
     from collections.abc import Iterable
 
 _IGNORED_CONFIG_ENTRIES = frozenset({"lost+found"})
-# What dms-prepare and the manager create in the config root: `<name> -> managed/<name>` links and the `managed`
+# What the image bootstrap and the manager create in the config root: `<name> -> managed/<name>` links and the `managed`
 # directory (the DMS mount point, or the manager's own files below it). Nothing else is recognized.
 _PREPARE_LINKS = {name: f"{LINK_DIR}/{name}" for name in (*MANAGED_FILES, MASTERS_FILE)}
 # The manager creates its lock file at its start (recovery of an interrupted quota write).
 _MANAGER_FILES = frozenset(_PREPARE_LINKS) | {COMMANDS_FILE, LOCK_NAME}
 _START_DIR = "start"
-# What dms-prepare itself leaves in the secrets directory before the wizard ran: the keys, their marker and the
+# What the image bootstrap itself leaves in the secrets directory before the wizard ran: the keys, their marker and the
 # generated quota master credential. They never turn a fresh or interrupted first installation into an existing one.
 _PREPARED_SECRETS = frozenset({SESSION_KEY_FILE, BACKUP_KEY_FILE, MARKER_FILE, CREDENTIAL_FILE, RSPAMD_CREDENTIAL_FILE})
 
@@ -68,8 +68,8 @@ def is_first_install(owned: Iterable[Path], secrets_dir: Path, config_dir: Path)
     """True only when the installation is demonstrably a first one; unreadable or unusual evidence means no.
 
     All of these must hold: every manager directory (data, backups, managed, TLS) is missing or empty, the DMS
-    config root holds nothing but the dms-prepare links and no marker, and the secrets directory holds nothing but
-    what dms-prepare writes itself (keys, key marker, quota master credential).
+    config root holds nothing but the bootstrap links and no marker, and the secrets directory holds nothing but
+    what the bootstrap writes itself (keys, key marker, quota master credential).
     """
     return (
         installation_is_new(owned)
@@ -91,7 +91,7 @@ def _only_entries(directory: Path, allowed: frozenset[str]) -> bool:
 def config_state(config_dir: Path) -> str:
     """fresh, pending, complete or existing for the DMS config root; a damaged marker counts as existing.
 
-    Only the dms-prepare links and the manager's own artifacts keep a root fresh; any other entry, a link that
+    Only the bootstrap links and the manager's own artifacts keep a root fresh; any other entry, a link that
     points elsewhere, a real file in place of a link, or anything unreadable counts as existing.
     """
     try:
@@ -128,7 +128,7 @@ def _is_prepared_entry(config_dir: Path, entry: os.DirEntry[str]) -> bool:
 
 
 def _is_rspamd_directory(path: Path) -> bool:
-    """A real directory holding at most the dms-prepare link to the Rspamd hashes file."""
+    """A real directory holding at most the bootstrap link to the Rspamd hashes file."""
     if not stat.S_ISDIR(os.lstat(path).st_mode):
         return False
     with os.scandir(path) as entries:

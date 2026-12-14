@@ -6,11 +6,14 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 
 import pytest
 
-from app.services.ip_enrichment import IpEnrichment
+from app.services.ip_enrichment import IpEnrichment, _log_debug
+
+TWO_STARTS = 2
 
 
 class _UpdaterStartError(RuntimeError):
@@ -27,6 +30,7 @@ class _Databases:
         self.start_fails = start_fails
         self.closed = False
         self.files: set[str] = set()
+        self.updaters_started = 0
 
     def signature(self, kind: str) -> object | None:
         return (1, 1, 1) if kind in self.files else None
@@ -34,6 +38,7 @@ class _Databases:
     def start_auto_update(self, **_: object) -> object:
         if self.start_fails:
             raise _UpdaterStartError
+        self.updaters_started += 1
         return _Updater()
 
     def lookup(self, _address: str) -> dict[str, object]:
@@ -41,6 +46,9 @@ class _Databases:
 
     def close(self) -> None:
         self.closed = True
+
+    def clear_caches(self) -> None:
+        self.cleared = True
 
 
 def _service(databases: _Databases) -> IpEnrichment:
@@ -77,3 +85,16 @@ def test_public_lookup_is_pending_until_both_databases_exist() -> None:
     assert service.lookup_many(["8.8.8.8"])["8.8.8.8"]["pending"] is True
     databases.files = {"city", "asn"}
     assert service.lookup_many(["8.8.8.8"])["8.8.8.8"]["pending"] is False
+
+
+def test_a_checked_database_file_is_info_and_other_library_debug_stays_debug(caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.DEBUG, logger="app.services.ip_enrichment"):
+        _log_debug("GeoLite2-City.mmdb OK (type=GeoLite2-City, build=2026-12-04)")
+        _log_debug("GeoLite2-ASN.mmdb OK (type=GeoLite2-ASN, build=2026-12-07)")
+        _log_debug("checking for a newer database")
+    levels = [(record.levelno, record.getMessage()) for record in caplog.records]
+    assert levels == [
+        (logging.INFO, "GeoLite2-City.mmdb OK (type=GeoLite2-City, build=2026-12-04)"),
+        (logging.INFO, "GeoLite2-ASN.mmdb OK (type=GeoLite2-ASN, build=2026-12-07)"),
+        (logging.DEBUG, "checking for a newer database"),
+    ]

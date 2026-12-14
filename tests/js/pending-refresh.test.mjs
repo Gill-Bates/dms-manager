@@ -35,6 +35,9 @@ function setup({ pages, hidden = false }) {
 	let nextTimerId = 0;
 	const requests = [];
 	const swaps = [];
+	const aborted = [];
+	const inFlight = { id: "in-flight" };
+	const rootListeners = {};
 	const target = {
 		contains: () => false,
 		querySelector: () => null,
@@ -49,7 +52,8 @@ function setup({ pages, hidden = false }) {
 		addEventListener(name, handler) {
 			this.listeners[name] = handler;
 		},
-		querySelectorAll: (selector) => (selector === "[data-pending-page]" ? [pending] : []),
+		querySelectorAll: (selector) =>
+			selector === "[data-pending-page]" ? [pending] : selector === ".htmx-request" ? [inFlight] : [],
 		querySelector: (selector) => (selector === "#view-body" ? target : selector === "[data-pending-page]" ? pending : null),
 		importNode: (node) => node,
 	};
@@ -78,13 +82,16 @@ function setup({ pages, hidden = false }) {
 				};
 			}
 		},
-		htmx: { process() {} },
+		htmx: { process() {}, trigger: (element, name) => aborted.push([element, name]) },
+		addEventListener: (name, handler) => {
+			rootListeners[name] = handler;
+		},
 	});
 	vm.runInContext(SOURCE, context);
 	const drain = async () => {
 		while (queue.length) await queue.shift().fn();
 	};
-	return { pending, requests, swaps, drain, doc };
+	return { pending, requests, swaps, drain, doc, aborted, inFlight, rootListeners };
 }
 
 test("a result that never arrives settles to the final markup after the limit and stops asking", async () => {
@@ -114,4 +121,10 @@ test("a hidden page is not asked and the wait resumes when it becomes visible", 
 	doc.listeners.visibilitychange();
 	await drain();
 	assert.equal(requests.length, 3);
+});
+
+test("htmx requests still in flight are aborted when the page is left", () => {
+	const { aborted, inFlight, rootListeners } = setup({ pages: ["pending"] });
+	rootListeners.pagehide();
+	assert.deepEqual(aborted, [[inFlight, "htmx:abort"]]);
 });

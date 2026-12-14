@@ -6,7 +6,8 @@
 
 """Start the navigable prototype: ``python -m app.prototype`` (Requirement 33.1, 33.7 to 33.9).
 The prototype keeps its database in memory and uses only the simulated adapter, so no real DMS, DMS socket or
-DMS directory is reachable; only the confirmed DNS and TLS diagnostics contact public hosts.
+DMS directory is reachable; only the confirmed DNS and TLS diagnostics and the GeoIP database
+download (started by the application lifespan) contact public hosts.
 Sessions, CSRF, CSP, rate limits and the Audit_Log are the ones of the product.
 """
 
@@ -29,7 +30,7 @@ from app.db.seed import SeedResult, seed_demo
 from app.main import create_app
 from app.services.ports import Actor
 from app.services.quota_demo import DemoQuotaUsage
-from app.startup import SESSION_KEY_ENV, SESSION_KEY_FILE_ENV
+from app.startup import SESSION_KEY_ENV, SESSION_KEY_FILE_ENV, parse_port
 
 DEMO_LOGIN_ENV = "DMS_MANAGER_DEMO_PASSWORD"
 GENERATED_PASSWORD_BYTES = 18
@@ -73,7 +74,7 @@ def main() -> None:
     logging.basicConfig(level=os.environ.get(LOG_LEVEL_ENV, "INFO"))
     prototype = build_prototype()
     host = os.environ.get(HOST_ENV, "127.0.0.1")
-    port = int(os.environ.get(PORT_ENV, DEFAULT_PORT))
+    port = parse_port(PORT_ENV, os.environ.get(PORT_ENV, DEFAULT_PORT).strip())
     seed = prototype.seed
     if seed is not None:
         _log.info(

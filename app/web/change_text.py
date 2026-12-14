@@ -222,18 +222,17 @@ def _operation(token: str, members: list[ChangeItemView], descriptions: Mapping[
     return Operation(token, title, detail, lines, tuple(members), technical)
 
 
-EDIT_PAGES = (
-    ("domain", "/ui/domains"),
-    ("mailbox", "/ui/mailboxes"),
-    ("alias", "/ui/aliases"),
-    ("regex-alias", "/ui/aliases"),
-)
+EDIT_PAGES = {
+    "domain": "/ui/domains",
+    "mailbox": "/ui/mailboxes",
+    "alias": "/ui/aliases",
+    "regex-alias": "/ui/aliases",
+}
 
 
 def edit_url(operation: Operation) -> str | None:
     """The page where the staged value is edited, or None where only removing it makes sense."""
-    kind = operation.token.split(":", 1)[0]
-    for known, url in EDIT_PAGES:
-        if kind == known:
-            return url
-    return "/ui/antispam" if operation.items[0].logical_key.startswith("spam.") else None
+    url = EDIT_PAGES.get(operation.token.split(":", 1)[0])
+    if url is None and operation.items[0].logical_key.startswith("spam."):
+        return "/ui/antispam"
+    return url

@@ -11,7 +11,18 @@
 	const KINDS = new Set(["success", "info", "warning", "error"]);
 	const PERSISTENT = new Set(["warning", "error"]);
 	const DISMISS_MS = 6000;
+	// Safety net for an exit animation that never reports its end; well above --motion-toast-out.
+	const EXIT_FALLBACK_MS = 600;
 
+	let live = 0;
+	// Reserves the fixed region's height at the end of the scrolling content, so a focused or triggering control can scroll out from under it (WCAG 2.4.11).
+	const updateClearance = (host) => {
+		const style = doc.documentElement?.style;
+		if (!style) return;
+		const height = live > 0 && root.getComputedStyle(host).position === "fixed" ? Math.ceil(host.getBoundingClientRect?.().height ?? 0) : 0;
+		if (height > 0) style.setProperty("--toast-clearance", `${height}px`);
+		else style.removeProperty("--toast-clearance");
+	};
 	const regionFor = (kind) => doc?.querySelector(kind === "error" ? "[data-toast-alert]" : "[data-toast-status]");
 
 	const show = (options) => {
@@ -57,11 +68,31 @@
 		let pointerPaused = false;
 		let focusPaused = false;
 		let dismissed = false;
+		let exitTimer = null;
+		const finish = () => {
+			if (toast.parentElement === null) return;
+			root.clearTimeout(exitTimer);
+			toast.remove();
+			live -= 1;
+			updateClearance(regionHost);
+		};
 		const remove = () => {
+			if (dismissed) return;
 			dismissed = true;
 			if (timer !== null) root.clearTimeout(timer);
 			timer = null;
-			toast.remove();
+			toast.dataset.leaving = "";
+			// Inert drops focus from the leaving toast and refuses further clicks on it.
+			toast.inert = true;
+			const animation = root.getComputedStyle(toast).animationName;
+			if (!animation || animation === "none") {
+				finish();
+				return;
+			}
+			toast.addEventListener("animationend", (event) => {
+				if (event.target === toast) finish();
+			});
+			exitTimer = root.setTimeout(finish, EXIT_FALLBACK_MS);
 		};
 		const arm = () => {
 			if (dismissed || pointerPaused || focusPaused || timer !== null) return;
@@ -78,6 +109,7 @@
 			}, remaining);
 		};
 		const pause = (source) => {
+			if (dismissed) return;
 			if (source === "pointer") pointerPaused = true;
 			else focusPaused = true;
 			if (timer !== null) {
@@ -103,8 +135,11 @@
 			arm();
 		}
 		region.append(toast);
+		live += 1;
+		updateClearance(regionHost);
+		// The clearance is scroll padding, so "nearest" moves a control only when the fixed region would cover it.
 		const focused = doc.activeElement;
-		if (focused && focused !== doc.body && root.getComputedStyle(regionHost).position !== "fixed") {
+		if (focused && focused !== doc.body) {
 			focused.scrollIntoView({ block: "nearest" });
 		}
 		return toast;

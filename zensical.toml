@@ -32,6 +32,7 @@ nav = [
       { "Backup & update" = "features/backup-restore.md" },
       { "Dashboard metrics" = "features/dashboard-metrics.md" },
       { "Mail queue" = "features/mail-queue.md" },
+      { "About and update check" = "features/about-update-check.md" },
       { "Time & number display" = "features/browser-locale.md" },
   ] },
   { "Configuration" = [

@@ -13,7 +13,6 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.apply.deployment_export import DeploymentExport
 from app.services.staging import ChangeSetView
 
 STEP_PLANNED = "planned"
@@ -33,12 +32,9 @@ CODE_PERMISSION = "permission_missing"
 CODE_CAPABILITY = "capability_unavailable"
 CODE_WRITES_LOCKED = "writes_locked"
 CODE_DEPENDENCY = "dependency_violated"
-CODE_MIXED = "mixed_apply_classes"
 CODE_BASELINE_UNKNOWN = "baseline_unknown"
 CODE_MISSING_CREDENTIAL = "missing_credential"
-CODE_NO_BACKUP = "management_backup_unavailable"
 CODE_UNREADABLE_STATE = "actual_state_unreadable"
-CODE_EXPORT_INVALID = "export_invalid"
 CODE_CONSTRAINT = "constraint_violated"
 CODE_NO_SAFE_ORDER = "no_safe_write_order"
 CODE_COUPLED_UNPROVEN = "coupled_start_batch_unproven"
@@ -66,20 +62,10 @@ class Finding(ModelBase):
     detail: dict[str, Any] = Field(default_factory=dict)
 
 
-class SplitOffer(ModelBase):
-    """The split offered for a mixed Change_Set (Requirement 43.16, 3.9)."""
-
-    container_recreate_keys: list[str]
-    other_keys: list[str]
-    mail_server_recreate_keys: list[str] = Field(default_factory=list)
-    message: str
-
-
 class PreflightResult(ModelBase):
     ok: bool
     findings: list[Finding]
     apply_classes: list[str]
-    split_offer: SplitOffer | None = None
 
     def codes(self) -> set[str]:
         return {finding.code for finding in self.findings}
@@ -101,15 +87,6 @@ class PlanStep(ModelBase):
     compensation: dict[str, Any] | None = None
 
 
-class OperatorStep(ModelBase):
-    """A step the operator runs after the apply; the manager never executes it (Requirement 3.2)."""
-
-    kind: str
-    working_directory: str
-    command: str
-    note: str
-
-
 class ExecutionPlan(ModelBase):
     """The deterministic plan an Apply confirmation is bound to (Requirement 43.6, 43.7, 43.21)."""
 
@@ -120,8 +97,6 @@ class ExecutionPlan(ModelBase):
     steps: list[PlanStep]
     apply_classes: list[str]
     affected_components: list[str]
-    recreations: list[str]
-    operator_steps: list[OperatorStep] = Field(default_factory=list)
     interruption_expected: bool
     requires_management_backup: bool
     last_verified_dms_backup: str | None = None
@@ -197,7 +172,6 @@ class ApplyOutcome(ModelBase):
     reconciliation_offer: bool = False
     message: str = ""
     run_id: int | None = None
-    deployment_export: DeploymentExport | None = None
     affected_keys: list[str] = Field(default_factory=list)
 
 
@@ -253,28 +227,6 @@ class JournalWriteError(ApplyError):
     def __init__(self, message: str, outcome: StepOutcome | None = None) -> None:
         super().__init__("journal_write_failed", message)
         self.outcome = outcome
-
-
-class EnvironmentStatus(ModelBase):
-    """One deployment setting in its three states (Requirement 45.5): declared, set in the container, adopted."""
-
-    key: str
-    variable: str
-    exported_value: str
-    in_container: str
-    adopted_by_service: str
-    active: bool
-
-
-class AwaitingView(ModelBase):
-    """The display of a Change_Set in AwaitingExternalApply; showing it never changes the status (Requirement 42.15)."""
-
-    change_set_id: int
-    status: str
-    wait_until: str
-    wait_exceeded: bool
-    drift_outside_export: list[str]
-    running_matches_export: bool | None
 
 
 class RestoreResult(ModelBase):

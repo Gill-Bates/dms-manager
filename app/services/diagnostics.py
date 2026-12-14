@@ -13,6 +13,7 @@ Each query is bounded by ``DiagnosticsOptions.timeout`` and reported as "timeout
 
 from __future__ import annotations
 
+import ipaddress
 import re
 import threading
 import time
@@ -167,18 +168,27 @@ def hostname_matches(host: str, names: Iterable[str]) -> bool:
 
 def _spf_well_formed(record: str) -> bool:
     version, *terms = record.split()
-    return version.lower() == _SPF_PREFIX and all(_SPF_TERM.fullmatch(term) for term in terms)
+    return version.lower() == _SPF_PREFIX and all(_spf_term_valid(term) for term in terms)
 
 
-def _dkim_key_well_formed(record: str) -> bool:
-    return key_usable(record)
+def _spf_term_valid(term: str) -> bool:
+    if not _SPF_TERM.fullmatch(term):
+        return False
+    mechanism = term.lstrip("+-~?").lower()
+    if not mechanism.startswith(("ip4:", "ip6:")):
+        return True
+    try:
+        ipaddress.ip_network(mechanism[4:], strict=False)
+    except ValueError:
+        return False
+    return True
 
 
 def _dkim_well_formed(record: str) -> bool:
     first_key, _, first_value = record.split(";", 1)[0].partition("=")
     if "v" in parse_tags(record) and (first_key.strip().lower() != "v" or first_value.strip().lower() != "dkim1"):
         return False
-    return _dkim_key_well_formed(record)
+    return key_usable(record)
 
 
 def _dmarc_well_formed(record: str) -> bool:
@@ -240,12 +250,20 @@ def evaluate_dkim(expected: str | None, texts: Sequence[str]) -> Verdict:
     return CheckStatus.DIVERGENT, expected, actual, ""
 
 
+def _dmarc_not_single(expected: str | None, texts: Sequence[str], records: Sequence[str]) -> Verdict:
+    """No DMARC record: missing, or a mismatch when other TXT data sits at the name; several are a mismatch."""
+    if records:
+        return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple DMARC records"
+    others = [text.strip() for text in texts if text.strip()]
+    if others:
+        return CheckStatus.DIVERGENT, expected, " | ".join(others), "no record starts with v=DMARC1"
+    return CheckStatus.MISSING, expected, None, ""
+
+
 def evaluate_dmarc(expected: str | None, texts: Sequence[str]) -> Verdict:
     records = [text for text in texts if text.strip().lower().startswith(_DMARC_PREFIX)]
-    if not records:
-        return CheckStatus.MISSING, expected, None, ""
-    if len(records) > 1:
-        return CheckStatus.DIVERGENT, expected, " | ".join(records), "multiple DMARC records"
+    if len(records) != 1:
+        return _dmarc_not_single(expected, texts, records)
     actual = records[0].strip()
     found = parse_tags(actual)
     if "p" not in found:

@@ -1,5 +1,4 @@
 {% import "components/ui.html" as ui %}
-{% set category_label = (categories | selectattr("0", "equalto", category) | first)[1] %}
 <div id="view-body" class="view-body">
   {{ ui.page_heading("Logs", "SMTP, IMAP, spam and security logs; known credential patterns are masked.") }}
   <nav class="ui-segmented" aria-label="Log categories">
@@ -8,10 +7,6 @@
     {% endfor %}
   </nav>
   <div class="ui-card ui-card-compact log-card">
-    <div class="ui-card-header">
-      <p class="ui-card-title">Logs</p>
-      {{ ui.tag(category_label) }}
-    </div>
     {#- The filters apply as they change; only #log-results is swapped, so the focus and the caret in the search field stay. -#}
     <form class="form-panel log-toolbar" action="/ui/logs" method="get" hx-get="/ui/logs" hx-target="#log-results" hx-swap="outerHTML" hx-replace-url="true" hx-sync="#view-body:replace" hx-trigger="submit, change from:#log-event, change from:#log-range, input changed delay:300ms from:#log-q" role="search" aria-label="Search logs" data-logs-toolbar>
       <input type="hidden" name="category" value="{{ category|e }}">

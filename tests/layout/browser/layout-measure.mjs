@@ -25,6 +25,10 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 	// A tab stop on a panel or a scroll region only makes the container reachable; the controls inside are judged on their own.
 	const CONTROLS = `a[href], button, input:not([type="hidden"]), select, textarea, summary, [role="button"], [role="tab"], [tabindex]:not([tabindex="-1"]):not([role="tabpanel"]):not([role="region"])`;
 
+	// A disabled, inert, hidden or tabindex="-1" control gives the keyboard no way into a scroll region.
+	function tabbableControl(element) {
+		return element.tabIndex >= 0 && !element.matches(":disabled") && !element.closest("[inert]") && rendered(element);
+	}
 	function describe(element) {
 		const id = element.id ? `#${element.id}` : "";
 		const classes = [...element.classList].slice(0, 2).map((name) => `.${name}`).join("");
@@ -133,7 +137,7 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 			continue;
 		}
 		const named = Boolean(element.getAttribute("aria-label") || element.getAttribute("aria-labelledby"));
-		const focusable = element.matches(FOCUSABLE) || Boolean(element.querySelector(FOCUSABLE));
+		const focusable = [...element.querySelectorAll(FOCUSABLE)].some(tabbableControl);
 		const tabbable = element.tabIndex >= 0 && element.hasAttribute("tabindex");
 		// DMS-SCROLL-003: a scroll region is keyboard reachable through its own tab stop and a name, or through the controls it holds.
 		if (!focusable && !(tabbable && named)) note("scroll-region-unreachable", element, "no focusable content and no named tab stop");
@@ -191,6 +195,39 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 			}
 		}
 	}
+	// Important text roles: a heading, description, label, status or table cell must not be drawn over another one.
+	const TEXT_ROLES = 'h1, h2, h3, h4, h5, h6, p, label, legend, caption, figcaption, th, td, dt, dd, li, [role="status"], [role="alert"], [role="heading"]';
+	const INSIDE_CONTROL = 'button, a[href], summary, [role="button"], [role="tab"]';
+	// The text of the element and of its plain descendants is measured, one box per line, clipped to what is visible; a descendant with a role of its own
+	// (heading, control) has its own entry, and a hidden descendant draws nothing.
+	function textLines(element) {
+		const visible = visibleBox(element);
+		const found = [];
+		const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+		for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+			if (!node.textContent.trim()) continue;
+			const owner = node.parentElement;
+			if (!owner.checkVisibility() || owner.closest(`${TEXT_ROLES}, ${INSIDE_CONTROL}`) !== element) continue;
+			const range = document.createRange();
+			range.selectNodeContents(node);
+			for (const rect of range.getClientRects()) {
+				const line = { left: Math.max(rect.left, visible.left), top: Math.max(rect.top, visible.top), right: Math.min(rect.right, visible.right), bottom: Math.min(rect.bottom, visible.bottom) };
+				if (line.right > line.left && line.bottom > line.top) found.push(line);
+			}
+		}
+		return found;
+	}
+	const texts = everything.filter((element) => element.matches(TEXT_ROLES) && !element.closest(INSIDE_CONTROL))
+		.map((element) => ({ element, lines: textLines(element) })).filter(({ lines }) => lines.length);
+	for (let first = 0; first < texts.length; first += 1) {
+		for (let second = first + 1; second < texts.length; second += 1) {
+			const a = texts[first];
+			const b = texts[second];
+			const hit = a.lines.some((left) => b.lines.some((right) => Math.min(left.right, right.right) - Math.max(left.left, right.left) > overlapMin
+				&& Math.min(left.bottom, right.bottom) - Math.max(left.top, right.top) > overlapMin));
+			if (hit) note("text-overlap", a.element, `its text overlaps the text of ${describe(b.element)}`);
+		}
+	}
 	for (const element of controls) {
 		element.scrollIntoView({ block: "center", inline: "center" });
 		const box = element.getBoundingClientRect();
@@ -199,6 +236,11 @@ export function measureLayout({ root: rootSelector, tolerance, overlapMin }) {
 		const inside = box.left < window.innerWidth && box.right > 0 && box.top < window.innerHeight && box.bottom > 0;
 		if (!inside) {
 			note("control-unreachable", element, `stays outside the viewport after scrolling it into view (${Math.round(box.left)}, ${Math.round(box.top)})`);
+			continue;
+		}
+		// pointer-events: none lets the hit test fall through to an ancestor, which the containment check below would accept.
+		if (styleOf(element).pointerEvents === "none" && !element.matches(":disabled, [aria-disabled='true'], .disabled")) {
+			note("control-covered", element, "pointer-events: none keeps pointer input from reaching it");
 			continue;
 		}
 		const top = document.elementFromPoint(x, y);

@@ -8,7 +8,8 @@
 
 It holds the engines, the two suites with their spec classification, the job combinations (engine x suite
 x shard) and the required executed cases of the responsive matrix of DESIGN.md (design-contract-v1,
-DMS-GATE-004 and the System theme of DMS-MEAS-002). browser_shards.py and the CI workflow read these data.
+DMS-GATE-004 and the System theme of DMS-MEAS-002). browser_shards.py and the CI workflow read these data;
+tools/run-browser-engines.sh keeps its own copy of the engine list.
 """
 
 from __future__ import annotations
@@ -35,12 +36,9 @@ RESPONSIVE_DIRS: Final = ("design-contract",)
 # Reference images exist for Chromium only, so these layers run on no other engine.
 ENGINES_OF_DIR: Final = {"visual": ("chromium",)}
 # Layers that stay out of the required set until the user's baseline release exists (Amendment 5 item 3).
-# .agents/tasks/... is Git-ignored, so a clean CI checkout sees the release only through the tracked marker.
+# A clean CI checkout sees the release only through this tracked marker.
 HELD_LAYERS: Final = ("visual",)
-RELEASE_MARKERS: Final = (
-    ".agents/tasks/gui-layout-tests/baseline-release.md",
-    ".agents/reference/visual-baseline-release.md",
-)
+RELEASE_MARKERS: Final = (".agents/reference/visual-baseline-release.md",)
 REPO_ROOT: Final = Path(__file__).resolve().parent.parent
 WAITING_STATE: Final = "waiting for approved baselines"
 
@@ -49,11 +47,28 @@ THEMES: Final = ("light", "dark", "system")
 OS_SCHEMES: Final = ("light", "dark")
 # Combinations a suite legitimately lacks on an engine; empty because every suite has specs for every engine.
 ABSENT_JOBS: Final[dict[tuple[str, str], str]] = {}
-# Specs that skip on an engine because Playwright cannot emulate the feature there; any other skip fails the gate.
+ANY_TITLE: Final = "*"
+_WEBKIT_ABORT: Final = "a WebKit stream abort is tolerated only when that request was open at persisted pagehide"
+_LIVE_TAIL_ABORT: Final = (
+    "a live-tail fetch aborted on its own is reported at once by Chromium even when a navigation follows directly"
+)
+_PAGEHIDE_ABORTS: Final = (
+    "is not recorded after a persisted pagehide with the request in flight",
+    "is recorded when the stream is closed without a pagehide or a navigation",
+    "a refused connection and an HTTP 503 are recorded",
+)
+# (spec file, engine, test title) of tests that skip because Playwright cannot emulate the feature on that engine;
+# any other skip fails the gate. The title is ANY_TITLE for a whole spec file.
 DECLARED_SKIPS: Final = frozenset(
     {
-        ("design-contract/layout-rules.spec.mjs", "firefox"),
-        ("design-contract/layout-rules.spec.mjs", "webkit"),
+        ("design-contract/layout-rules.spec.mjs", "firefox", ANY_TITLE),
+        ("design-contract/layout-rules.spec.mjs", "webkit", ANY_TITLE),
+        # Engine-specific diagnostics tests report navigation aborts differently and skip on the other engines.
+        ("diagnostics.spec.mjs", "chromium", _WEBKIT_ABORT),
+        ("diagnostics.spec.mjs", "firefox", _WEBKIT_ABORT),
+        ("diagnostics.spec.mjs", "firefox", _LIVE_TAIL_ABORT),
+        ("diagnostics.spec.mjs", "webkit", _LIVE_TAIL_ABORT),
+        *(("diagnostics.spec.mjs", engine, title) for engine in ("firefox", "webkit") for title in _PAGEHIDE_ABORTS),
     }
 )
 
@@ -89,8 +104,9 @@ def in_dir(file: str, directory: str) -> bool:
     return _norm(file).startswith(f"{directory}/")
 
 
-def is_declared_skip(file: str, browser: str) -> bool:
-    return (_norm(file), browser) in DECLARED_SKIPS
+def is_declared_skip(file: str, browser: str, title: str) -> bool:
+    spec = _norm(file)
+    return (spec, browser, title) in DECLARED_SKIPS or (spec, browser, ANY_TITLE) in DECLARED_SKIPS
 
 
 def suite_of(file: str) -> str:

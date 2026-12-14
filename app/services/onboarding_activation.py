@@ -7,16 +7,18 @@
 """Wizard activation on the existing apply path (design 9, decisions D3, D6).
 
 The wizard writes no settings of its own and has no second apply engine. Initial provisioning (no desired-state
-snapshot yet) writes the DMS start files through the start writer and then waits as AwaitingExternalApply; a
+snapshot yet) writes the DMS start files through the start writer and then waits for the executor to start DMS; a
 start-parameter change on an installation with a snapshot is staged as a Change_Set and runs through the
 Apply_Engine. A written file is never a success: only observed running values mark the activation verified,
 and nothing here starts a container.
+
+STARTING means the start values are applied and the executor's observation is pending: the wizard checks run only
+once ``read-state`` reports DMS running, a reported failure state is FAILED, and no answer keeps STARTING.
 """
 
 from __future__ import annotations
 
 import hashlib
-import json
 import threading
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
@@ -28,7 +30,7 @@ from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import AuditEvent, DesiredStateRepository, SettingsRepository, utc_now
 from app.services.dms_start_writer import DmsStartWriter, StartPlan, StartWriteError, WriterDirectories
 from app.services.onboarding import OnboardingError, OnboardingStep
-from app.services.onboarding_progress import ActivationProgress, build_progress, ready_for_login, record_checks
+from app.services.onboarding_progress import ActivationProgress, Display, build_progress, ready_for_login, record_checks
 from app.services.onboarding_tls import TlsMode
 from app.services.onboarding_verification import (
     OBSERVABLE_VARIABLES,
@@ -56,7 +58,7 @@ if TYPE_CHECKING:
     from app.settings.registry import SettingScalar
 
 SETTING_KEY = "onboarding.activation"
-OPERATION = "container_recreate"
+OPERATION = "start-dms"
 # Audit actor of the activation monitor; it is no user, so it can never log in or hold a permission.
 MONITOR_ACTOR = "system:activation-monitor"
 # Invalidation hint on the event stream; browsers then read the stored progress again.
@@ -67,15 +69,15 @@ MIN_PROBE_INTERVAL = 2.0
 _BACKOFF = 1.5
 _INTERVAL_DIVISOR = 60
 _CAP_DIVISOR = 10
-_NOT_VERIFIABLE = ("not_activated", "restored")
+_NOT_VERIFIABLE = ("not_activated",)
+RETRYABLE_REFUSAL = "actual_incomplete"
 
 
 class ActivationState(StrEnum):
     NOT_ACTIVATED = "not_activated"
-    AWAITING_EXTERNAL_APPLY = "awaiting_external_apply"
+    STARTING = "starting"
     VERIFIED = "verified"
     FAILED = "failed"
-    RESTORED = "restored"
 
 
 class ActivationErrorCode(StrEnum):
@@ -85,6 +87,7 @@ class ActivationErrorCode(StrEnum):
     VALIDATION_FAILED = "validation_failed"
     ARTIFACT_UNWRITABLE = "artifact_unwritable"
     NOT_GENERATED = "not_generated"
+    ALREADY_VERIFIED = "already_verified"
     STAGING_UNAVAILABLE = "staging_unavailable"
 
 
@@ -107,12 +110,17 @@ _ERROR_TEXT = {
     ActivationErrorCode.VALIDATION_FAILED: (
         "The wizard values do not form a valid mail server configuration",
         "wizard values",
-        "Go back to the identity step and correct the hostname, domain and postmaster address.",
+        "Go back to the identity step and correct the hostname and mail domain.",
     ),
     ActivationErrorCode.ARTIFACT_UNWRITABLE: (
         "The start files could not be written",
         "managed directory",
-        "Make the managed directory writable for the manager, then press Retry.",
+        "Check that the configured staging directory exists and is writable by the manager, then retry.",
+    ),
+    ActivationErrorCode.ALREADY_VERIFIED: (
+        "The activation is already verified",
+        "activation",
+        "Continue setup; starting another activation check is not needed.",
     ),
     ActivationErrorCode.NOT_GENERATED: (
         "The start files were not written yet",
@@ -186,6 +194,7 @@ _LOGIN_CHECKS = frozenset({CheckName.AUTH_ACCEPTED.value, CheckName.AUTH_REJECTE
 class _Evaluation:
     record: dict[str, Any]
     probe_failed: bool = False
+    awaiting_dms: bool = False
 
 
 type Probe = Callable[[], RunningFacts | None]
@@ -216,6 +225,8 @@ class ActivationOptions:
     verification_time: Callable[[], datetime] = _aware_now
     # Called once the activation is verified; returns None when the starting point exists, else the refusal code.
     on_verified: Callable[[Actor, str, str | None], str | None] | None = None
+    # `read-state dms` of the executor; None means the executor cannot be asked (no executor on this host).
+    dms_state: Callable[[], Mapping[str, Any] | None] | None = None
 
 
 class ActivationService:
@@ -249,6 +260,7 @@ class ActivationService:
         self._gate(principal, action, apply=True)
         if self._snapshots.latest() is not None:
             self._deny(principal, action, ActivationErrorCode.USE_CHANGE_SET)
+        self._require_onboarding_owner(principal, action)
         variables = self._validated(principal, action)
         record = self._load() or {}
         text = render_start_set(variables)
@@ -269,7 +281,7 @@ class ActivationService:
         self._login = self._onboarding.postmaster_login(principal)
         self._store(
             {
-                "state": ActivationState.AWAITING_EXTERNAL_APPLY.value,
+                "state": ActivationState.STARTING.value,
                 "expected": dict(variables),
                 "artifact_sha256": _sha(text),
                 "previous_text": None,
@@ -289,12 +301,17 @@ class ActivationService:
                 "authorized_by": _authorization(principal),
             }
         )
-        self._record(principal, action, ActivationState.AWAITING_EXTERNAL_APPLY.value)
+        self._record(principal, action, ActivationState.STARTING.value)
         return self._status(self._load())
 
     def status(self, principal: Principal) -> ActivationStatus:
         self._gate(principal, "onboarding.activation.status", apply=False)
         return self._status(self._load())
+
+    def setup_finished(self) -> bool:
+        """Whether the stored activation is verified; reads the record only and takes no principal."""
+        record = self._load()
+        return record is not None and record.get("state") == ActivationState.VERIFIED.value
 
     def starting_point_refusal(self, principal: Principal) -> str | None:
         """The code that kept the starting point back after the verified setup, else None."""
@@ -308,11 +325,17 @@ class ActivationService:
         record = self._load()
         if hook is None or record is None or record.get("state") != ActivationState.VERIFIED.value:
             return
-        if before == ActivationState.VERIFIED.value or record.get("starting_point_refused"):
+        previous = record.get("starting_point_refused")
+        # An incomplete reading is no verdict on the setup: every later settle tries the starting point again.
+        if (before == ActivationState.VERIFIED.value or previous) and previous != RETRYABLE_REFUSAL:
             return
         address = str(record.get("expected", {}).get("POSTMASTER_ADDRESS", ""))
         refused = hook(actor, address, recorder)
-        if refused:
+        if not refused:
+            if previous:
+                self._store({**record, "starting_point_refused": None})
+            return
+        if refused != previous:
             self._store({**record, "starting_point_refused": refused})
             action = "onboarding.activation.starting_point"
             if recorder is None:
@@ -325,6 +348,7 @@ class ActivationService:
     def previous_artifact(self, principal: Principal) -> str | None:
         """The artifact text that was replaced, for the rollback instruction; None when there was none."""
         self._gate(principal, "onboarding.activation.previous", apply=False)
+        self._require_onboarding_owner(principal, "onboarding.activation.previous", refresh=False)
         record = self._load()
         return None if record is None else record.get("previous_text")
 
@@ -332,9 +356,10 @@ class ActivationService:
         """The wizard's one primary action: confirm the reviewed summary and write the start files."""
         action = "onboarding.activation.activate"
         self._gate(principal, action, apply=True)
+        self._require_onboarding_owner(principal, action)
         record = self._load()
         if record is not None and record.get("state") in (
-            ActivationState.AWAITING_EXTERNAL_APPLY.value,
+            ActivationState.STARTING.value,
             ActivationState.VERIFIED.value,
         ):
             return self.progress(principal)
@@ -350,13 +375,14 @@ class ActivationService:
     def progress(self, principal: Principal) -> ActivationProgress:
         """The stored stages; reads only, the activation monitor (``advance``) runs the measurements."""
         self._gate(principal, "onboarding.activation.progress", apply=True)
+        self._require_onboarding_owner(principal, "onboarding.activation.progress", refresh=False)
         return self._progress_of(self._load())
 
     def _progress_of(self, record: dict[str, Any] | None) -> ActivationProgress:
         return build_progress(
             record,
             endpoint=self._options.endpoint,
-            login_needed=self._login_needed(record),
+            display=Display(login_needed=self._login_needed(record)),
             window_seconds=self._options.grace_seconds,
             window_remaining=self._window_remaining(record),
         )
@@ -375,13 +401,14 @@ class ActivationService:
             record, actor = claimed
             before = record.get("state")
             previous_version = self._progress_of(record).version
-            stored = self._measure(record)
-            state_changed = stored["state"] != before
+            stored, committed = self._measure(record)
+            state_changed = committed and stored["state"] != before
             if state_changed:
                 result = f"{stored['state']}; authorized by {actor.name}"
                 event = AuditEvent(MONITOR_ACTOR, "onboarding.activation.measure", result, "onboarding", None)
                 self._audit.record(event)
-            self._settle(actor, before, recorder=MONITOR_ACTOR)
+            if committed:
+                self._settle(actor, before, recorder=MONITOR_ACTOR)
             return self._progress_of(self._load() or stored).version != previous_version
         finally:
             self._measuring.release()
@@ -396,7 +423,8 @@ class ActivationService:
             if actor is None:
                 return None
             lease = self._options.verification_time() + timedelta(seconds=self._options.grace_seconds / _CAP_DIVISOR)
-            self._store({**record, "probe": {**(record.get("probe") or {}), "next_at": lease.isoformat()}})
+            record = {**record, "probe": {**(record.get("probe") or {}), "next_at": lease.isoformat()}}
+            self._store(record)
         return record, actor
 
     def _authorizer(self, record: dict[str, Any]) -> Actor | None:
@@ -406,12 +434,7 @@ class ActivationService:
         if not isinstance(name, str) or not name:
             return None
         actor = Actor(name, None)
-        try:
-            self._auth.require(actor, PERMISSION_SETTINGS)
-            self._auth.require(actor, PERMISSION_APPLY)
-        except PermissionDeniedError:
-            return None
-        return actor
+        return actor if self.may_follow(actor) else None
 
     def may_follow(self, actor: Actor) -> bool:
         """Whether the session can read activation progress and may receive its invalidation hint."""
@@ -425,12 +448,14 @@ class ActivationService:
     def login_needed(self, principal: Principal) -> bool:
         """Whether the postmaster password must be entered again; reads the stored record, measures nothing."""
         self._gate(principal, "onboarding.activation.login_needed", apply=False)
+        self._require_onboarding_owner(principal, "onboarding.activation.login_needed", refresh=False)
         return self._login_needed(self._load())
 
     def check_postmaster_login(self, principal: Principal, password: str) -> LoginOutcome:
         """One fresh login check with a password the user just typed; it is used for this call only and never kept."""
         action = "onboarding.activation.postmaster_login"
         self._gate(principal, action, apply=True)
+        self._require_onboarding_owner(principal, action)
         record = self._load()
         if not self._measurable(record) or record is None:
             self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
@@ -442,14 +467,20 @@ class ActivationService:
             started = record.get("state")
             evaluation = self._evaluate(record, (address, password))
             outcome = _login_outcome(evaluation)
+            candidate = None
             if outcome is LoginOutcome.VERIFIED:
-                self._store({**evaluation.record, "login_refused": False})
-                self._login = None
+                candidate = {**evaluation.record, "login_refused": False}
             elif outcome is LoginOutcome.REFUSED:
-                self._store(_refused(record, evaluation.record))
+                candidate = _refused(record, evaluation.record)
             elif evaluation.record["login_proven"]:
-                self._store({**record, "login_proven": True, "login_refused": False})
-            self._settle(principal.actor, started)
+                candidate = {**record, "login_proven": True, "login_refused": False}
+            committed = self._compare_and_store(record, candidate)
+            if committed:
+                if outcome is LoginOutcome.VERIFIED:
+                    self._login = None
+                self._settle(principal.actor, started)
+            else:
+                outcome = LoginOutcome.NOT_MEASURED
         self._record(principal, action, outcome.value)
         return outcome
 
@@ -457,9 +488,12 @@ class ActivationService:
         """Run the failed stage again and re-prove every check; only a failed activation gets a new, counted window."""
         action = "onboarding.activation.retry"
         self._gate(principal, action, apply=True)
+        self._require_onboarding_owner(principal, action)
         record = self._load()
         if record is None or record.get("state") in (None, *_NOT_VERIFIABLE):
             self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
+        if record.get("state") == ActivationState.VERIFIED.value:
+            self._deny(principal, action, ActivationErrorCode.ALREADY_VERIFIED)
         if record.get("failed_stage") == "configuration_written":
             self._store({**record, "failed_stage": None})
             self.generate(principal)
@@ -468,7 +502,7 @@ class ActivationService:
             now = self._options.verification_time().isoformat()
             fresh = {
                 **record,
-                "state": ActivationState.AWAITING_EXTERNAL_APPLY.value,
+                "state": ActivationState.STARTING.value,
                 "mismatches": [],
                 "unknown": [],
                 "checks": [],
@@ -481,13 +515,14 @@ class ActivationService:
             if was_failed:
                 fresh |= {"window_started_at": now, "retries": int(record.get("retries", 0)) + 1}
             self._store(fresh)
-            self._record(principal, action, ActivationState.AWAITING_EXTERNAL_APPLY.value)
+            self._record(principal, action, ActivationState.STARTING.value)
         return self.progress(principal)
 
     def verify(self, principal: Principal) -> ActivationStatus:
         """Measure now and compare with the generated start values; only a full match is VERIFIED."""
         action = "onboarding.activation.verify"
         self._gate(principal, action, apply=True)
+        self._require_onboarding_owner(principal, action)
         record = self._load()
         if record is None or record.get("state") in (None, *_NOT_VERIFIABLE) or record.get("failed_stage"):
             self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
@@ -496,8 +531,9 @@ class ActivationService:
             if not self._measurable(record) or record.get("failed_stage"):
                 self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
             started = record.get("state")
-            stored = self._measure(record)
-            self._settle(principal.actor, started)
+            stored, committed = self._measure(record)
+            if committed:
+                self._settle(principal.actor, started)
         self._record(principal, action, str(stored["state"]))
         return self._status(self._load())
 
@@ -513,7 +549,7 @@ class ActivationService:
         """Whether the next paced measurement may run; a failed activation stays as it is until a manual retry."""
         if not self._measurable(record) or record is None:
             return False
-        if record.get("state") != ActivationState.AWAITING_EXTERNAL_APPLY.value:
+        if record.get("state") != ActivationState.STARTING.value:
             return False
         probe = record.get("probe") or {}
         if probe.get("final"):
@@ -526,10 +562,7 @@ class ActivationService:
         previous = before.get("probe") or {}
         passed = sum(1 for check in after.get("checks", []) if check["result"] == CheckResult.PASSED.value)
         now = self._options.verification_time()
-        started = after.get("window_started_at") or after.get("written_at")
-        window_end = (
-            datetime.fromisoformat(started) + timedelta(seconds=self._options.grace_seconds) if started else now
-        )
+        window_end = self._window_end(after) or now
         final = now >= window_end
         if "passed" in previous and passed > previous["passed"]:
             attempts, scheduled = 0, now
@@ -542,19 +575,19 @@ class ActivationService:
             "probe": {"attempts": attempts, "passed": passed, "next_at": next_at.isoformat(), "final": final},
         }
 
-    def _expired(self, record: dict[str, Any]) -> bool:
-        written = record.get("window_started_at") or record.get("written_at")
-        if not written:
-            return True
-        limit = datetime.fromisoformat(written) + timedelta(seconds=self._options.grace_seconds)
-        return self._options.verification_time() >= limit
-
-    def _window_remaining(self, record: dict[str, Any] | None) -> float | None:
+    def _window_end(self, record: dict[str, Any] | None) -> datetime | None:
         started = (record or {}).get("window_started_at") or (record or {}).get("written_at")
         if not started:
             return None
-        limit = datetime.fromisoformat(started) + timedelta(seconds=self._options.grace_seconds)
-        return (limit - self._options.verification_time()).total_seconds()
+        return datetime.fromisoformat(started) + timedelta(seconds=self._options.grace_seconds)
+
+    def _expired(self, record: dict[str, Any]) -> bool:
+        limit = self._window_end(record)
+        return limit is None or self._options.verification_time() >= limit
+
+    def _window_remaining(self, record: dict[str, Any] | None) -> float | None:
+        limit = self._window_end(record)
+        return None if limit is None else (limit - self._options.verification_time()).total_seconds()
 
     def _login_needed(self, record: dict[str, Any] | None) -> bool:
         in_memory = self._login is not None and self._login[1] is not None
@@ -565,18 +598,30 @@ class ActivationService:
             and record.get("state") != ActivationState.VERIFIED.value
             and not record.get("login_proven")
             and not in_memory
-            and ready_for_login(record_checks(record))
+            and ready_for_login(record_checks(record), record)
         )
 
-    def _measure(self, record: dict[str, Any]) -> dict[str, Any]:
+    def _measure(self, record: dict[str, Any]) -> tuple[dict[str, Any], bool]:
         stored = self._paced(record, self._evaluate(record).record)
-        self._store(stored)
-        if stored["state"] == ActivationState.VERIFIED.value and stored["login_proven"]:
+        committed = self._compare_and_store(record, stored)
+        if committed and stored["state"] == ActivationState.VERIFIED.value and stored["login_proven"]:
             self._login = None
-        return stored
+        return (stored if committed else self._load() or record), committed
+
+    def _compare_and_store(self, expected: dict[str, Any], candidate: dict[str, Any] | None) -> bool:
+        """Commit a probe result only while the activation still matches the snapshot it measured."""
+        with self._db.transaction():
+            if self._load() != expected:
+                return False
+            if candidate is not None:
+                self._store(candidate)
+        return True
 
     def _evaluate(self, record: dict[str, Any], login: tuple[str, str | None] | None = None) -> _Evaluation:
         """Measure once and judge; nothing is stored here. ``login`` overrides the password held in memory."""
+        gate = self._dms_gate(record)
+        if gate is not None:
+            return gate
         checks: list[dict[str, str]] = []
         probe_failed = False
         effective = login or self._login
@@ -605,7 +650,7 @@ class ActivationService:
         elif not waiting and (self._expired(record) or (was_verified and mismatches)):
             state = ActivationState.FAILED
         else:
-            state = ActivationState.AWAITING_EXTERNAL_APPLY
+            state = ActivationState.STARTING
         stored = {
             **record,
             "state": state.value,
@@ -616,32 +661,25 @@ class ActivationService:
         }
         return _Evaluation(stored, probe_failed)
 
-    def restore_previous(self, principal: Principal) -> ActivationStatus:
-        """Put the artifact that was replaced back (or remove the generated one); a new external apply is needed."""
-        action = "onboarding.activation.restore"
-        self._gate(principal, action, apply=True)
-        record = self._load()
-        if record is None or record.get("state") in (None, ActivationState.NOT_ACTIVATED.value):
-            self._deny(principal, action, ActivationErrorCode.NOT_GENERATED)
-        if self._snapshots.latest() is not None:
-            self._deny(principal, action, ActivationErrorCode.USE_CHANGE_SET)
-        try:
-            self._writer.remove_value_files()
-        except (StartWriteError, OSError) as error:
-            self._record(principal, action, "failed: artifact not restored")
-            raise ActivationError(ActivationErrorCode.ARTIFACT_UNWRITABLE, str(error)) from error
-        self._store(
-            {
-                **record,
-                "state": ActivationState.RESTORED.value,
-                "reason": "the start values were removed; DMS keeps the values it already read until it restarts",
-                "mismatches": [],
-                "unknown": [],
-                "checks": [],
-            }
-        )
-        self._record(principal, action, ActivationState.RESTORED.value)
-        return self._status(self._load())
+    def _dms_gate(self, record: dict[str, Any]) -> _Evaluation | None:
+        """The executor's verdict before any wizard check: None when DMS runs (or no executor is asked)."""
+        read = self._options.dms_state
+        if read is None:
+            return None
+        state = read()
+        if state is not None and state.get("dms_running"):
+            return None
+        failure = None if state is None else state.get("failure_state")
+        if isinstance(failure, dict) and failure.get("message"):
+            when = failure.get("time")
+            reason = f"DMS aborted at {when}: {failure['message']}" if when else f"DMS aborted: {failure['message']}"
+            failed = {**record, "state": ActivationState.FAILED.value, "reason": reason, "checks": []}
+            return _Evaluation({**failed, "login_proven": bool(record.get("login_proven"))})
+        # The start window counts from the moment DMS runs, so a slow start does not use it up.
+        now = self._options.verification_time().isoformat()
+        waiting = {**record, "state": ActivationState.STARTING.value, "window_started_at": now}
+        stored = {**waiting, "mismatches": [], "unknown": ["dms_state"], "checks": []}
+        return _Evaluation({**stored, "login_proven": bool(record.get("login_proven"))}, awaiting_dms=True)
 
     def stage_start_change(self, principal: Principal, values: Mapping[str, SettingScalar]) -> ChangeSetView:
         """Stage a start-parameter change as a Change_Set; review, apply and verification stay with the engine."""
@@ -703,8 +741,8 @@ class ActivationService:
         if observed is not None and observed.imap is not True:
             # A login result without proven IMAPS reachability is no evidence; the check starts only after it.
             observed = replace(observed, postmaster_exists=None, login_accepted=None, wrong_login_rejected=None)
-        if observed is not None and login[1] is None and record.get("login_proven"):
-            # The password was proven by an earlier fresh login check; it is not asked for again and not kept.
+        if observed is not None and observed.imap is True and login[1] is None and record.get("login_proven"):
+            # The password was proven by an earlier login check; it carries over only while IMAPS is reachable now.
             observed = replace(observed, postmaster_exists=True, login_accepted=True, wrong_login_rejected=True)
         report = verify_deployment(
             VerificationExpectation(
@@ -786,12 +824,14 @@ class ActivationService:
             self._record(principal, action, "denied: permission")
             raise
 
+    def _require_onboarding_owner(self, principal: Principal, action: str, *, refresh: bool = True) -> None:
+        self._onboarding.require_owner(principal, action, refresh=refresh)
+
     def _load(self) -> dict[str, Any] | None:
         value = self._settings.get(SETTING_KEY)
         return value if isinstance(value, dict) else None
 
     def _store(self, record: dict[str, Any]) -> None:
-        json.dumps(record)
         self._settings.set(SETTING_KEY, record)
 
     def _record(self, principal: Principal, action: str, result: str) -> None:

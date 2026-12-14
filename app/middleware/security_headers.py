@@ -13,7 +13,7 @@ style; that is not yet confirmed for the target browsers. For the prototype phas
 worded `Content-Security-Policy-Report-Only` header names a report endpoint, so a violation by those
 libraries shows up there while the enforcing policy stays strict.
 
-It wraps every application middleware; only the proxy header resolution sits outside it. It also
+It wraps every application middleware; only the proxy header resolution and the peer recorder sit outside it. It also
 dresses the answers of the other middleware (403, 413, 429), unknown paths and an
 unhandled error, for which it sends a bare 500 instead of letting the server do it.
 """

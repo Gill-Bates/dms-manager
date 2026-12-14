@@ -1,0 +1,3 @@
+# Paths fix_shebang.py never rewrites (gitignore syntax).
+# Patched docker-mailserver files keep their upstream form and MIT origin note.
+docker/image/patches/

@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Purpose: switch Postgrey off in the running container; no arguments, root only.
+# Output: log lines on stderr; exit 0 only when every step and the service state succeeded.
+function main() {
+  # shellcheck source=./postgrey-common.sh
+  source "${BASH_SOURCE[0]%/*}/postgrey-common.sh" || exit 1
+  [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
+  dms_load
+  dms_expect_switch ENABLE_POSTGREY 0
+  postgrey_remove_fragment || dms_fail "cannot remove the policy fragment"
+  # The greylist database stays in lib-postgrey, like the ClamAV database (ADR-005 section 11 a).
+  if dms_dms_running; then
+    # Postfix stops asking the policy service before it goes away, so no mail is deferred for a dead port.
+    _reload_postfix || dms_fail "postfix reload failed"
+    dms_control stop postgrey STOPPED
+    postgrey_wait_port closed
+  fi
+}
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi

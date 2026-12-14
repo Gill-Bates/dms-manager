@@ -11,7 +11,7 @@ import path from "node:path";
 import { expect, test as base } from "./fixtures.mjs";
 import { expectContrastTiers, setTheme } from "./support.mjs";
 import {
-	HEALTH_TIMEOUT_MS, IDENTITY, NEW_PASSWORD, ORIGIN, credential, expectStep, fillIdentity, flow, heading, login, passIdentityAndTls, passProfile, reachSummary, signInAsNewAdministrator, startServer, stopServer, waitUntilServing, wizard,
+	HEALTH_TIMEOUT_MS, IDENTITY, NEW_PASSWORD, ORIGIN, credential, expectStep, fillIdentity, flow, heading, login, passIdentityAndTls, passProfile, passVersion, reachSummary, signInAsNewAdministrator, startServer, stopServer, waitUntilServing, wizard,
 } from "./onboarding-flow.mjs";
 
 // A refused postmaster login check answers 422 by design; the specs run that real flow.
@@ -88,8 +88,12 @@ function expectNotStored(secret) {
 
 /** Restarts the application on the same data directory and returns to the setup page, signing in again if the session ended. */
 async function restartAndResumeSetup(page) {
-	// Leave the page first: its live-update reconnect would fetch against the stopped server, which WebKit reports as a page error.
-	await page.goto("about:blank");
+	// Leave the page first: a live-update reconnect against the stopped server is a WebKit page error. A same-origin navigation explains the stream's abort in every engine
+	// (about:blank sends no request); the routed page has no live stream, no CSP to trip WebKit's injected styles and a data: icon, so no request reaches the stopped server.
+	const away = "/__left-for-restart";
+	await page.route(away, (route) => route.fulfill({ contentType: "text/html", body: '<!doctype html><title>away</title><link rel="icon" href="data:,">' }));
+	await page.goto(away);
+	await page.unroute(away);
 	await stopServer();
 	flow.server = startServer(serverEnv());
 	await waitUntilServing();
@@ -153,12 +157,23 @@ function countPolls(page) {
 const reloadsSettled = (counter) => expect.poll(() => counter.inFlight, POLL).toBe(0);
 /** A back/forward-cache round trip reconnects the event stream, whose resync reloads the progress once without a state change. */
 async function resyncAfterReconnect(page, counter) {
+	await reloadsSettled(counter);
 	const before = counter.answers;
-	await page.evaluate(() => {
-		window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
-		window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
-	});
-	await expect.poll(() => counter.answers, POLL).toBeGreaterThan(before);
+	let streams = 0;
+	const countStream = (request) => {
+		if (new URL(request.url()).pathname === "/ui/events") streams += 1;
+	};
+	page.on("request", countStream);
+	try {
+		await page.evaluate(() => {
+			window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+			window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+		});
+		await expect.poll(() => streams, POLL).toBeGreaterThan(0);
+		await expect.poll(() => counter.answers, POLL).toBeGreaterThan(before);
+	} finally {
+		page.off("request", countStream);
+	}
 }
 /**
  * Records inside the page what a calm start must never show (an error box, a connection notice, a failed or
@@ -217,8 +232,12 @@ test.describe("first start with an empty data directory", () => {
 		await login(page, initial.username, NEW_PASSWORD);
 		await page.waitForURL((url) => !url.pathname.endsWith("/login") && !url.pathname.endsWith("/change-password"));
 		await page.goto("/ui/setup");
-		await expectStep(page, "identity");
-		await expect(page.locator(".wizard-status")).toContainText("Not production ready");
+		await expectStep(page, "version");
+		await expect(wizard(page).locator("[data-version-check]")).toContainText("Declared, not measured");
+		await expect(wizard(page).getByRole("button", { name: "Continue" })).toBeEnabled();
+		await expect(page.locator(".wizard-status")).toHaveCount(0);
+		await passVersion(page);
+		await expect(page.locator(".wizard-status")).toHaveCount(0);
 	});
 });
 
@@ -238,7 +257,7 @@ test.describe("first-start dialog", () => {
 		}
 		await prompt(page).getByRole("link", { name: "Yes" }).click();
 		await expect(page).toHaveURL(/\/ui\/setup$/);
-		await expectStep(page, "identity");
+		await passVersion(page);
 		await expect(prompt(page)).toHaveCount(0);
 		await expect(setupEntry(page)).toHaveAttribute("aria-current", "page");
 	});
@@ -258,7 +277,7 @@ test.describe("first-start dialog", () => {
 		await expect(page.locator("#setup-prompt")).toBeHidden();
 		await setupEntry(page).click();
 		await expect(page).toHaveURL(/\/ui\/setup$/);
-		await expectStep(page, "identity");
+		await passVersion(page);
 	});
 	test("Don't ask me again survives a new browser session and never hides the setup", async ({ page }) => {
 		await signInAsNewAdministrator(page, { prompt: true });
@@ -270,7 +289,7 @@ test.describe("first-start dialog", () => {
 		await expect(page.locator("#setup-prompt")).toBeHidden();
 		await expect(setupEntry(page)).toBeVisible();
 		await page.goto("/ui/setup");
-		await expectStep(page, "identity");
+		await passVersion(page);
 	});
 });
 test.describe("guided setup page", () => {
@@ -317,9 +336,11 @@ test.describe("guided setup page", () => {
 		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "reconnecting", POLL);
 		await expect(page.locator("#live-status")).toContainText("Live updates interrupted. Reconnecting.");
 		scriptServer("ready_waiting_login");
+		await reloadsSettled(reloads);
+		const lostAt = requested.count;
 		// Three refused attempts span the backoff steps, which is longer than any removed progress poll.
 		await expect.poll(() => attempts.count, POLL).toBeGreaterThanOrEqual(3);
-		const lostAt = requested.count;
+		expect(requested.count).toBe(lostAt);
 		await page.unroute("**/ui/events");
 		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "connected", POLL);
 		await expect.poll(() => requested.count, POLL).toBe(lostAt + 1);
@@ -461,7 +482,7 @@ test.describe("guided setup page", () => {
 		await expect(lines).toBeHidden();
 		await failure(page).locator("summary").click();
 		await expect(lines).toContainText("mail.other-name.test");
-		await expect(lines).toContainText("docker compose up -d");
+		await expect(lines).toContainText(`the wizard set '${IDENTITY.hostname}'`);
 		await expect(done(page)).toBeHidden();
 		scriptServer("healthy");
 		await page.getByRole("button", { name: "Try again" }).click();
@@ -493,7 +514,7 @@ test.describe("guided setup page", () => {
 		await expect(reloadStatus).toBeVisible();
 		await expect(spinner(page)).toBeHidden();
 		await expect(item(page, "configuration_written")).toHaveAttribute("data-state", "passed");
-		// The reconnect resync asked exactly once; the page clock jumps past the former 2.5 s poll, so a timer would have fired.
+		// The reconnect resync asked exactly once; the page clock jumps past the 2.5 s poll interval, so a timer would have fired.
 		await page.clock.fastForward(6_000);
 		expect(refused.requests).toBe(1);
 		await reloadStatus.click();
@@ -528,20 +549,20 @@ test.describe("guided setup page", () => {
 		allow.status(422, `${ORIGIN}/ui/setup/tls`);
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/setup");
-		await expectStep(page, "identity");
+		await passVersion(page);
 		const identityForm = wizard(page).locator('form[aria-label="Mail server identity"]');
 		await submitForm(page, identityForm);
 		await expect(page.locator('[aria-invalid="true"]').first()).toBeFocused();
-		await fillIdentity(page, { hostname: "mail.example.org", mail_domain: "example.org", postmaster_address: "postmaster@example.org" });
+		await fillIdentity(page, { hostname: "mail.example.org", mail_domain: "example.org" });
 		const refusedIdentity = await submitForm(page, identityForm);
 		await expectAnswerWithout(refusedIdentity, IDENTITY.postmaster_password);
 		await expect(wizard(page).locator('[aria-invalid="true"]').first()).toBeVisible();
 		await expect(page.locator("#identity-hostname")).toHaveValue("mail.example.org");
 		await expect(page.locator("#identity-postmaster_password")).toHaveValue("");
 		await expectNotRendered(page, IDENTITY.postmaster_password);
-		await fillIdentity(page, { postmaster_address: "admin@acme-mail.net" });
-		await submitForm(page, identityForm);
-		await expect(page.locator("#identity-postmaster_address")).toHaveAttribute("aria-invalid", "true");
+		await expect(page.locator("#identity-postmaster_address")).toHaveCount(0);
+		await fillIdentity(page, { mail_domain: "acme-mail.net" });
+		await expect(wizard(page).locator("[data-postmaster-address]")).toHaveText("postmaster@acme-mail.net");
 		await fillIdentity(page);
 		await submitForm(page, identityForm);
 		await expectStep(page, "tls");
@@ -561,6 +582,67 @@ test.describe("guided setup page", () => {
 		await expectStep(page, "recovery");
 		await expect(wizard(page).locator('form[aria-label="Confirm the recovery package"] button[type="submit"]')).toBeDisabled();
 	});
+	test("DMS-WIZ-002: every step marker is a glyph and every step names its state in words, so colour never carries it alone", async ({ page }) => {
+		await signInAsNewAdministrator(page);
+		await page.goto("/ui/setup");
+		await passVersion(page);
+		await expectStep(page, "identity");
+		const steps = await page.locator(".wizard-step").evaluateAll((nodes) => nodes.map((node) => ({
+			state: node.dataset.state,
+			current: node.getAttribute("aria-current"),
+			glyph: node.querySelector(".wizard-step-marker").textContent.trim(),
+			word: node.querySelector(".wizard-step-title .u-visually-hidden")?.textContent.trim() ?? "",
+		})));
+		expect(steps.map((step) => step.state)).toEqual(expect.arrayContaining(["done", "current", "todo"]));
+		const words = { done: "Done:", current: "Current step:", todo: "Not available yet:" };
+		for (const [index, step] of steps.entries()) {
+			expect(step.word, `step ${index + 1} state word`).toBe(words[step.state]);
+			expect(step.glyph, `step ${index + 1} marker glyph`).toBe(step.state === "done" ? "check" : String(index));
+			expect(step.current).toBe(step.state === "current" ? "step" : null);
+		}
+	});
+	test("DMS-WIZ-004: the wizard controls take the shared focus outline", async ({ page }) => {
+		await signInAsNewAdministrator(page);
+		await page.goto("/ui/setup");
+		await passVersion(page);
+		await expectStep(page, "identity");
+		const outline = (element) => {
+			const style = getComputedStyle(element);
+			return [style.outlineStyle, style.outlineWidth, style.outlineColor, style.outlineOffset].join(" ");
+		};
+		// A key press makes the following programmatic focus match :focus-visible.
+		await page.keyboard.press("Tab");
+		await page.evaluate(() => document.body.insertAdjacentHTML("beforeend", '<button id="focus-probe" type="button">Probe</button>'));
+		await page.locator("#focus-probe").focus();
+		const shared = await page.locator("#focus-probe").evaluate(outline);
+		expect(shared).toMatch(/^solid 3px /);
+		for (const control of [page.locator("#identity-hostname"), wizard(page).locator('button[type="submit"]'), wizard(page).locator("#wizard-heading")]) {
+			await control.focus();
+			expect(await control.evaluate(outline)).toBe(shared);
+		}
+	});
+	test("the postmaster password has a closed requirements panel, Generate, and opens the panel when refused", async ({ page, allow }) => {
+		allow.status(422, `${ORIGIN}/ui/setup/identity`);
+		await signInAsNewAdministrator(page);
+		await page.goto("/ui/setup");
+		await passVersion(page);
+		const identityForm = wizard(page).locator('form[aria-label="Mail server identity"]');
+		const input = page.locator("#identity-postmaster_password");
+		const panel = identityForm.locator("[data-password-requirements]");
+		await expect(panel).not.toHaveAttribute("open", "");
+		await expect(panel.locator("[data-req-summary]")).toHaveText("Password requirements");
+		const copy = identityForm.getByRole("button", { name: "Copy to clipboard", exact: true });
+		await expect(copy).toBeHidden();
+		await identityForm.getByRole("button", { name: "Generate password", exact: true }).click();
+		await expect(input).toHaveValue(/\S{16}/);
+		await expect(copy).toBeVisible();
+		await expect(panel.locator("[data-req-summary]")).toHaveText("All requirements met");
+		await expect(panel).not.toHaveAttribute("open", "");
+		await fillIdentity(page, { hostname: "mail.example.org", mail_domain: "example.org", postmaster_password: "" });
+		await submitForm(page, identityForm);
+		await expect(page.locator("#identity-postmaster_password")).toHaveAttribute("aria-invalid", "true");
+		await expect(identityForm.locator("[data-password-requirements]")).toHaveAttribute("open", "");
+	});
 });
 
 test.describe("cancel and resume", () => {
@@ -576,11 +658,10 @@ test.describe("cancel and resume", () => {
 		await expectStep(page, "profile");
 		page.once("dialog", (dialog) => dialog.accept());
 		await wizard(page).getByRole("button", { name: "Cancel setup" }).click();
-		await expectStep(page, "identity");
+		await passVersion(page);
 		await expect(page.locator("#identity-hostname")).toHaveValue("");
 	});
-	test("resumes after the application restarted on the same data directory", async ({ page, allow }) => {
-		allow.requestFailure(`${ORIGIN}/ui/events`);
+	test("resumes after the application restarted on the same data directory", async ({ page }) => {
 		await signInAsNewAdministrator(page);
 		await passIdentityAndTls(page);
 		await restartAndResumeSetup(page);
@@ -748,6 +829,14 @@ test.describe("interrupted first start", () => {
 	});
 });
 
+test("a failed server start reports the captured server output", async () => {
+	await stopServer();
+	// An unusable PYTHONPATH makes the server fail at its first import, before it binds the port.
+	flow.server = startServer({ PYTHONPATH: path.join(flow.root, "missing") });
+	const message = await waitUntilServing().then(() => "", (error) => error.message);
+	expect(message).toContain("ended before it served /health");
+	expect(message).toMatch(/server log:\n[\s\S]*(ModuleNotFoundError|ImportError)/);
+});
 test.describe("existing installation", () => {
 	test.beforeEach(async () => {
 		await stopServer();
@@ -762,7 +851,7 @@ test.describe("existing installation", () => {
 		await expect(page.getByRole("heading", { name: "Setup is not available" })).toBeVisible();
 		await expect(page.locator("#identity-hostname")).toHaveCount(0);
 		await page.goto("/ui/dashboard");
-		await expect(page.getByRole("link", { name: "Open setup" })).toHaveCount(0);
+		await expect(page.getByRole("link", { name: "Start setup" })).toHaveCount(0);
 		await expect(page.locator('.app-nav a[href="/ui/setup"]')).toHaveCount(0);
 		await expect(page.locator("#setup-prompt")).toHaveCount(0);
 	});
@@ -772,7 +861,7 @@ test.describe("parallel setup sessions", () => {
 	test("keeps one active session and hands over only after an explicit take-over", async ({ page, newContext }) => {
 		await signInAsNewAdministrator(page);
 		await page.goto("/ui/setup");
-		await expectStep(page, "identity");
+		await passVersion(page);
 		await page.goto("/ui/administration");
 		await page.locator("#admin-user-create-tab").click();
 		await page.locator("#user-name").fill("second");
@@ -790,7 +879,7 @@ test.describe("parallel setup sessions", () => {
 			await expect(second.getByRole("heading", { name: "Setup is not available" })).toBeVisible();
 			await expect(second.locator("#wizard-step")).toContainText("already in progress");
 			await submitForm(second, second.locator("#wizard-takeover"));
-			await expectStep(second, "identity");
+			await expectStep(second, "version");
 			await page.goto("/ui/setup");
 			await expect(page.getByRole("heading", { name: "Setup is not available" })).toBeVisible();
 		} finally {

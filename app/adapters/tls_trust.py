@@ -19,6 +19,25 @@ from cryptography.exceptions import InvalidSignature
 _PEM_CERTIFICATE = re.compile(rb"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----")
 
 
+HOSTNAME_VALUE_FILE = "start/OVERRIDE_HOSTNAME"
+
+
+def optional_path(raw: str) -> Path | None:
+    text = raw.strip()
+    return Path(text) if text else None
+
+
+def wizard_hostname(managed_dir: Path | None) -> str:
+    """The certificate host name the wizard stored, or "" when it is missing or not a plain ASCII name."""
+    if managed_dir is None:
+        return ""
+    try:
+        value = (managed_dir / HOSTNAME_VALUE_FILE).read_text(encoding="ascii").strip()
+    except OSError, ValueError:
+        return ""
+    return value if value.isascii() and not any(char.isspace() for char in value) else ""
+
+
 def self_signed_anchor(installed: Path | None) -> Path | None:
     """The installed certificate when its first certificate is genuinely self-signed, else None.
 

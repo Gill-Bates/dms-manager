@@ -17,14 +17,15 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools"
 WORKFLOWS = ROOT / ".github" / "workflows"
+ACTIONS = ROOT / ".github" / "actions"
 # System python3 of ubuntu-24.04, the runner image of every job.
 RUNNER_PYTHON = (3, 12)
-_CALL = re.compile(r"\bpython3\s+tools/([\w]+)\.py\b")
+_CALL = re.compile(r'\bpython3\s+"?(?:[^"\s]*/)?tools/(\w+)\.py\b')
 
 
 def _called_by_the_runner_python() -> set[str]:
     called = set()
-    for workflow in sorted(WORKFLOWS.glob("*.y*ml")):
+    for workflow in [*sorted(WORKFLOWS.glob("*.y*ml")), *sorted(ACTIONS.glob("*/action.y*ml"))]:
         called.update(_CALL.findall(workflow.read_text(encoding="utf-8")))
     return called
 
@@ -48,9 +49,13 @@ def _with_local_imports(names: set[str]) -> set[str]:
 
 
 def test_the_workflows_call_tools_with_the_system_python() -> None:
-    assert {"browser_shards", "browser_coverage", "check_design_contract", "check_visual_baselines"} <= (
-        _called_by_the_runner_python()
-    )
+    assert {
+        "browser_shards",
+        "browser_coverage",
+        "check_design_contract",
+        "check_visual_baselines",
+        "ci_agent_banner",
+    } <= (_called_by_the_runner_python())
 
 
 @pytest.mark.parametrize("name", sorted(_with_local_imports(_called_by_the_runner_python())))

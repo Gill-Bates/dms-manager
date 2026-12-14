@@ -12,6 +12,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+import browser_matrix
 import pytest
 from browser_shards import EXIT_INCOMPLETE, main, shard_name
 
@@ -115,21 +116,32 @@ def test_skipped_layer_test_fails(tmp_path: Path, spec_root: Path, capsys: pytes
     assert "layer visual: 1 skipped test(s) on chromium" in capsys.readouterr().err
 
 
-def test_layer_without_specs_in_repository_is_not_required(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_required_layer_without_specs_fails(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     (tmp_path / "specs").mkdir()
-    assert (
-        main(
-            [
-                str(build(tmp_path / "r", visual_on=(), design_on=())),
-                *BASE,
-                *LAYERS,
-                "--spec-root",
-                str(tmp_path / "specs"),
-            ]
-        )
-        == 0
-    )
-    assert "NOTE: layer visual: no specs" in capsys.readouterr().out
+    root = build(tmp_path / "r", visual_on=(), design_on=())
+    args = [str(root), *BASE, *LAYERS, "--spec-root", str(tmp_path / "specs")]
+    assert main(args) == EXIT_INCOMPLETE
+    err = capsys.readouterr().err
+    assert "layer visual: no specs" in err
+    assert "layer design-contract: no specs" in err
+
+
+def test_deferred_layer_without_specs_shows_as_not_executed(
+    tmp_path: Path, spec_root: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(browser_matrix, "RELEASE_MARKERS", ())
+    for spec in (spec_root / "visual").glob("*.spec.mjs"):
+        spec.unlink()
+    args = [
+        str(build(tmp_path / "r", visual_on=())),
+        *BASE,
+        *LAYERS,
+        "--spec-root",
+        str(spec_root),
+        "--hold-unreleased",
+    ]
+    assert main(args) == 0
+    assert "NOTE: layer visual: waiting for approved baselines, not executed" in capsys.readouterr().out
 
 
 def test_layer_is_required_without_spec_root(tmp_path: Path) -> None:

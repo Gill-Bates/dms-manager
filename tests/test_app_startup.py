@@ -27,6 +27,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app import __main__ as entry_point
+from app import main as main_module
 from app.adapters import registry
 from app.adapters.incompatible import IncompatibleDmsAdapter
 from app.adapters.registry import MANAGED_DIR_ENV
@@ -443,6 +444,7 @@ def test_a_hanging_dms_host_does_not_delay_the_start_and_writing_unlocks_after_t
         },
     )
     app = create_app(environment)
+    monkeypatch.setattr(app.state.services, "setup_complete", lambda: True)
     started = time.monotonic()
     try:
         with TestClient(app) as client:
@@ -461,6 +463,24 @@ def test_a_hanging_dms_host_does_not_delay_the_start_and_writing_unlocks_after_t
             assert detection.writes_enabled
     finally:
         release.set()
+
+
+def test_no_background_read_starts_before_the_setup_gate_opens(monkeypatch: pytest.MonkeyPatch) -> None:
+    started: list[str] = []
+
+    async def record(*_args: object) -> None:
+        started.append("run")
+
+    app = _crashing_app(monkeypatch, "run_detection", record)
+    for name in ("run_sampler", "run_drift", "run_live_watch"):
+        monkeypatch.setattr(app.state.services, name, record)
+    gate = {"open": False}
+    monkeypatch.setattr(app.state.services, "setup_complete", lambda: gate["open"])
+    with TestClient(app):
+        time.sleep(0.2)
+        assert started == []
+        gate["open"] = True
+        assert _wait_for(lambda: len(started) == len(("run_detection", "run_sampler", "run_drift", "run_live_watch")))
 
 
 def test_a_key_file_that_is_not_utf8_text_is_a_startup_error(tmp_path: Path) -> None:
@@ -590,7 +610,46 @@ def test_shutdown_waits_for_a_capability_detection_that_is_still_running(monkeyp
     assert events == ["detection finished", "services shut down"]
 
 
-@pytest.mark.parametrize("text", ["9" * 5000, "65536", "0", ""])
+@pytest.mark.parametrize("text", ["9" * 5000, "65536", "0", "0" * 5000, "٢٥", ""])
 def test_parse_port_rejects_out_of_range_text_with_startup_error(text):
     with pytest.raises(StartupError, match="must be a port number"):
         parse_port("PORT", text)
+
+
+@pytest.mark.parametrize(("text", "port"), [("25", 25), ("0025", 25), ("0" * 5000 + "25", 25), ("65535", 65535)])
+def test_parse_port_ignores_leading_zeros_of_any_length(text: str, port: int) -> None:
+    assert parse_port("PORT", text) == port
+
+
+@pytest.mark.parametrize("failing", ["event_bus", "ip_enrichment"])
+def test_a_failing_release_still_ends_the_tasks_and_shuts_the_services_down(
+    failing: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    events: list[str] = []
+    started = threading.Event()
+
+    async def sampler(stop: asyncio.Event) -> None:
+        started.set()
+        await stop.wait()
+        events.append("sampler ended")
+
+    def fail_close() -> None:
+        raise LifecycleFailureError(failing)
+
+    app = _crashing_app(monkeypatch, "run_sampler", sampler)
+    monkeypatch.setattr(app.state.services, "shutdown", lambda: events.append("services shut down") or True)
+    monkeypatch.setattr(app.state.services.engine, "shutdown", lambda: events.append("services shut down") or True)
+    monkeypatch.setattr(getattr(app.state, failing), "close", fail_close)
+    app.state.owns_services = True
+    with pytest.raises(LifecycleFailureError, match=failing), TestClient(app):
+        assert started.wait(READY_WITHIN_SECONDS)
+    assert events == ["sampler ended", "services shut down"]
+
+
+def test_lifespan_runs_the_dms_start_hook_after_the_services_started(monkeypatch: pytest.MonkeyPatch) -> None:
+    services = build_in_memory_services()
+    calls: list[str] = []
+    monkeypatch.setattr(services, "start", lambda: calls.append("services"))
+    monkeypatch.setattr(main_module, "run_start_hook", lambda: calls.append("hook"))
+    with TestClient(create_app({SESSION_KEY_ENV: KEY}, services)):
+        assert calls == ["services", "hook"]

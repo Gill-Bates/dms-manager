@@ -39,6 +39,7 @@ from design_contract_status import (
     open_records,
     render_json,
     render_markdown,
+    safe_files,
 )
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -180,12 +181,23 @@ class Design:
                 return [(i + 1, self.lines[i]) for i in range(start, index)]
         return [] if start is None else [(i + 1, self.lines[i]) for i in range(start, len(self.lines))]
 
-    def rule_ids(self) -> dict[str, int]:
-        found: dict[str, int] = {}
+    def rule_definitions(self) -> list[tuple[str, int]]:
+        """Every rule ID definition in source order, duplicates included.
+
+        An exception table row defines its ID only in section 9; the same ID in the rule map is a reference.
+        """
+        exception_lines = {number for number, _ in self.section("9")}
+        found = []
         for number, line in enumerate(self.lines, 1):
             match = _RULE_DEFINITION.match(line)
-            if match:
-                found.setdefault(match.group(1) or match.group(2), number)
+            if match and (match.group(1) or number in exception_lines):
+                found.append((match.group(1) or match.group(2), number))
+        return found
+
+    def rule_ids(self) -> dict[str, int]:
+        found: dict[str, int] = {}
+        for rule, number in self.rule_definitions():
+            found.setdefault(rule, number)
         return found
 
     def table_rows(self, number: str) -> list[tuple[int, list[str]]]:
@@ -239,17 +251,6 @@ class Project:
     stylelint_config: str | None = None
 
 
-def _safe_files(base: Path, pattern: str, root: Path) -> list[Path]:
-    """Regular files below ``base`` that stay inside ``root``; symlinks are not followed."""
-    if not base.is_dir():
-        return []
-    return sorted(
-        path
-        for path in base.rglob(pattern)
-        if path.is_file() and not path.is_symlink() and root in path.resolve().parents
-    )
-
-
 def _rel(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
 
@@ -274,7 +275,7 @@ def load_project(root: Path) -> tuple[Project | None, list[Finding]]:
     css_texts: dict[str, str] = {}
     if not (root / "app/templates/base.html").is_file():
         problems.append(Finding("GATE-INPUT", "app/templates/base.html", 1, "required input is missing"))
-    for path in _safe_files(css_root, "*.css", root):
+    for path in safe_files(css_root, "*.css", root):
         css_texts[_rel(path, root)] = path.read_text(encoding="utf-8", errors="replace")
         try:
             blocks = parse_css(css_texts[_rel(path, root)])
@@ -287,18 +288,18 @@ def load_project(root: Path) -> tuple[Project | None, list[Finding]]:
     texts = {
         "templates": {
             _rel(p, root): p.read_text(encoding="utf-8", errors="replace")
-            for p in _safe_files(root / "app/templates", "*.html", root)
+            for p in safe_files(root / "app/templates", "*.html", root)
         },
         "scripts": {
             _rel(p, root): p.read_text(encoding="utf-8", errors="replace")
-            for p in _safe_files(root / "app/static/js", "*.js", root)
+            for p in safe_files(root / "app/static/js", "*.js", root)
         },
     }
     defined = {
         decl.name for sheet in sheets for block in sheet.blocks for decl in block.decls if decl.name.startswith("--")
     }
     vendor_classes: set[str] = set()
-    for path in _safe_files(root / "app/static/vendor", "*.css", root):
+    for path in safe_files(root / "app/static/vendor", "*.css", root):
         vendor_text = path.read_text(encoding="utf-8", errors="replace")
         defined.update(re.findall(r"(--[\w-]+)\s*:", vendor_text))
         vendor_classes.update(re.findall(r"\.(ui-[a-z0-9-]+)", vendor_text))
@@ -513,9 +514,19 @@ def check_token_values(project: Project) -> list[Finding]:
     lines = {name: items[0][1] for name, items in _theme_values(project).get("light", {}).items()}
     path = project.tokens.path
     found = []
+    owned = {
+        decl.name
+        for sheet in project.sheets
+        if sheet.kind == "tokens"
+        for block in sheet.blocks
+        for decl in block.decls
+        if decl.name.startswith("--")
+    }
     for _, token, expected in _required_tokens(project.design):
-        if token not in project.defined:
-            found.append(Finding("DMS-TOK-001", path, 1, f"{token} is named by DESIGN.md but defined nowhere"))
+        if token not in owned:
+            found.append(
+                Finding("DMS-TOK-001", path, 1, f"{token} is named by DESIGN.md but not defined in tokens.css")
+            )
             continue
         wanted = _to_px(expected)
         actual = _to_px(_resolve(token, values))
@@ -790,11 +801,31 @@ def check_selectors(project: Project) -> list[Finding]:
     return found
 
 
+def _selector_parts(selector: str) -> list[str]:
+    """Comma-separated selectors at bracket depth 0, whitespace-normalised."""
+    parts, depth, current = [], 0, []
+    for char in selector:
+        depth += (char in "([") - (char in ")]")
+        if char == "," and depth <= 0:
+            parts.append("".join(current))
+            current = []
+        else:
+            current.append(char)
+    parts.append("".join(current))
+    return [" ".join(part.split()) for part in parts if part.strip()]
+
+
+def _universal_reduce_guard(selector: str) -> bool:
+    return all(part in {"*", "*::before", "*::after", "*, *::before, *::after"} for part in _selector_parts(selector))
+
+
 def check_responsive_and_motion(project: Project) -> list[Finding]:
     found = []
     for sheet in project.sheets:
         seen: set[tuple[str, int]] = set()
-        animated = guarded = False
+        animated: list[tuple[str, int]] = []
+        guards: set[str] = set()
+        universal = False
         for block in sheet.blocks:
             for text, line in block.context:
                 if (
@@ -809,25 +840,33 @@ def check_responsive_and_motion(project: Project) -> list[Finding]:
             queries = [text for text, _ in block.context if "prefers-reduced-motion" in text]
             opt_in = any("no-preference" in text for text in queries)
             for decl in block.decls:
-                # Only a rule that sets motion properties inside a reduce query counts as the guard.
-                motion_property = decl.name.startswith(("transition", "animation"))
-                guarded = guarded or (bool(queries) and not opt_in and motion_property)
+                # Only a rule that sets motion properties inside a reduce query guards its own selectors.
+                if queries and not opt_in and decl.name.startswith(("transition", "animation")):
+                    guards.update(_selector_parts(block.selector))
+                    universal = universal or _universal_reduce_guard(block.selector)
                 moving = (
                     decl.name in {"transition", "animation"}
                     and not opt_in
                     and not re.match(r"^(?:none|0s?)\b", decl.value.strip())
                 )
-                if moving and not animated:
-                    animated, first = True, decl.line
-        if animated and not guarded:
-            found.append(
-                Finding(
-                    "DMS-MOTION-001",
-                    sheet.path,
-                    first,
-                    "transitions or animations without a prefers-reduced-motion guard",
+                if moving:
+                    animated.append((block.selector, decl.line))
+        if universal:
+            continue
+        reported: set[str] = set()
+        for selector, line in animated:
+            unguarded = [part for part in _selector_parts(selector) if part not in guards and part not in reported]
+            reported.update(unguarded)
+            if unguarded:
+                found.append(
+                    Finding(
+                        "DMS-MOTION-001",
+                        sheet.path,
+                        line,
+                        f"{_excerpt(', '.join(unguarded))} has transitions or animations without a "
+                        "prefers-reduced-motion rule for the same selector",
+                    )
                 )
-            )
     return found
 
 
@@ -885,11 +924,13 @@ def check_templates(project: Project) -> list[Finding]:
     base = project.templates.get("app/templates/base.html")
     if base is not None:
         links = re.findall(r"href=\"[^\"]*?/([\w.-]+\.css)\"", base)
-        if (
-            "tokens.css" in links
-            and "components.css" in links
-            and links.index("tokens.css") > links.index("components.css")
-        ):
+        missing = [name for name in ("tokens.css", "components.css") if name not in links]
+        if missing:
+            found.extend(
+                Finding("DMS-CASC-001", "app/templates/base.html", 1, f"{name} is not linked in base.html")
+                for name in missing
+            )
+        elif links.index("tokens.css") > links.index("components.css"):
             found.append(
                 Finding("DMS-CASC-001", "app/templates/base.html", 1, "tokens.css must be linked before components.css")
             )
@@ -899,6 +940,15 @@ def check_templates(project: Project) -> list[Finding]:
 def check_registry(project: Project) -> list[Finding]:
     found = []
     ids = project.design.rule_ids()
+    first_seen: dict[str, int] = {}
+    for rule, line in project.design.rule_definitions():
+        if rule in first_seen:
+            found.append(
+                Finding(
+                    "GATE-MAP", "DESIGN.md", line, f"DMS-{rule} is defined twice (first at line {first_seen[rule]})"
+                )
+            )
+        first_seen.setdefault(rule, line)
     found.extend(
         Finding("GATE-MAP", "DESIGN.md", line, f"DMS-{rule} has an invalid rule ID; expected DMS-<AREA>-<nnn>")
         for rule, line in ids.items()

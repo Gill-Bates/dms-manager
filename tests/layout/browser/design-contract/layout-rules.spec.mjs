@@ -20,9 +20,10 @@ async function pageHrefs(page) {
 	return hrefs;
 }
 
-// A chart that is still loading would be aborted by the next navigation; DMS-CHART-008 ends "Loading data." once its series settled.
+// A chart or webfont that is still loading would be aborted by the next navigation; DMS-CHART-008 ends "Loading data." once its series settled.
 async function visit(page, href) {
 	await page.goto(href);
+	await page.evaluate(() => document.fonts.ready);
 	await page.waitForFunction(() => [...document.querySelectorAll("[data-chart] [data-chart-summary]")]
 		.every((summary) => summary.closest("[hidden]") || summary.textContent.trim() !== "Loading data."));
 }
@@ -123,20 +124,45 @@ test("DMS-SCROLL-002: vertical scroll regions never nest and a card has no inner
 	expect(issues).toEqual([]);
 });
 
+// Selectors of the DESIGN.md registry of permitted scroll regions (DMS-SCROLL-006).
+const SCROLL_REGISTRY = ["main.page-content", ".app-shell", ".app-sidebar", ".table-wrap", ".ju-tabs", ".ui-tab-row", ".ui-modal-body", ".mailbox-domain-list", ".ui-chart", ".ui-toast-region", ".tile-service-scroll"];
+for (const width of [1280, 375]) {
+	test(`DMS-SCROLL-006: only registered elements compute a scrolling overflow at ${width} px`, async ({ page }) => {
+		await page.setViewportSize({ width, height: 900 });
+		const issues = [];
+		for (const href of await pageHrefs(page)) {
+			await visit(page, href);
+			const found = await page.evaluate((registry) => {
+				const native = new Set(["HTML", "BODY", "TEXTAREA", "SELECT", "INPUT"]);
+				return [...document.querySelectorAll("body *")]
+					.filter((element) => !native.has(element.tagName) && ["overflow", "overflowX", "overflowY"].some((axis) => ["auto", "scroll"].includes(getComputedStyle(element)[axis])) && !registry.some((selector) => element.matches(selector)))
+					.map((element) => `${element.tagName.toLowerCase()}.${String(element.className).trim().split(/\s+/).join(".")} (${getComputedStyle(element).overflowX} ${getComputedStyle(element).overflowY})`);
+			}, SCROLL_REGISTRY);
+			issues.push(...found.map((item) => `${href}: ${item}`));
+		}
+		expect(issues).toEqual([]);
+	});
+}
+
+/** Lengthens the domains page, scrolls it a little and returns its scroll owner (the content area on a wide viewport, the shell on a narrow one) with that offset. */
+async function scrolledDomainsPage(page, ownerSelector = "main.page-content") {
+	await page.goto("/ui/domains");
+	const owner = page.locator(ownerSelector);
+	await page.evaluate(() => {
+		const filler = document.createElement("div");
+		filler.id = "scroll-filler";
+		filler.style.height = "3000px";
+		document.querySelector("main.page-content").append(filler);
+	});
+	await owner.evaluate((element) => { element.scrollTop = 120; });
+	const before = await owner.evaluate((element) => element.scrollTop);
+	expect(before).toBeGreaterThan(0);
+	return { owner, before };
+}
 test.describe("modal scroll lock", () => {
 	test.use({ viewport: { width: 1280, height: 400 } });
-	test("DMS-SCROLL-004, -007, -010: wheel, keyboard and touch do not move the page behind a dialog and close restores it", async ({ page }) => {
-		await page.goto("/ui/domains");
-		const owner = page.locator("main.page-content");
-		await page.evaluate(() => {
-			const filler = document.createElement("div");
-			filler.id = "scroll-filler";
-			filler.style.height = "3000px";
-			document.querySelector("main.page-content").append(filler);
-		});
-		await owner.evaluate((element) => { element.scrollTop = 120; });
-		const before = await owner.evaluate((element) => element.scrollTop);
-		expect(before).toBeGreaterThan(0);
+	test("DMS-SCROLL-004, -007, -010: wheel and keyboard do not move the page behind a dialog; closing it releases the lock and returns focus to the opener", async ({ page }) => {
+		const { owner, before } = await scrolledDomainsPage(page);
 		// The opener sits in the page header and is scrolled out of view here; a script click does not scroll it back.
 		await page.locator("#domain-add-open").evaluate((element) => element.click());
 		await expect(page.locator("#domain-add-dialog")).toBeVisible();
@@ -166,6 +192,41 @@ test.describe("modal scroll lock", () => {
 	});
 });
 
+test.describe("modal scroll lock under emulated touch", () => {
+	test.use({ viewport: { width: 390, height: 600 }, hasTouch: true, isMobile: true });
+	// Emulated touch through the Chromium DevTools protocol, not real iOS Safari (which needs a device). Chromium also chains a swipe over a modal away from the page,
+	// so this pins the observable result rather than the CSS lock alone.
+	test("DMS-SCROLL-004, -007: an emulated touch swipe does not move the page behind a dialog (Chromium only, not real iOS Safari)", async ({ page, browserName }) => {
+		test.skip(browserName !== "chromium", "Touch swipes are emulated through the Chromium DevTools protocol only; real iOS Safari stays unmeasured");
+		const { owner, before } = await scrolledDomainsPage(page, ".app-shell");
+		const session = await page.context().newCDPSession(page);
+		const touch = (type, y) => session.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x: 195, y }] });
+		const swipe = async () => {
+			await touch("touchStart", 500);
+			for (const y of [450, 400, 350, 300, 250, 200]) await touch("touchMove", y);
+			await touch("touchEnd", 200);
+		};
+		// Without a dialog the same swipe moves the page, so an unchanged offset behind the dialog is not a swipe that did nothing.
+		await swipe();
+		await expect.poll(() => owner.evaluate((element) => element.scrollTop)).toBeGreaterThan(before);
+		// The swipe's momentum ends once the offset stays the same for ten frames.
+		const rest = await owner.evaluate((element) => new Promise((resolve) => {
+			let last = -1;
+			let still = 0;
+			const frame = () => {
+				still = element.scrollTop === last ? still + 1 : 0;
+				last = element.scrollTop;
+				if (still >= 10) resolve(last);
+				else requestAnimationFrame(frame);
+			};
+			frame();
+		}));
+		await page.locator("#domain-add-open").evaluate((element) => element.click());
+		await expect(page.locator("#domain-add-dialog")).toBeVisible();
+		await swipe();
+		expect(await owner.evaluate((element) => element.scrollTop)).toBe(rest);
+	});
+});
 test("DMS-SHELL-005: one h1 per page and the page actions never overlap the heading at 320 px", async ({ page }) => {
 	await page.setViewportSize({ width: 320, height: 700 });
 	const issues = [];
@@ -191,7 +252,7 @@ test("DMS-SHELL-005: one h1 per page and the page actions never overlap the head
 });
 
 for (const width of [320, 1280]) {
-	test(`DMS-ELEV-005: the domain listbox is fully visible and operable at ${width} px`, async ({ page }) => {
+	test(`DMS-ELEV-005: the domain listbox of the new-mailbox form is fully visible and operable at ${width} px`, async ({ page }) => {
 		await page.setViewportSize({ width, height: 800 });
 		await page.goto("/ui/mailboxes/new");
 		await page.locator("#create-domain-trigger").click();

@@ -90,26 +90,28 @@ export function resolveTokens(tokens) {
 /**
  * Overrides one custom property on the root and reports what a component property resolves to before and after. A component
  * that reads the documented token follows the sentinel; an equal value copied into the component does not. The override is
- * removed again before the function returns.
+ * removed again before the function returns. Every visible match of the selector is checked, and `expected` makes the first deviating one the reported result.
  */
-export function followsToken({ selector, property, token, sentinel }) {
-	const element = [...document.querySelectorAll(selector)].find((candidate) => {
+export function followsToken({ selector, property, token, sentinel, expected }) {
+	const elements = [...document.querySelectorAll(selector)].filter((candidate) => {
 		const rect = candidate.getBoundingClientRect();
 		return rect.width > 1 && rect.height > 1 && !candidate.closest("[hidden]");
 	});
-	if (!element) return { found: false };
+	if (!elements.length) return { found: false };
 	const root = document.documentElement;
 	const previous = root.style.getPropertyValue(token);
-	const previousTransition = element.style.transition;
-	element.style.transition = "none";
-	const before = getComputedStyle(element)[property];
+	const transitions = elements.map((element) => element.style.transition);
+	for (const element of elements) element.style.transition = "none";
+	const before = elements.map((element) => getComputedStyle(element)[property]);
 	root.style.setProperty(token, sentinel);
-	const after = getComputedStyle(element)[property];
-	const fontSize = Number.parseFloat(getComputedStyle(element).fontSize);
+	const after = elements.map((element) => getComputedStyle(element)[property]);
+	const fontSizes = elements.map((element) => Number.parseFloat(getComputedStyle(element).fontSize));
 	if (previous) root.style.setProperty(token, previous);
 	else root.style.removeProperty(token);
-	element.style.transition = previousTransition;
-	return { found: true, before, after, fontSize };
+	elements.forEach((element, index) => { element.style.transition = transitions[index]; });
+	// Every visible match has to follow the token; the first one that does not is the one reported.
+	const index = expected === undefined ? 0 : Math.max(0, after.findIndex((value) => value !== expected));
+	return { found: true, checked: elements.length, before: before[index], after: after[index], fontSize: fontSizes[index] };
 }
 
 /**

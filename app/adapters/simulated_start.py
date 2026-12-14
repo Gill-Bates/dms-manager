@@ -7,7 +7,7 @@
 """The start-settings operations of the simulated adapter over its in-memory value files.
 
 It follows the DMS 17 adapter's contract and validators, so a test sees the same results, but nothing here is
-evidence of DMS behaviour. ``recreate`` adopts the stored values into the running state, ``restart`` adopts nothing.
+evidence of DMS behaviour. A write behaves like the executor: the value is applied and the running state shows it.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING
 
 from app.adapters.base import FunctionalError, TechnicalError
@@ -28,13 +28,16 @@ from app.adapters.contract import (
     StartWriteState,
     WriteStartSettingsParams,
 )
-from app.adapters.v17.start_operations import START_VARIABLE_BY_KEY, plan_start_write, read_start_text
+from app.adapters.v17.start_operations import (
+    START_VARIABLE_BY_KEY,
+    plan_start_write,
+    read_start_text,
+    render_start_value,
+    start_variable,
+)
 from app.adapters.v17.start_set import (
     FIXED_SERVICE_VARIABLES,
     MANAGED_START_VARIABLES,
-    RESET,
-    StartValueError,
-    render_managed_values,
 )
 from app.schemas.domain import SettingScalar
 
@@ -61,9 +64,13 @@ class SimulatedStartSettings:
     def __init__(self, state: SimulatedState, lock: threading.RLock) -> None:
         self._state = state
         self._lock = lock
-        # Called with the Logical_Key after each value file of a write changed; a test may recreate or fail here.
+        # Called with the Logical_Key after each value file of a write changed; a test may fail here.
         self.after_file_written: Callable[[str], None] | None = None
         self._written: dict[str, tuple[str | None, str | None]] = {}
+        # A test sets this to make the running-state read fail like an executor that cannot be asked.
+        self.fail_running = False
+        # The service restarts after a write; its start time is taken at the next observation, after the write.
+        self._restarted = False
 
     def write(self, params: WriteStartSettingsParams) -> StartWriteResult:
         targets = self._targets(params)
@@ -75,15 +82,17 @@ class SimulatedStartSettings:
                     "external_change", message, data=StartWriteResult(state=StartWriteState.UNCHANGED)
                 )
             self._written = {}
+            running_before = {t.key: self._state.running[t.key] for t in targets}
             done: list[_Target] = []
             for target in targets:
                 try:
                     self._store(target)
+                    self._apply_running(target)
                     done.append(target)
                     if self.after_file_written is not None:
                         self.after_file_written(target.key)
                 except Exception as error:
-                    raise self._abort(targets, done, target, error) from error
+                    raise self._abort(targets, done, target, error, running_before) from error
             return StartWriteResult(
                 state=StartWriteState.APPLIED,
                 written=[t.key for t in done if t.text is not None],
@@ -102,7 +111,7 @@ class SimulatedStartSettings:
         rolled_back, unclear = [], []
         with self._lock:
             for key in reversed(params.keys):
-                variable = self._variable(key)
+                variable = start_variable(key)
                 entry = self._written.get(variable.name)
                 current = self._state.start_values.get(variable.name)
                 if entry is None or current not in entry:
@@ -127,8 +136,15 @@ class SimulatedStartSettings:
             return [self._read_one(key) for key in keys]
 
     def running(self, keys: list[str]) -> list[RunningSettingReading]:
+        if self.fail_running:
+            message = "the running state cannot be read"
+            raise OSError(message)
         with self._lock:
-            observed_at = datetime.now(UTC)
+            if self._restarted:
+                self._restarted = False
+                self._state.running_started_at = datetime.now(UTC)
+            # A reading strictly after the start, even when both fall into one clock tick.
+            observed_at = max(datetime.now(UTC), self._state.running_started_at + timedelta(microseconds=1))
             readings = []
             for key in keys:
                 variable = START_VARIABLE_BY_KEY.get(key)
@@ -149,38 +165,17 @@ class SimulatedStartSettings:
                 )
             return readings
 
-    def recreate(self) -> None:
-        """A new container start: every stored value, or the DMS default where none is stored, becomes running."""
-        with self._lock:
-            running = default_running_values()
-            for variable in MANAGED_START_VARIABLES.values():
-                text = self._state.start_values.get(variable.name)
-                if text is not None:
-                    running[variable.logical_key] = variable.parse(text)
-            self._state.running.update(running)
-            self._state.running_started_at = datetime.now(UTC)
-
-    def restart(self) -> None:
-        """The mail server started again from the same container: the running values stay as they were."""
-        with self._lock:
-            self._state.running_started_at = datetime.now(UTC)
-
-    def _variable(self, key: str):
-        variable = START_VARIABLE_BY_KEY.get(key)
-        if variable is None:
-            message = f"{key} is not a managed start setting"
-            raise FunctionalError("setting_not_managed", message)
-        return variable
+    def _apply_running(self, target: _Target) -> None:
+        variable = start_variable(target.key)
+        defaults = default_running_values()
+        self._state.running[target.key] = defaults[target.key] if target.text is None else variable.parse(target.text)
+        self._restarted = True
 
     def _targets(self, params: WriteStartSettingsParams) -> list[_Target]:
         targets = []
         for key in params.order:
-            variable = self._variable(key)
-            value = params.settings[key]
-            try:
-                [(_file, text)] = render_managed_values({key: RESET if isinstance(value, ResetMarker) else value})
-            except StartValueError as error:
-                raise FunctionalError("invalid_value", str(error)) from error
+            variable = start_variable(key)
+            _file, text = render_start_value(key, params.settings[key])
             targets.append(_Target(key, variable.name, text, params.expected_before[key]))
         return targets
 
@@ -194,7 +189,14 @@ class SimulatedStartSettings:
         self._written[target.name] = (target.before, target.text)
         self._set(target.name, target.text)
 
-    def _abort(self, targets: list[_Target], done: list[_Target], failing: _Target, error: Exception) -> TechnicalError:
+    def _abort(
+        self,
+        targets: list[_Target],
+        done: list[_Target],
+        failing: _Target,
+        error: Exception,
+        running_before: Mapping[str, SettingScalar],
+    ) -> TechnicalError:
         touched = [*done] if failing in done else [*done, failing]
         unclear = []
         for target in reversed(touched):
@@ -202,6 +204,8 @@ class SimulatedStartSettings:
                 self._set(target.name, target.before)
             if self._state.start_values.get(target.name) != target.before:
                 unclear.append(target.key)
+            else:
+                self._state.running[target.key] = running_before[target.key]
         rolled_back = [t.key for t in touched if t.key not in unclear and t in done]
         result = StartWriteResult(
             state=StartWriteState.UNCLEAR if unclear else StartWriteState.ROLLED_BACK,

@@ -13,6 +13,7 @@ to the version-specific DMS_Adapter.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Iterable, Mapping
 from enum import StrEnum
@@ -45,6 +46,21 @@ KEY_METRICS_RAW_DAYS = "metrics.retention.raw_days"
 KEY_METRICS_AGGREGATE_DAYS = "metrics.retention.aggregate_days"
 KEY_MESSAGE_SIZE_LIMIT = "mail.message_size_limit"
 KEY_MAILBOX_SIZE_LIMIT = "mail.mailbox_size_limit"
+KEY_SRS_EXCLUDE_DOMAINS = "forwarding.srs.exclude_domains"
+KEY_RELAY_DEFAULT_HOST = "relay.default_host"
+KEY_PFLOGSUMM_TRIGGER = "reports.pflogsumm.trigger"
+KEY_PFLOGSUMM_RECIPIENT = "reports.pflogsumm.recipient"
+KEY_PFLOGSUMM_SENDER = "reports.pflogsumm.sender"
+KEY_LOGWATCH_INTERVAL = "reports.logwatch.interval"
+KEY_LOGWATCH_RECIPIENT = "reports.logwatch.recipient"
+KEY_LOGWATCH_SENDER = "reports.logwatch.sender"
+KEY_REPORT_RECIPIENT = "reports.recipient"
+KEY_REPORT_SENDER = "reports.sender"
+KEY_LOGROTATE_INTERVAL = "logs.rotation.interval"
+KEY_LOGROTATE_COUNT = "logs.rotation.count"
+# DMS 17.0.0 names two report recipients "address(es)" (lists here) and REPORT_RECIPIENT singular.
+REPORT_RECIPIENT_LIST_KEYS = frozenset({KEY_PFLOGSUMM_RECIPIENT, KEY_LOGWATCH_RECIPIENT})
+REPORT_ADDRESS_KEYS = frozenset({KEY_PFLOGSUMM_SENDER, KEY_LOGWATCH_SENDER, KEY_REPORT_RECIPIENT, KEY_REPORT_SENDER})
 # LONG_MAX on a 64-bit platform, the upper bound postconf(5) documents for both size limits.
 _LONG_MAX = 9223372036854775807
 # Read by the Manager itself; an apply stores them without a DMS step.
@@ -78,9 +94,7 @@ class ApplyClass(StrEnum):
 
     RUNTIME_CHANGE = "runtime_change"
     SERVICE_RELOAD = "service_reload"
-    CONTAINER_RECREATE = "container_recreate"
-    MAIL_SERVER_RECREATE = "mail_server_recreate"
-    # Assigned to no key: a restart that applies a start setting needs integration proof first.
+    # Start settings: the executor applies them through the group wrapper and restarts the affected programs.
     MAIL_SERVER_RESTART = "mail_server_restart"
     OPERATIONAL_ACTION = "operational_action"
     UNSUPPORTED = "unsupported"
@@ -111,10 +125,16 @@ class SettingValueError(ValueError):
 
 
 class Condition(BaseModel):
+    """A value test on one key; ``negate`` means "is set to anything else", and a missing key never holds."""
+
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     key: str
     equals: SettingScalar
+    negate: bool = False
+
+    def holds(self, value: object) -> bool:
+        return value is not _MISSING and value is not None and (value == self.equals) is not self.negate
 
 
 class Dependency(BaseModel):
@@ -211,6 +231,7 @@ class SettingDefinition(BaseModel):
             if not text or (self.max_length is not None and len(text) > self.max_length):
                 limit = "" if self.max_length is None else f" of at most {self.max_length} characters"
                 raise SettingValueError(self.key, f"must be a non-empty string{limit}")
+            _check_string_format(self.key, text)
             return text
         items = _expect(self.key, value, list, "a list of strings")
         if not all(isinstance(item, str) and item for item in items):
@@ -218,9 +239,13 @@ class SettingDefinition(BaseModel):
         validator = _TARGET_VALIDATORS.get(self.key)
         if validator is not None and not all(_accepts(validator, item) for item in items):
             raise SettingValueError(self.key, "must be a list of valid target addresses")
+        _check_list_format(self.key, items)
         return items
 
 
+_RELAY_HOST_MESSAGE = (
+    "must be a lowercase host name or an address in [brackets], with an optional :port from 1 to 65535"
+)
 _ENUM_WITHOUT_VALUES = "an enum setting needs allowed_values"
 _RESTRICTION_REASON = "a restriction and its reason belong together"
 _RESTRICTION_CLASS = "a restricted setting has the apply class unsupported, and only a restricted setting does"
@@ -231,6 +256,96 @@ _TARGET_VALIDATORS: dict[str, tuple[TypeAdapter[str], ...]] = {
     KEY_ALIAS_TARGETS: (_ADDRESS_TARGET,),
     KEY_REGEX_ALIAS_TARGETS: (_ADDRESS_TARGET, _REGEX_TARGET),
 }
+
+
+# DMS puts the comma list into a sed replacement: plain lowercase domain names only, and the text fits one file.
+_DOMAIN_NAME = re.compile(r"(?=.{1,253}$)[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*")
+_DOMAIN_LIST_TEXT_MAX = 256
+
+
+def _check_domain_list(key: str, items: list[str]) -> None:
+    if not all(_DOMAIN_NAME.fullmatch(item) for item in items):
+        raise SettingValueError(key, "must be a list of lowercase domain names")
+    if len(set(items)) != len(items):
+        raise SettingValueError(key, "must not name a domain twice")
+    if len(",".join(items)) > _DOMAIN_LIST_TEXT_MAX:
+        raise SettingValueError(key, f"must fit into {_DOMAIN_LIST_TEXT_MAX} characters as a comma list")
+
+
+# A report address reaches a mail command and a start-set value file: no leading '-' (an option), no quote, no space,
+# no '%' (source route), lowercase only. The domain follows the same rule as every other domain of the registry.
+_REPORT_LOCAL_PART = re.compile(r"[a-z0-9][a-z0-9._+\-]{0,63}")
+_REPORT_ADDRESS_MAX = 254
+_REPORT_RECIPIENTS_MAX = 10
+_REPORT_RECIPIENTS_TEXT_MAX = 256
+
+
+def _is_report_address(text: str) -> bool:
+    local, separator, domain = text.partition("@")
+    return (
+        bool(separator)
+        and len(text) <= _REPORT_ADDRESS_MAX
+        and _REPORT_LOCAL_PART.fullmatch(local) is not None
+        and _DOMAIN_NAME.fullmatch(domain) is not None
+    )
+
+
+def _check_string_format(key: str, text: str) -> None:
+    if key == KEY_RELAY_DEFAULT_HOST:
+        _check_relay_host(key, text)
+    elif key in REPORT_ADDRESS_KEYS:
+        _check_report_address(key, text)
+
+
+def _check_list_format(key: str, items: list[str]) -> None:
+    if key == KEY_SRS_EXCLUDE_DOMAINS:
+        _check_domain_list(key, items)
+    elif key in REPORT_RECIPIENT_LIST_KEYS:
+        _check_report_recipients(key, items)
+
+
+def _check_report_address(key: str, text: str) -> None:
+    if not _is_report_address(text):
+        raise SettingValueError(key, "must be one lowercase e-mail address")
+
+
+def _check_report_recipients(key: str, items: list[str]) -> None:
+    if not all(_is_report_address(item) for item in items):
+        raise SettingValueError(key, "must be a list of lowercase e-mail addresses")
+    if len(set(items)) != len(items):
+        raise SettingValueError(key, "must not name an address twice")
+    if len(items) > _REPORT_RECIPIENTS_MAX or len(",".join(items)) > _REPORT_RECIPIENTS_TEXT_MAX:
+        raise SettingValueError(
+            key, f"must hold at most {_REPORT_RECIPIENTS_MAX} addresses within {_REPORT_RECIPIENTS_TEXT_MAX} characters"
+        )
+
+
+# Postfix relayhost syntax: host, host:port, [host], [host]:port, [address]:port; the port is a number.
+_RELAY_HOST = re.compile(r"(?:\[(?P<bracketed>[^\[\]]+)\]|(?P<plain>[^\[\]:]+))(?::(?P<port>[1-9][0-9]{0,4}))?")
+_ADDRESS_TEXT = re.compile(r"[0-9a-f.:]+")
+_PORT_MAX = 65535
+
+
+def _check_relay_host(key: str, text: str) -> None:
+    match = _RELAY_HOST.fullmatch(text)
+    if match is None or (match["port"] is not None and int(match["port"]) > _PORT_MAX):
+        raise SettingValueError(key, _RELAY_HOST_MESSAGE)
+    host = match["plain"] or match["bracketed"]
+    # Text made of digits and dots, or with a colon, has to be an address, never a host name.
+    looks_numeric = ":" in host or host.replace(".", "").isdigit()
+    if not (_is_address(host) if looks_numeric else _DOMAIN_NAME.fullmatch(host)):
+        raise SettingValueError(key, _RELAY_HOST_MESSAGE)
+
+
+def _is_address(text: str | None) -> bool:
+    """A lowercase IPv4 or IPv6 address; a scope id is refused."""
+    if text is None or not _ADDRESS_TEXT.fullmatch(text):
+        return False
+    try:
+        ipaddress.ip_address(text)
+    except ValueError:
+        return False
+    return True
 
 
 def _accepts(validators: tuple[TypeAdapter[str], ...], item: object) -> bool:
@@ -308,9 +423,9 @@ class SettingsRegistry:
         for key in values:
             definition, _ = self.lookup(key)
             for dependency in definition.dependencies:
-                if values.get(dependency.when.key, _MISSING) != dependency.when.equals:
+                if not dependency.when.holds(values.get(dependency.when.key, _MISSING)):
                     continue
-                if values.get(dependency.requires.key, _MISSING) != dependency.requires.equals:
+                if not dependency.requires.holds(values.get(dependency.requires.key, _MISSING)):
                     violations.append(
                         DependencyViolation(key=key, requires_key=dependency.requires.key, reason=dependency.reason)
                     )
@@ -387,7 +502,7 @@ def _service(
             description=description,
             default=default,
             capabilities=[Capability.START_SETTINGS],
-            apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+            apply_class=ApplyClass.MAIL_SERVER_RESTART,
             readable_actual=False,
             group="services",
         )
@@ -469,7 +584,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         default=False,
         dependencies=[_requires_rspamd("spam.greylisting.enabled", "greylisting is a function of Rspamd")],
         capabilities=[Capability.START_SETTINGS],
-        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
         readable_actual=False,
         group="spam",
     ),
@@ -482,9 +597,291 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         default=False,
         dependencies=[_requires_rspamd("spam.learning.auto.enabled", "automatic learning is a function of Rspamd")],
         capabilities=[Capability.START_SETTINGS],
-        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
         readable_actual=False,
         group="spam",
+    ),
+    SettingDefinition(
+        key="spam.move_to_junk.enabled",
+        type=SettingType.BOOLEAN,
+        description="Deliver mail the spam filter marks as spam into the Junk folder instead of the inbox.",
+        default=True,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="spam",
+    ),
+    SettingDefinition(
+        key="spam.check_authenticated.enabled",
+        type=SettingType.BOOLEAN,
+        description=(
+            "Also run the spam filter on mail from authenticated senders. Off by default: it can mark mail from your "
+            "own users as spam."
+        ),
+        default=False,
+        dependencies=[
+            _requires_rspamd(
+                "spam.check_authenticated.enabled", "checking authenticated senders is a function of Rspamd"
+            )
+        ],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="spam",
+    ),
+    SettingDefinition(
+        key="security.sender_spoof_protection.enabled",
+        type=SettingType.BOOLEAN,
+        description=(
+            "Reject mail from an authenticated user whose sender address is not one of the user's own addresses or "
+            "aliases. DMS documents a limitation for plus addresses (address extensions) while it is on. Not yet "
+            "verified against the mail server: gate check SS-11 has not run."
+        ),
+        default=False,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="security",
+    ),
+    SettingDefinition(
+        key="tls.level",
+        type=SettingType.ENUM,
+        description=(
+            "Cipher profile of the mail server's TLS: modern is the stricter one, intermediate accepts a wider set of "
+            "ciphers for older clients. Not yet verified against the mail server: gate check SS-11 has not run."
+        ),
+        default="modern",
+        allowed_values=["modern", "intermediate"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="security",
+    ),
+    SettingDefinition(
+        key="smtp.dnsbl.enabled",
+        type=SettingType.BOOLEAN,
+        description="Check connecting servers against DNS block lists and reject listed ones.",
+        default=False,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="delivery",
+    ),
+    SettingDefinition(
+        key="smtp.postscreen.action",
+        type=SettingType.ENUM,
+        description=(
+            "What the SMTP pre-screen does with a client that fails its tests: enforce rejects the mail, drop ends the "
+            "connection at once, ignore only logs the failure and lets the mail through."
+        ),
+        default="enforce",
+        allowed_values=["enforce", "drop", "ignore"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="delivery",
+    ),
+    SettingDefinition(
+        key="forwarding.srs.enabled",
+        type=SettingType.BOOLEAN,
+        description=(
+            "Rewrite the envelope sender of mail the server forwards to an external address (SRS), so the receiving "
+            "server's SPF check still passes. Needs the persistent mail state directory: the mail server keeps its "
+            "SRS secret there, and a restore without it creates a new secret, so earlier rewritten senders can no "
+            "longer be verified. Not yet verified against the mail server: gate check SS-12 has not run."
+        ),
+        default=False,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="forwarding",
+    ),
+    SettingDefinition(
+        key=KEY_SRS_EXCLUDE_DOMAINS,
+        type=SettingType.STRING_LIST,
+        description=(
+            "Domains whose mail is forwarded without envelope rewriting, such as other domains of this server. "
+            "Lowercase domain names; an empty list rewrites for every domain. Only with SRS enabled."
+        ),
+        default=[],
+        dependencies=[
+            Dependency(
+                when=Condition(key=KEY_SRS_EXCLUDE_DOMAINS, equals=[], negate=True),
+                requires=Condition(key="forwarding.srs.enabled", equals=True),
+                reason="the SRS exclusion list only acts while SRS is enabled",
+            )
+        ],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="forwarding",
+    ),
+    SettingDefinition(
+        key="forwarding.srs.sender_classes",
+        type=SettingType.ENUM,
+        description=(
+            "Which sender addresses SRS rewrites: the envelope sender only (the default), the header sender only, or "
+            "both. Not yet verified against the mail server: gate check SS-12 has not run."
+        ),
+        default="envelope_sender",
+        allowed_values=["envelope_sender", "header_sender", "envelope_sender,header_sender"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="forwarding",
+    ),
+    SettingDefinition(
+        key=KEY_RELAY_DEFAULT_HOST,
+        type=SettingType.STRING,
+        description=(
+            "Smarthost that relays all outgoing mail, as host, host:port, [host] or [host]:port; brackets skip the "
+            "MX lookup. Without a value the server delivers directly. Relay credentials are not managed here: this "
+            "relay is reached without a login. Not yet verified against the mail server: gate check SS-13 has not run."
+        ),
+        max_length=255,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="delivery",
+    ),
+    SettingDefinition(
+        key=KEY_PFLOGSUMM_TRIGGER,
+        type=SettingType.ENUM,
+        description=(
+            "When the mail server mails its mail log summary: daily_cron sends the previous day's "
+            "report every day, logrotate sends a report when the mail log is rotated (see the rotation interval). "
+            "Without a value no report is "
+            "sent. Not yet verified against the mail server: gate check SS-15B has not run."
+        ),
+        allowed_values=["daily_cron", "logrotate"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_PFLOGSUMM_RECIPIENT,
+        type=SettingType.STRING_LIST,
+        description=(
+            "Who receives the mail log summary; an empty list sends it to the postmaster address. Lowercase "
+            "e-mail addresses. The separator between several addresses is not yet verified against the mail server: "
+            "gate check SS-15A has not run."
+        ),
+        default=[],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_PFLOGSUMM_SENDER,
+        type=SettingType.STRING,
+        description=(
+            "Sender address of the mail log summary; without a value the general report sender is used. "
+            "One lowercase e-mail address."
+        ),
+        max_length=_REPORT_ADDRESS_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGWATCH_INTERVAL,
+        type=SettingType.ENUM,
+        description=(
+            "How often the mail server mails its logwatch report: none sends none, daily or weekly sends one at that "
+            "interval. Not yet verified against the mail server: gate check SS-15B has not run."
+        ),
+        default="none",
+        allowed_values=["none", "daily", "weekly"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGWATCH_RECIPIENT,
+        type=SettingType.STRING_LIST,
+        description=(
+            "Who receives the logwatch report; an empty list uses the general report recipient or the postmaster "
+            "address. Lowercase e-mail addresses. The separator between several addresses is not yet verified against "
+            "the mail server: gate check SS-15A has not run."
+        ),
+        default=[],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGWATCH_SENDER,
+        type=SettingType.STRING,
+        description=(
+            "Sender address of the logwatch report; without a value the general report sender is used. "
+            "One lowercase e-mail address."
+        ),
+        max_length=_REPORT_ADDRESS_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_REPORT_RECIPIENT,
+        type=SettingType.STRING,
+        description=(
+            "General recipient of the reports; without a value the postmaster address receives them. "
+            "One lowercase e-mail address."
+        ),
+        max_length=_REPORT_ADDRESS_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_REPORT_SENDER,
+        type=SettingType.STRING,
+        description=(
+            "General sender of the reports; without a value the mail server uses its own default. "
+            "One lowercase e-mail address."
+        ),
+        max_length=_REPORT_ADDRESS_MAX,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGROTATE_INTERVAL,
+        type=SettingType.ENUM,
+        description=(
+            "How often the mail server rotates its own service logs. The output that Docker collects with "
+            "'docker logs' is not rotated by this. The same interval sets when the mail log summary is sent if "
+            "it is tied to log rotation. Not yet verified against the mail server: gate check SS-15B has not run."
+        ),
+        default="weekly",
+        allowed_values=["daily", "weekly", "monthly"],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
+    ),
+    SettingDefinition(
+        key=KEY_LOGROTATE_COUNT,
+        type=SettingType.INTEGER,
+        description=(
+            "How many rotated log files the mail server keeps per service log. Not yet verified against the mail "
+            "server: gate check SS-15B has not run."
+        ),
+        default=4,
+        minimum=1,
+        maximum=999,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="reports",
     ),
     SettingDefinition(
         key=KEY_MESSAGE_SIZE_LIMIT,
@@ -499,7 +896,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         minimum=0,
         maximum=_LONG_MAX,
         capabilities=[Capability.START_SETTINGS],
-        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
         readable_actual=False,
         group="delivery",
     ),
@@ -523,7 +920,7 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
             )
         ],
         capabilities=[Capability.START_SETTINGS],
-        apply_class=ApplyClass.MAIL_SERVER_RECREATE,
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
         readable_actual=False,
         group="delivery",
     ),

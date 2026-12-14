@@ -1,8 +1,9 @@
 {% import "components/ui.html" as ui %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
-  {% call ui.page_heading("Administration", "Users, roles, API keys, security and system settings.") %}{% endcall %}
+  {{ ui.page_heading("Administration", "Users, roles, API keys, security and system settings.") }}
   {% set admin_tabs = [("admin-users", "Users", "people"), ("admin-access", "Access", "admin_panel_settings"), ("admin-security", "Security", "lock")] %}
+  {% if access.settings %}{% set admin_tabs = admin_tabs + [("admin-data", "Data", "storage")] %}{% endif %}
   {% if access.audit %}{% set admin_tabs = admin_tabs + [("admin-activity", "Activity", "history")] %}{% endif %}
   {% set user_tabs = [("admin-user-list", "User list", "people")] %}
   {% if access.users %}{% set user_tabs = user_tabs + [("admin-user-create", "Create user", "person_add"), ("admin-user-role", "Change role", "manage_accounts")] %}{% endif %}
@@ -42,7 +43,7 @@
           <input type="hidden" name="user_id">
           <input type="hidden" name="active">
           <p>User <strong data-fill-text="user_name"></strong></p>
-          {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="active", autocomplete="current-password") }}
+          {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="active") }}
         </div>
         <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Confirm", kind="primary", type="submit") }}</footer>
       </form>
@@ -56,9 +57,9 @@
     <h2 id="user-create-title">Create user</h2>
     {% call ui.hx_form("/ui/administration/users", "Create user", "user-create") %}
       {{ ui.field("Name", "name", required=True, id_prefix="user", autocomplete="off") }}
-      {{ ui.password_field("Password", "password", "user-password") }}
+      {{ ui.password_field("Password", "password", "user-password", purpose="new") }}
       {{ ui.select_field("Role", "role", roles, id_prefix="user") }}
-      {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="user", autocomplete="current-password") }}
+      {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="user") }}
       <div class="button-row">{{ ui.button("Create user", kind="primary", type="submit") }}</div>
     {% endcall %}
   </section>
@@ -69,7 +70,7 @@
     {% call ui.hx_form("/ui/administration/users/role", "Change role", "user-role-form") %}
       {{ ui.select_field("User", "user_id", user_options, id_prefix="role") }}
       {{ ui.select_field("New role", "role", roles, id_prefix="role") }}
-      {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="role", autocomplete="current-password") }}
+      {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="role") }}
       <div class="button-row">{{ ui.button("Change role", kind="primary", type="submit") }}</div>
     {% endcall %}
   </section>
@@ -108,7 +109,7 @@
     {% if access.settings %}
     {% call ui.hx_form("/ui/administration/session-lifetime", "Session duration", "session-lifetime") %}
       {{ ui.field("Session duration in hours", "hours", input_type="number", required=True, id_prefix="session", min="1", max="168") }}
-      {{ ui.field("Your password to confirm", "reauth_password", input_type="password", required=True, id_prefix="session", autocomplete="current-password") }}
+      {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="session") }}
       <div class="button-row">{{ ui.button("Save", kind="primary", type="submit") }}</div>
     {% endcall %}
     {% else %}
@@ -116,6 +117,50 @@
     {% endif %}
   </section>
   {% endcall %}
+  {% if access.settings %}
+  {% call ui.tab_panel("admin-data") %}
+  {% if data_problem %}
+  <section class="panel" aria-labelledby="data-title">
+    <h2 id="data-title">Data retention and reset</h2>
+    {{ ui.unsupported("Stored data", data_problem.reason, data_problem.state) }}
+  </section>
+  {% else %}
+  <div class="tile-grid" role="group" aria-label="Stored data">
+  <section class="panel" aria-labelledby="data-metrics-title">
+    <h2 id="data-metrics-title">Dashboard metrics</h2>
+    <p>Stored: {{ (data.metrics_size or "unknown")|e }}{% if data.metrics_files is not none %} in {{ data.metrics_files|e }} files{% endif %}. Kept for {{ data.metrics_days|e }} days.</p>
+    {% call ui.hx_form("/ui/administration/data/retention", "Dashboard metrics retention", "data-metrics-retention") %}
+      <input type="hidden" name="target" value="dashboard_metrics">
+      {{ ui.select_field("Retention", "days", data.metric_steps, value=data.metrics_days|string, id_prefix="data-metrics", hint="Shorter than 30 days is not offered: the dashboard reads a 30 day range.") }}
+      <div class="button-row">{{ ui.button("Apply retention", kind="primary", type="submit") }}</div>
+    {% endcall %}
+    <div class="button-row">{{ ui.dialog_open("data-reset-dialog", "Reset dashboard metrics", kind="danger", data_fill_target="dashboard_metrics", data_fill_label="dashboard metrics") }}</div>
+  </section>
+  <section class="panel" aria-labelledby="data-attempts-title">
+    <h2 id="data-attempts-title">Login attempts</h2>
+    <p>Stored: {{ (data.attempts if data.attempts is not none else "unknown")|e }} attempts. Kept for {{ data.attempt_days|e }} days.</p>
+    {% call ui.hx_form("/ui/administration/data/retention", "Login attempts retention", "data-attempts-retention") %}
+      <input type="hidden" name="target" value="login_attempts">
+      {{ ui.select_field("Retention", "days", data.steps, value=data.attempt_days|string, id_prefix="data-attempts") }}
+      <div class="button-row">{{ ui.button("Apply retention", kind="primary", type="submit") }}</div>
+    {% endcall %}
+    <div class="button-row">{{ ui.dialog_open("data-reset-dialog", "Reset login attempts", kind="danger", data_fill_target="login_attempts", data_fill_label="login attempts") }}</div>
+  </section>
+  </div>
+  {% call ui.dialog("data-reset-dialog", "Reset stored data", intent="confirm", size="compact") %}
+    <form hx-post="/ui/administration/data/reset" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']">
+      <div class="ui-modal-body">
+        <input type="hidden" name="target">
+        <input type="hidden" name="confirm" value="yes">
+        <p>All stored <strong data-fill-text="label"></strong> are deleted. The audit log and all other data stay as they are.</p>
+        {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix="data-reset") }}
+      </div>
+      <footer class="ui-modal-footer">{{ ui.button("Cancel", data_dialog_close=True) }}{{ ui.button("Reset", kind="danger", type="submit") }}</footer>
+    </form>
+  {% endcall %}
+  {% endif %}
+  {% endcall %}
+  {% endif %}
   {% if access.audit %}
   {% call ui.tab_panel("admin-activity") %}
   <section class="panel" aria-labelledby="audit-title">

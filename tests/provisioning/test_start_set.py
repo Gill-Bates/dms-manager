@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 
 import pytest
@@ -35,12 +36,108 @@ from app.adapters.v17.start_set import (
     write_order,
 )
 from app.schemas.domain import ValueSource
-from app.settings.registry import KEY_MAILBOX_SIZE_LIMIT, KEY_MESSAGE_SIZE_LIMIT, default_registry
+from app.settings.registry import (
+    KEY_LOGROTATE_COUNT,
+    KEY_LOGWATCH_RECIPIENT,
+    KEY_MAILBOX_SIZE_LIMIT,
+    KEY_MESSAGE_SIZE_LIMIT,
+    KEY_PFLOGSUMM_RECIPIENT,
+    KEY_PFLOGSUMM_TRIGGER,
+    KEY_RELAY_DEFAULT_HOST,
+    KEY_REPORT_RECIPIENT,
+    KEY_SRS_EXCLUDE_DOMAINS,
+    SettingValueError,
+    default_registry,
+)
 
 DOMAIN = "mail-test.org"
 LONG_MAX = 9223372036854775807
 SIZE_KEYS = (KEY_MESSAGE_SIZE_LIMIT, KEY_MAILBOX_SIZE_LIMIT)
-SWITCH_KEYS = ("spam.greylisting.enabled", "spam.learning.auto.enabled")
+SWITCH_KEYS = (
+    "spam.greylisting.enabled",
+    "spam.learning.auto.enabled",
+    "spam.move_to_junk.enabled",
+    "spam.check_authenticated.enabled",
+    "security.sender_spoof_protection.enabled",
+    "smtp.dnsbl.enabled",
+    "forwarding.srs.enabled",
+)
+SRS_CLASSES = ("envelope_sender", "header_sender", "envelope_sender,header_sender")
+ENUM_VALUES = {
+    "tls.level": ("modern", "intermediate"),
+    "smtp.postscreen.action": ("enforce", "drop", "ignore"),
+    "forwarding.srs.sender_classes": SRS_CLASSES,
+}
+ENUM_TEXTS = {
+    "TLS_LEVEL": ("modern", "intermediate"),
+    "POSTSCREEN_ACTION": ("enforce", "drop", "ignore"),
+    "SRS_SENDER_CLASSES": SRS_CLASSES,
+    "PFLOGSUMM_TRIGGER": ("daily_cron", "logrotate"),
+    "LOGWATCH_INTERVAL": ("none", "daily", "weekly"),
+    "LOGROTATE_INTERVAL": ("daily", "weekly", "monthly"),
+}
+VALUE_TEXT_MAX = 256
+DOMAIN_MAX = 253
+DOMAIN_LABEL = r"[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+REPORT_ADDRESS_ORACLE = re.compile(rf"[a-z0-9][a-z0-9._+-]{{0,63}}@{DOMAIN_LABEL}(\.{DOMAIN_LABEL})*")
+REPORT_ADDRESSES = ("postmaster@example.org", "a.b+c_d-e@mail.example.org", "r1@example.net")
+REPORT_ADDRESSES_INVALID = (
+    "",
+    "Postmaster@example.org",
+    "-oX@example.org",
+    ".a@example.org",
+    "a b@example.org",
+    "a%b@example.org",
+    "a@",
+    "@example.org",
+    "a@example.org,",
+    "a@example.org,,b@example.org",
+    "a@example.org;b@example.org",
+    "a@example.org b@example.org",
+    "a@b@example.org",
+    "<a@example.org>",
+    "a@Example.org",
+    "a@-example.org",
+    "a'b@example.org",
+    "a$b@example.org",
+)
+DOMAIN_LIST_ORACLE = re.compile(rf"{DOMAIN_LABEL}(\.{DOMAIN_LABEL})*(,{DOMAIN_LABEL}(\.{DOMAIN_LABEL})*)*")
+RELAY_HOST_ORACLE = re.compile(
+    rf"(?:(?P<plain>{DOMAIN_LABEL}(?:\.{DOMAIN_LABEL})*)|\[(?P<bracketed>{DOMAIN_LABEL}(?:\.{DOMAIN_LABEL})*|[0-9a-f.:]+)\])"
+    r"(?::[1-9][0-9]{0,4})?"
+)
+PORT_MAX = 65535
+REPORT_ADDRESS_MAX = 254
+REPORT_LIST_VARIABLES = ("PFLOGSUMM_RECIPIENT", "LOGWATCH_RECIPIENT")
+REPORT_VARIABLES = (*REPORT_LIST_VARIABLES, "PFLOGSUMM_SENDER", "LOGWATCH_SENDER", "REPORT_RECIPIENT", "REPORT_SENDER")
+# Variables whose DMS default is empty, so an empty file text is their reset and no other variable takes one.
+EMPTY_RESET_VARIABLES = frozenset(("DEFAULT_RELAY_HOST", "SRS_EXCLUDE_DOMAINS", "PFLOGSUMM_TRIGGER", *REPORT_VARIABLES))
+REPORT_RECIPIENTS_MAX = 10
+RELAY_TEXT_MAX = 255
+RELAY_HOSTS = ("smtp.example.org", "smtp.example.org:587", "[smtp.example.org]:587", "[192.0.2.10]:25", "[2001:db8::1]")
+RELAY_INVALID = (
+    "Smtp.example.org",
+    "smtp.example.org:0",
+    "smtp.example.org:65536",
+    "smtp.example.org:0587",
+    "smtp.example.org:smtp",
+    "[smtp.example.org",
+    "smtp.example.org]",
+    "[[smtp.example.org]]",
+    "[]:25",
+    "2001:db8::1",
+    "[2001:db8::1%eth0]",
+    "[999.1.1.1]",
+    "user:secret@smtp.example.org",
+    "user@smtp.example.org",
+    "smtp.example.org 587",
+    "smtp.example.org;id",
+    "smtp.example.org/x",
+    "smtp_example.org",
+    ".example.org",
+    "a..org",
+    "smtp.example.org:587:25",
+)
 EXAMPLES = settings(max_examples=200, deadline=None)
 
 # Plain numbers, boundary numbers and junk text, so the generators reach both sides of every validator.
@@ -49,11 +146,22 @@ CANDIDATE_TEXT = st.one_of(
     st.text(alphabet="0123456789'&\\|/ \n$`;+_-", max_size=22),
     st.integers(-5, 2**64).map(str),
     st.sampled_from([str(LONG_MAX), str(LONG_MAX + 1), "0", "00", "01", "1", "-0"]),
+    st.sampled_from(
+        ["modern", "intermediate", "enforce", "drop", "ignore", "Modern", "old", "enforce ", "drop|ignore"]
+    ),
+    st.sampled_from([*RELAY_HOSTS, *RELAY_INVALID]),
+    st.sampled_from([*REPORT_ADDRESSES, *REPORT_ADDRESSES_INVALID, ",".join(REPORT_ADDRESSES), "daily_cron", "none"]),
+    st.sampled_from(["1", "4", "999", "1000", "0", "weekly", "monthly"]),
+    st.sampled_from(
+        [*SRS_CLASSES, "example.org", "a.example.org,b.net", "a,,b", "Example.org", "a.org,a.org", ".a.org", "a b,c"]
+    ),
 )
 SIZE_VALUE = st.one_of(st.integers(0, 6), st.sampled_from([10240000, 10240001, LONG_MAX]))
 SCALAR_BY_KEY = {
     **dict.fromkeys(SIZE_KEYS, SIZE_VALUE),
     **dict.fromkeys(SWITCH_KEYS, st.booleans()),
+    **{key: st.sampled_from(values) for key, values in ENUM_VALUES.items()},
+    KEY_SRS_EXCLUDE_DOMAINS: st.lists(st.sampled_from(["example.org", "a.b-c.de", "x1.net"]), unique=True, max_size=3),
 }
 
 
@@ -106,7 +214,7 @@ def test_the_variable_sets_are_disjoint_and_their_union_is_the_allowlist() -> No
 def test_each_dms_default_equals_the_registry_default() -> None:
     registry = default_registry()
     for variable in MANAGED_START_VARIABLES.values():
-        assert variable.parse(variable.dms_default) == registry.lookup(variable.logical_key)[0].default
+        assert variable.decode(variable.dms_default) == registry.lookup(variable.logical_key)[0].default
 
 
 def test_managed_values_render_to_file_text_and_resets_remove_the_file() -> None:
@@ -142,6 +250,196 @@ def test_validator_and_parser_refuse_text_that_a_shell_or_bash_arithmetic_would_
             render_start_set({"SSL_TYPE": text})
 
 
+def test_stage_three_settings_render_their_own_file_text_and_refuse_foreign_values() -> None:
+    entries = render_managed_values(
+        {
+            "security.sender_spoof_protection.enabled": True,
+            "tls.level": "intermediate",
+            "smtp.dnsbl.enabled": True,
+            "smtp.postscreen.action": "drop",
+            "spam.move_to_junk.enabled": False,
+            "spam.check_authenticated.enabled": True,
+        }
+    )
+    assert dict(entries) == {
+        "start/SPOOF_PROTECTION": "1",
+        "start/TLS_LEVEL": "intermediate",
+        "start/ENABLE_DNSBL": "1",
+        "start/POSTSCREEN_ACTION": "drop",
+        "start/MOVE_SPAM_TO_JUNK": "0",
+        "start/RSPAMD_CHECK_AUTHENTICATED": "1",
+    }
+    assert render_managed_values({"spam.move_to_junk.enabled": RESET}) == [("start/MOVE_SPAM_TO_JUNK", None)]
+    for key, value in (("tls.level", "old"), ("smtp.postscreen.action", "block"), ("tls.level", 1)):
+        with pytest.raises(StartValueError):
+            render_managed_values({key: value})
+    for name, text in (("TLS_LEVEL", "Modern"), ("POSTSCREEN_ACTION", "drop;id"), ("SPOOF_PROTECTION", "true")):
+        with pytest.raises(StartValueError):
+            MANAGED_START_VARIABLES[name].parse(text)
+    # DMS applies MOVE_SPAM_TO_JUNK=1 when the file is missing, so the explicit default is "1".
+    assert classify_value_source("MOVE_SPAM_TO_JUNK", "1") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("MOVE_SPAM_TO_JUNK", "0") is ValueSource.USER_OVERRIDE
+    assert classify_value_source("TLS_LEVEL", "modern") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("POSTSCREEN_ACTION", None) is ValueSource.NEVER_SET
+
+
+def test_srs_settings_render_their_own_file_text_and_an_empty_list_removes_the_file() -> None:
+    entries = render_managed_values(
+        {
+            "forwarding.srs.enabled": True,
+            KEY_SRS_EXCLUDE_DOMAINS: ["example.org", "mail.example.net"],
+            "forwarding.srs.sender_classes": "envelope_sender,header_sender",
+        }
+    )
+    assert dict(entries) == {
+        "start/ENABLE_SRS": "1",
+        "start/SRS_EXCLUDE_DOMAINS": "example.org,mail.example.net",
+        "start/SRS_SENDER_CLASSES": "envelope_sender,header_sender",
+    }
+    assert render_managed_values({KEY_SRS_EXCLUDE_DOMAINS: []}) == [("start/SRS_EXCLUDE_DOMAINS", None)]
+    assert render_managed_values({KEY_SRS_EXCLUDE_DOMAINS: RESET}) == [("start/SRS_EXCLUDE_DOMAINS", None)]
+    variable = MANAGED_START_VARIABLES["SRS_EXCLUDE_DOMAINS"]
+    assert variable.parse("a.org,b.org") == ["a.org", "b.org"]
+    assert classify_value_source("SRS_EXCLUDE_DOMAINS", None) is ValueSource.NEVER_SET
+    assert classify_value_source("SRS_EXCLUDE_DOMAINS", "a.org") is ValueSource.USER_OVERRIDE
+    assert classify_value_source("SRS_SENDER_CLASSES", "envelope_sender") is ValueSource.EXPLICIT_DEFAULT
+    # An empty file is the DMS default of the list, so it classifies as the explicit default.
+    assert classify_value_source("SRS_EXCLUDE_DOMAINS", "") is ValueSource.EXPLICIT_DEFAULT
+
+
+def test_list_values_with_characters_a_sed_replacement_acts_on_are_refused_by_the_validator() -> None:
+    # DMS inserts SRS_EXCLUDE_DOMAINS into a sed replacement: & \\ | / and quotes must never reach a value file.
+    bad = [
+        "a.org&b",
+        "a.org|b",
+        "a\\b.org",
+        "a.org/b",
+        "a'b.org",
+        "a.org\nb.org",
+        "a b.org",
+        "A.org",
+        ".a.org",
+        "a..org",
+    ]
+    for item in bad:
+        with pytest.raises(SettingValueError):
+            default_registry().validate(KEY_SRS_EXCLUDE_DOMAINS, [item])
+        with pytest.raises(StartValueError):
+            render_managed_values({KEY_SRS_EXCLUDE_DOMAINS: [item]})
+    for text in ("a.org&b", "a.org,b|c", "a.org,", ",a.org", "a.org,,b.org", "a,org\\"):
+        with pytest.raises(StartValueError):
+            MANAGED_START_VARIABLES["SRS_EXCLUDE_DOMAINS"].parse(text)
+    for value in (
+        ["a.org", "a.org"],
+        ["", "a.org"],
+        "a.org",
+        [1],
+        ["a.org," + "b" * 300],
+        [f"d{n}.org" for n in range(40)],
+    ):
+        with pytest.raises(SettingValueError):
+            default_registry().validate(KEY_SRS_EXCLUDE_DOMAINS, value)
+    for text in ("header_sender,envelope_sender", "envelope_sender,", "all"):
+        with pytest.raises(StartValueError):
+            MANAGED_START_VARIABLES["SRS_SENDER_CLASSES"].parse(text)
+
+
+def test_relay_default_host_renders_its_own_file_text_and_a_reset_removes_the_file() -> None:
+    for text in RELAY_HOSTS:
+        assert render_managed_values({KEY_RELAY_DEFAULT_HOST: text}) == [("start/DEFAULT_RELAY_HOST", text)]
+        assert MANAGED_START_VARIABLES["DEFAULT_RELAY_HOST"].parse(text) == text
+    assert render_managed_values({KEY_RELAY_DEFAULT_HOST: RESET}) == [("start/DEFAULT_RELAY_HOST", None)]
+    assert classify_value_source("DEFAULT_RELAY_HOST", None) is ValueSource.NEVER_SET
+    assert classify_value_source("DEFAULT_RELAY_HOST", "[smtp.example.org]:587") is ValueSource.USER_OVERRIDE
+    # The DMS default is "no relay", which the registry shows as no value; an empty file is that default.
+    assert default_registry().lookup(KEY_RELAY_DEFAULT_HOST)[0].default is None
+    assert classify_value_source("DEFAULT_RELAY_HOST", "") is ValueSource.EXPLICIT_DEFAULT
+
+
+def test_relay_default_host_refuses_text_that_is_no_host_and_any_login() -> None:
+    for text in RELAY_INVALID:
+        with pytest.raises(SettingValueError):
+            default_registry().validate(KEY_RELAY_DEFAULT_HOST, text)
+        with pytest.raises(StartValueError):
+            render_managed_values({KEY_RELAY_DEFAULT_HOST: text})
+        with pytest.raises(StartValueError):
+            MANAGED_START_VARIABLES["DEFAULT_RELAY_HOST"].parse(text)
+    for value in ("", "a" * 256, 587, True, ["smtp.example.org"], None):
+        with pytest.raises(StartValueError):
+            render_managed_values({KEY_RELAY_DEFAULT_HOST: value})
+
+
+def test_relay_credentials_and_the_split_relay_variables_cannot_reach_a_value_file() -> None:
+    # Credentials stay out of scope (E2): no variable, no Logical_Key and no pointer exists for them.
+    for name in ("RELAY_HOST", "RELAY_PORT", "RELAY_USER", "RELAY_PASSWORD"):
+        assert name not in ALLOWED_VARIABLES
+        assert f"{name}__FILE" not in value_file_pointers()
+        with pytest.raises(ValueError, match="name"):
+            render_start_set({name: "x"})
+    for key in ("relay.credentials", "relay.user", "relay.password", "relay.host", "relay.port"):
+        with pytest.raises(StartValueError):
+            render_managed_values({key: "secret"})
+    assert not any("RELAY" in variable.name for variable in FIXED_SERVICE_VARIABLES.values())
+    assert [name for name in MANAGED_START_VARIABLES if "RELAY" in name] == ["DEFAULT_RELAY_HOST"]
+
+
+def test_report_settings_render_their_own_files_and_a_reset_or_empty_list_removes_them() -> None:
+    # The comma between recipients is UNPROVEN until gate check SS-15A has run; this pins the chosen text only.
+    both = ["a@example.org", "b@example.net"]
+    assert render_managed_values({KEY_PFLOGSUMM_RECIPIENT: both}) == [
+        ("start/PFLOGSUMM_RECIPIENT", "a@example.org,b@example.net")
+    ]
+    assert MANAGED_START_VARIABLES["LOGWATCH_RECIPIENT"].parse("a@example.org,b@example.net") == both
+    assert render_managed_values({KEY_LOGWATCH_RECIPIENT: []}) == [("start/LOGWATCH_RECIPIENT", None)]
+    assert render_managed_values({KEY_REPORT_RECIPIENT: "ops@example.org"}) == [
+        ("start/REPORT_RECIPIENT", "ops@example.org")
+    ]
+    assert render_managed_values({KEY_LOGROTATE_COUNT: 12}) == [("start/LOGROTATE_COUNT", "12")]
+    assert render_managed_values({KEY_PFLOGSUMM_TRIGGER: RESET}) == [("start/PFLOGSUMM_TRIGGER", None)]
+    assert classify_value_source("PFLOGSUMM_TRIGGER", None) is ValueSource.NEVER_SET
+    assert classify_value_source("PFLOGSUMM_TRIGGER", "logrotate") is ValueSource.USER_OVERRIDE
+    assert classify_value_source("LOGROTATE_COUNT", "4") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("LOGWATCH_INTERVAL", "none") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("LOGROTATE_INTERVAL", "daily") is ValueSource.USER_OVERRIDE
+    for name in ("PFLOGSUMM_SENDER", "REPORT_RECIPIENT", "PFLOGSUMM_TRIGGER", "LOGWATCH_RECIPIENT", "REPORT_SENDER"):
+        assert classify_value_source(name, "") is ValueSource.EXPLICIT_DEFAULT
+    for name in ("LOGROTATE_COUNT", "LOGROTATE_INTERVAL", "LOGWATCH_INTERVAL"):
+        with pytest.raises(StartValueError):
+            classify_value_source(name, "")
+
+
+def test_report_addresses_are_refused_unless_they_are_one_plain_lowercase_address() -> None:
+    registry = default_registry()
+    for text in REPORT_ADDRESSES_INVALID:
+        for key in ("reports.pflogsumm.sender", "reports.logwatch.sender", "reports.recipient", "reports.sender"):
+            with pytest.raises(SettingValueError):
+                registry.validate(key, text)
+            with pytest.raises(StartValueError):
+                render_managed_values({key: text})
+        for key in ("reports.pflogsumm.recipient", "reports.logwatch.recipient"):
+            with pytest.raises(SettingValueError):
+                registry.validate(key, [text])
+    for key in ("reports.pflogsumm.recipient", "reports.logwatch.recipient"):
+        for value in (
+            ["a@example.org", "a@example.org"],
+            [f"u{n}@example.org" for n in range(11)],
+            [1],
+            "a@example.org",
+        ):
+            with pytest.raises(SettingValueError):
+                registry.validate(key, value)
+    for text in REPORT_ADDRESSES:
+        assert registry.validate("reports.sender", text) == text
+        assert registry.validate("reports.pflogsumm.recipient", [text]) == [text]
+    # A single address stays valid under any separator result of SS-15A, so REPORT_RECIPIENT takes no list.
+    with pytest.raises(SettingValueError):
+        registry.validate("reports.recipient", ["a@example.org"])
+    # The value file text of the lists is the layer-4 charset, so a semicolon or space never reaches a file.
+    for text in ("a@example.org;b@example.org", "a@example.org b@example.org", "a@example.org,"):
+        with pytest.raises(StartValueError):
+            MANAGED_START_VARIABLES["PFLOGSUMM_RECIPIENT"].parse(text)
+
+
 def test_the_value_source_follows_the_file() -> None:
     assert classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", None) is ValueSource.NEVER_SET
     assert classify_value_source("POSTFIX_MESSAGE_SIZE_LIMIT", "10240000") is ValueSource.EXPLICIT_DEFAULT
@@ -171,9 +469,50 @@ def test_write_order_keeps_every_intermediate_state_valid_or_returns_no_plan() -
 
 def _is_valid_text(variable_name: str, text: str) -> bool:
     """Independent oracle for a valid managed value file text."""
+    if text == "":
+        return variable_name in EMPTY_RESET_VARIABLES
     if variable_name.startswith("POSTFIX_"):
         return re.fullmatch(r"0|[1-9][0-9]*", text) is not None and int(text) <= LONG_MAX
-    return text in {"0", "1"}
+    if variable_name == "SRS_EXCLUDE_DOMAINS":
+        return (
+            DOMAIN_LIST_ORACLE.fullmatch(text) is not None
+            and len(text.split(",")) == len(set(text.split(",")))
+            and len(text) <= VALUE_TEXT_MAX
+            and all(len(domain) <= DOMAIN_MAX for domain in text.split(","))
+        )
+    if variable_name == "DEFAULT_RELAY_HOST":
+        return _is_valid_relay_text(text)
+    if variable_name in REPORT_VARIABLES or variable_name == "LOGROTATE_COUNT":
+        return _is_valid_report_text(variable_name, text)
+    return text in ENUM_TEXTS.get(variable_name, {"0", "1"})
+
+
+def _is_valid_report_text(variable_name: str, text: str) -> bool:
+    if variable_name == "LOGROTATE_COUNT":
+        return re.fullmatch(r"[1-9][0-9]{0,2}", text) is not None
+    addresses = text.split(",") if variable_name in REPORT_LIST_VARIABLES else [text]
+    return (
+        all(len(a) <= REPORT_ADDRESS_MAX and REPORT_ADDRESS_ORACLE.fullmatch(a) for a in addresses)
+        and len(set(addresses)) == len(addresses)
+        and len(addresses) <= REPORT_RECIPIENTS_MAX
+        and len(text) <= VALUE_TEXT_MAX
+    )
+
+
+def _is_valid_relay_text(text: str) -> bool:
+    match = RELAY_HOST_ORACLE.fullmatch(text)
+    if match is None or len(text) > RELAY_TEXT_MAX:
+        return False
+    port = None if text.endswith("]") else re.search(r"(?<=:)[0-9]+$", text)
+    if port is not None and int(port.group()) > PORT_MAX:
+        return False
+    host = match["plain"] or match["bracketed"]
+    if ":" in host or re.fullmatch(r"[0-9.]+", host):
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            return False
+    return True
 
 
 @EXAMPLES
@@ -185,6 +524,9 @@ def test_property_every_accepted_managed_text_is_shell_safe_and_canonical(name: 
             variable.parse(text)
         return
     value = variable.parse(text)
+    if text == "":
+        assert value in (None, [])
+        return
     assert re.fullmatch(r"[\x21-\x26\x28-\x7e]{1,256}", text)
     assert not set(text) & set("&\\|/'")
     assert variable.render(value) == text
@@ -202,6 +544,9 @@ def test_property_the_start_set_accepts_only_shell_safe_values_when_writing_and_
                 parse_start_set(f"{name}={text}\n")
         return
     assert parse_start_set(rendered) == {name: text}
+    if text == "":
+        assert name in EMPTY_RESET_VARIABLES
+        return
     assert re.fullmatch(r"[\x21-\x26\x28-\x7e]{1,256}", text)
     assert not set(text) & set("&\\|")
     if name in MANAGED_START_VARIABLES:

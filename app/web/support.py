@@ -13,6 +13,7 @@ The views call the same Service_Layer functions as the Management_API and hold n
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
@@ -31,20 +32,27 @@ from app.api.v1.deps import ServicesDep, client_ip
 from app.api.v1.errors import BROWSER_HOME_URL
 from app.audit.service import PERMISSION_AUDIT_VIEW
 from app.auth.cookies import SESSION_COOKIE
+from app.auth.passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH
 from app.auth.roles import PERMISSION_API_KEYS, PERMISSION_OPERATIONAL_ACTION, PERMISSION_SETTINGS, PERMISSION_USERS
 from app.auth.service import AuthError, Principal
 from app.container import Services
 from app.services.backup import BackupError
 from app.services.diagnostics import DiagnosticsError
-from app.services.dms_views import CapabilityStatus, DmsUnavailableError, NotSupportedError
+from app.services.dms_views import (
+    CapabilityStatus,
+    DmsUnavailableError,
+    NotSupportedError,
+    ResourceUnreadableError,
+)
 from app.services.drift import PERMISSION_DECIDE
 from app.services.ports import Actor, PermissionDeniedError
 from app.services.read_state import ReadState
+from app.services.readiness import DmsConnection
 from app.services.staging import (
+    DMS_NOT_CONNECTED,
     PERMISSION_APPLY,
     PERMISSION_STAGE,
     PERMISSION_VIEW,
-    STATUS_AWAITING_EXTERNAL,
     STATUS_IN_REVIEW,
     STATUS_STAGED,
     ChangeItemView,
@@ -59,10 +67,23 @@ from app.web.text import ERROR_TEXT, audit_action, audit_result, display_text, e
 TEMPLATES = Jinja2Templates(directory=Path(__file__).resolve().parent.parent / "templates")
 TEMPLATES.env.filters["ui_text"] = display_text
 TEMPLATES.env.globals["audit_action"] = audit_action
+TEMPLATES.env.globals["MIN_PASSWORD_LENGTH"] = MIN_PASSWORD_LENGTH
+TEMPLATES.env.globals["MAX_PASSWORD_LENGTH"] = MAX_PASSWORD_LENGTH
 TEMPLATES.env.globals["audit_result"] = audit_result
 TEMPLATES.env.filters["ui_error"] = error_text
 TEMPLATES.env.filters["local_time"] = local_time
 TEMPLATES.env.filters["local_number"] = local_number
+
+
+def _is_ip_literal(value: object) -> bool:
+    try:
+        ipaddress.ip_address(str(value))
+    except ValueError:
+        return False
+    return True
+
+
+TEMPLATES.env.tests["ip_literal"] = _is_ip_literal
 HOME_URL = BROWSER_HOME_URL
 LOGIN_URL = "/ui/login"
 REQUIRED_CHANGE_URL = "/ui/change-password"
@@ -90,6 +111,7 @@ NAVIGATION: tuple[tuple[str, str, str, str, str, bool], ...] = (
     ("services", "", "Services (Preview)", "/ui/system/services", "dns", True),
     ("mail-server", "", "Mail server", "/ui/system/mail-server", "tune", True),
     ("administration", "", "Administration", "/ui/administration", "admin_panel_settings", False),
+    ("about", "", "About", "/ui/about", "info", False),
 )
 
 
@@ -215,7 +237,7 @@ def pending_count(ctx: WebContext) -> int | None:
     """The number of open changes of every administrator, as the topbar counter shows it (None without view rights)."""
     if not ctx.access.view:
         return None
-    open_sets = ctx.services.staging.list_change_sets(ctx.actor, (*OPEN_STATUSES, STATUS_AWAITING_EXTERNAL))
+    open_sets = ctx.services.staging.list_change_sets(ctx.actor, OPEN_STATUSES)
     return sum(len(group_changes(change_set.items)) for change_set in open_sets)
 
 
@@ -257,7 +279,6 @@ def render(
     merged = {
         "access": ctx.access,
         "simulated": ctx.simulated,
-        "actual_as_of": ctx.services.snapshot.read_at,
         "app_version": __version__,
         "build_hash": __build__,
         "copyright_year": datetime.now(UTC).year,
@@ -343,18 +364,43 @@ class Problem:
     status: CapabilityStatus | None
 
 
-def read_view[T](call: Callable[[], T]) -> tuple[T | None, Problem | None]:
-    """The data of a read through the Service_Layer or the reason it is not available (Requirement 47.8)."""
+def _missing_connection(connection: Callable[[], DmsConnection] | None) -> DmsConnection | None:
+    """The signal when the DMS is not connected; checked before a refusal is called a capability gap."""
+    if connection is None:
+        return None
+    signal = connection()
+    return None if signal.connected else signal
+
+
+def read_view[T](
+    call: Callable[[], T], connection: Callable[[], DmsConnection] | None = None
+) -> tuple[T | None, Problem | None]:
+    """The data of a read through the Service_Layer or the reason it is not available (Requirement 47.8).
+
+    ``connection`` is the DMS connection signal; without a connection a refusal is never "unsupported".
+    """
     try:
         return call(), None
     except NotSupportedError as error:
+        missing = _missing_connection(connection)
+        if missing is not None:
+            return None, Problem(missing.badge, missing.reason, None)
         return None, Problem("unsupported", str(display_text(error.reason)), error.status)
+    except ResourceUnreadableError as error:
+        return None, Problem("unavailable", error.message, error.status)
     except DmsUnavailableError as error:
         locked = version_lock_text(error.code, error.detail)
         state = ReadState.PENDING.badge_key if error.pending else "unavailable"
         return None, Problem(state, locked or error.message or error.code, None)
     except PermissionDeniedError:
         return None, Problem("unavailable", _REASON_NO_PERMISSION, None)
+
+
+def connected_read_error(problem: Problem | None) -> Problem | None:
+    """With a connected DMS a failed read is the page's *Unknown*, never *Unavailable* (DMS-STATUS-002)."""
+    if problem is None or problem.state != "unavailable":
+        return problem
+    return Problem("unknown", problem.reason, problem.status)
 
 
 # Refusals caused by a submitted value stay at the form; every other action result is a toast (DMS-TOAST-001).
@@ -383,10 +429,26 @@ class FieldError(ValueError):
         self.field = field
 
 
-def attempt(action: Callable[[], str], title: str, field: str = "") -> Notice:
+def _refusal_notice(error: NotSupportedError, connection: Callable[[], DmsConnection] | None) -> Notice:
+    missing = _missing_connection(connection)
+    if missing is not None:
+        return Notice("error", missing.title, missing.reason)
+    return Notice("error", "Not supported", f"not supported: {error.reason}")
+
+
+_NOTHING_STAGED = "Nothing was staged."
+
+
+def attempt(
+    action: Callable[[], str],
+    title: str,
+    field: str = "",
+    connection: Callable[[], DmsConnection] | None = None,
+) -> Notice:
     """Run a Service_Layer action; the notice names the result or the reason it was refused.
 
-    ``field`` is the control a value refusal belongs to when nothing more specific is known.
+    ``field`` is the control a value refusal belongs to when nothing more specific is known. Given the DMS
+    connection signal, a refusal without a connection is that signal's notice, never "Not supported".
     """
     try:
         return Notice("success", title, action())
@@ -394,13 +456,17 @@ def attempt(action: Callable[[], str], title: str, field: str = "") -> Notice:
         return Notice("error", "Not authorized", _REASON_NO_PERMISSION)
     except (StagingError, DiagnosticsError, BackupError, AuthError) as error:
         code = getattr(error, "code", None)
-        return Notice(
-            "error", "Rejected", error_text(error), code in _FIELD_ERROR_CODES, _FIELD_OF_CODE.get(code, field)
-        )
+        # The Readiness reason is the specific answer; the generic code text would hide it.
+        if code == DMS_NOT_CONNECTED and isinstance(error, StagingError):
+            text = f"{error.message} {_NOTHING_STAGED}"
+        else:
+            text = error_text(error)
+        return Notice("error", "Rejected", text, code in _FIELD_ERROR_CODES, _FIELD_OF_CODE.get(code, field))
     except NotSupportedError as error:
-        return Notice("error", "Not supported", f"not supported: {error.reason}")
+        return _refusal_notice(error, connection)
     except DmsUnavailableError as error:
-        return Notice("error", "DMS unavailable", error.message or error.code)
+        title = "Unavailable" if isinstance(error, ResourceUnreadableError) else "DMS unavailable"
+        return Notice("error", title, error.message or error.code)
     except ValueError as error:
         return Notice("error", "Invalid input", str(error), True, getattr(error, "field", field))
 
@@ -449,7 +515,7 @@ def stage_secret(ctx: WebContext, address: str, password: str) -> ChangeItemView
 
 def domain_options(ctx: WebContext) -> tuple[list[str], str | None]:
     """The managed and newly staged domains without those staged for removal, or why none can be read."""
-    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor))
+    view, problem = read_view(lambda: ctx.services.views.domains(ctx.actor), ctx.services.dms_connection)
     if view is None:
         return [], None if problem is None else problem.reason
     names = {item.name for item in view.data}

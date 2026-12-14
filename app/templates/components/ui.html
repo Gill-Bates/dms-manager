@@ -7,8 +7,6 @@
   "pending": ("warning", "Pending"), "staged": ("warning", "Staged"), "started": ("warning", "Started"),
   "offline": ("warning", "Offline"), "partial": ("warning", "Partially applied"),
   "partially applied": ("warning", "Partially applied"),
-  "awaiting_external_apply": ("warning", "Awaiting external apply"),
-  "awaiting external apply": ("warning", "Awaiting external apply"),
   "concept-preview": ("warning", "Preview"), "warning": ("warning", "Warning"),
   "deviating": ("warning", "Mismatch"), "mismatch": ("warning", "Mismatch"),
   "applied_unknown": ("neutral", "Applied, result unknown"),
@@ -22,7 +20,7 @@
   "missing": ("danger", "Missing"), "failed": ("danger", "Failed"), "error": ("danger", "Error"),
   "conflicted": ("danger", "Conflicted"), "faulty": ("danger", "Faulty"), "invalid": ("danger", "Invalid"),
   "rejected": ("danger", "Rejected"), "denied": ("danger", "Denied"), "locked": ("danger", "Locked"),
-  "action_required": ("warning", "Action required")
+  "action_required": ("warning", "Action required"), "no_starting_point": ("warning", "No starting point")
 } %}
 {# The one icon of the pending state; it belongs to the Analyzing badge only, never to Unknown or Unavailable. #}
 {% set PENDING_ICON = "hourglass_empty" %}
@@ -98,6 +96,8 @@
 
 {% macro field(label, name, value="", input_type="text", hint=None, error=None, required=False, field_id=None, id_prefix=None, size=None) -%}
   {% autoescape true %}
+  {#- Password inputs go through password_field only (DMS-FORM-004); the undefined lookup fails the render with this text. -#}
+  {% if input_type|lower == "password" %}{{ {}["ui.field does not render password inputs, use ui.password_field"]() }}{% endif %}
   {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ (field_id or name) %}
   {% set hint_id = control_id ~ "-hint" %}
   {% set error_id = control_id ~ "-error" %}
@@ -109,22 +109,37 @@
   </div>
   {% endautoescape %}{%- endmacro %}
 
-{#- Field for a NEW password: input, Copy, Show/Hide and Generate in one joined row (DMS-FORM-004). The buttons stay hidden until
-    password-field.js runs. Current-password, login and confirmation fields use field() and never get Copy or Generate. -#}
-{#- Optional: mark=False drops the required marker, extra_ids/error_slot/maxlength/autofocus/enterkeyhint serve forms with their own live checks, confirm_id lets Generate fill the confirmation field too, and a call block renders content under the group. -#}
-{% macro password_field(label, name, control_id, hint=None, error=None, required=True, min_length=None, size=None, mark=True, extra_ids=None, error_slot=False, maxlength=None, autofocus=False, enterkeyhint=None, confirm_id=None) -%}
+{% import "components/password.html" as password %}
+{#- Every password input (DMS-FORM-004): Show/Hide inside the field; purpose "new" adds Generate, Copy and the requirements panel,
+    "current" and "confirm" only ask for a secret; generate=False drops Generate and Copy. Toggle and actions stay hidden until password-field.js runs. -#}
+{#- Optional: mark=False drops the required marker, extra_ids/error_slot/autofocus/enterkeyhint serve forms with their own live checks, confirm_id lets Generate fill the confirmation field too, and a call block renders content under the hint. -#}
+{% macro password_field(label, name, control_id, purpose="new", generate=True, hint=None, error=None, required=True, min_length=None, max_length=None, size=None, mark=True, extra_ids=None, error_slot=False, autofocus=False, enterkeyhint=None, confirm_id=None, id_prefix=None, maxlength=None, invalid=False) -%}
   {% autoescape true %}
+  {#- Jinja has no raise; calling the undefined lookup fails the render with this text in the UndefinedError. -#}
+  {% if purpose not in ["new", "current", "confirm"] %}{{ {}["password_field purpose must be new, current or confirm, got " ~ purpose]() }}{% endif %}
+  {% set is_new = purpose == "new" %}
+  {% set control_id = (id_prefix ~ "-" if id_prefix else "") ~ control_id %}
+  {% set max_length = max_length or maxlength %}
   {% set hint_id = control_id ~ "-hint" %}
   {% set error_id = control_id ~ "-error" %}
-  {% set button_cls = button_class("default", size, "ui-button-icon") %}
-  <div class="ui-field">
+  {% set requirements_id = control_id ~ "-requirements" %}
+  {% set described = ((extra_ids.split() if extra_ids else []) + ([requirements_id] if is_new else []) + ([error_id] if (error or error_slot) else []) + ([hint_id] if hint else []))|unique|join(" ") %}
+  <div class="ui-field" data-password-field="{{ purpose|e }}">
     <label for="{{ control_id|e }}">{{ label|e }}{% if required and mark %} <span aria-hidden="true">*</span><span class="u-visually-hidden"> (required)</span>{% endif %}</label>
-    <div class="ui-input-group">
-      <input class="ui-input{% if size in ['compact', 'large'] %} ui-input-{{ size }}{% endif %}" id="{{ control_id|e }}" name="{{ name|e }}" type="password"{% if required %} required{% endif %}{% if min_length %} minlength="{{ min_length|e }}"{% endif %}{% if maxlength %} maxlength="{{ maxlength|e }}"{% endif %}{% if enterkeyhint %} enterkeyhint="{{ enterkeyhint|e }}"{% endif %}{% if autofocus %} autofocus{% endif %} autocomplete="new-password" autocapitalize="none" autocorrect="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true"{% if error %} aria-invalid="true"{% endif %}{% set described = ((extra_ids ~ " ") if extra_ids else "") ~ ((error_id ~ " ") if (error or error_slot) else "") ~ (hint_id if hint else "") %}{% if described.strip() %} aria-describedby="{{ described.strip()|e }}"{% endif %}>
-      <button class="{{ button_cls }}" type="button" data-password-copy="{{ control_id|e }}" title="Copy to clipboard" aria-label="Copy to clipboard" hidden><span class="material-icons" aria-hidden="true">content_copy</span></button>
-      <button class="{{ button_cls }}" type="button" data-password-toggle="{{ control_id|e }}" title="Show password" aria-label="Show password" aria-pressed="false" aria-controls="{{ control_id|e }}" hidden><span class="material-icons" aria-hidden="true">visibility</span></button>
-      <button class="{{ button_cls }}" type="button" data-password-generate="{{ control_id|e }}"{% if confirm_id %} data-password-confirm="{{ confirm_id|e }}"{% endif %} title="Generate password" aria-label="Generate password" hidden><span class="material-icons" aria-hidden="true">autorenew</span></button>
+    {% set icon_class = button_class('default', size if size in ['compact', 'large'] else None, 'ui-button-icon') %}
+    <div class="ui-input-group pw-group">
+      <input class="ui-input{% if size in ['compact', 'large'] %} ui-input-{{ size }}{% endif %}" id="{{ control_id|e }}" name="{{ name|e }}" type="password"{% if required %} required{% endif %}{% if min_length %} minlength="{{ min_length|e }}"{% endif %}{% if max_length %} maxlength="{{ max_length|e }}"{% endif %}{% if enterkeyhint %} enterkeyhint="{{ enterkeyhint|e }}"{% endif %}{% if autofocus %} autofocus{% endif %} autocomplete="{{ 'current-password' if purpose == 'current' else 'new-password' }}" autocapitalize="none" autocorrect="off" spellcheck="false"{% if is_new %} data-lpignore="true" data-1p-ignore="true"{% endif %}{% if error or invalid %} aria-invalid="true"{% endif %}{% if described %} aria-describedby="{{ described|e }}"{% endif %}>
+      {% if is_new and generate %}
+      <button class="{{ icon_class }}" type="button" data-password-copy="{{ control_id|e }}" title="Copy to clipboard" aria-label="Copy to clipboard" hidden><span class="material-icons" aria-hidden="true">content_copy</span></button>
+      {% endif %}
+      <button class="{{ icon_class }}" type="button" data-password-toggle="{{ control_id|e }}" title="Show password" aria-label="Show password" aria-pressed="false" aria-controls="{{ control_id|e }}" hidden><span class="material-icons" aria-hidden="true">visibility</span></button>
+      {% if is_new and generate %}
+      <button class="{{ icon_class }}" type="button" data-password-generate="{{ control_id|e }}"{% if confirm_id %} data-password-confirm="{{ confirm_id|e }}"{% endif %} title="Generate password" aria-label="Generate password" hidden><span class="material-icons" aria-hidden="true">autorenew</span></button>
+      {% endif %}
     </div>
+    {% if is_new %}
+    {{ password.requirements(requirements_id, min_length, max_length, open=(not not error)) }}
+    {% endif %}
     {% if hint %}<small id="{{ hint_id|e }}" class="text-muted">{{ hint|e }}</small>{% endif %}
     {% if caller %}{{ caller() }}{% endif %}
     {% if error or error_slot %}<small id="{{ error_id|e }}" class="ui-status ui-status-danger"{% if not error %} hidden{% endif %}>{{ (error or "")|e }}</small>{% endif %}
@@ -264,7 +279,7 @@
     {% if hint %}<small id="{{ control_id|e }}-hint" class="text-muted">{{ hint|e }}</small>{% endif %}
   </div>
   {% endautoescape %}{%- endmacro %}
-{% macro binary_switch(label, name, checked=False, id_prefix=None, hint=None, disabled=False, field_id=None) -%}
+{% macro binary_switch(label, name, checked=False, id_prefix=None, hint=None, disabled=False, field_id=None, label_hidden=False) -%}
   {% autoescape true %}
   {% set control_id = field_id or ((id_prefix ~ "-" if id_prefix else "") ~ name) %}
   {% set hint_id = control_id ~ "-hint" %}
@@ -272,7 +287,7 @@
     <label class="form-check form-switch" for="{{ control_id|e }}">
       <input type="hidden" name="{{ name|e }}" value="false"{% if disabled %} disabled{% endif %}>
       <input class="form-check-input" type="checkbox" role="switch" id="{{ control_id|e }}" name="{{ name|e }}" value="true"{% if checked %} checked{% endif %}{% if disabled %} disabled aria-disabled="true"{% endif %}{% if hint %} aria-describedby="{{ hint_id|e }}"{% endif %}>
-      <span class="form-check-label">{{ label|e }}</span>
+      <span class="{{ "u-visually-hidden" if label_hidden else "form-check-label" }}">{{ label|e }}</span>
     </label>
     {% if hint %}<small id="{{ hint_id|e }}" class="text-muted">{{ hint|e }}</small>{% endif %}
   </div>
@@ -293,10 +308,17 @@
     </table>
   </div>
   {% endautoescape %}{%- endmacro %}
-{% macro dialog(id, title, intent=None, size=None) -%}
+{% macro dialog(id, title, intent=None, size=None, close=False, described_by=None) -%}
   {% autoescape true %}
-  <dialog class="{{ dialog_class(intent, size) }}" id="{{ id|e }}" aria-labelledby="{{ id|e }}-title">
+  <dialog class="{{ dialog_class(intent, size) }}" id="{{ id|e }}" aria-labelledby="{{ id|e }}-title"{% if described_by %} aria-describedby="{{ described_by|e }}"{% endif %}>
+    {% if close %}
+    <header class="ui-modal-header">
+      <h2 id="{{ id|e }}-title">{{ title|e }}</h2>
+      <button class="ui-icon-button" type="button" data-dialog-close aria-label="Close dialog"><span class="material-icons" aria-hidden="true">close</span></button>
+    </header>
+    {% else %}
     <header class="ui-modal-header"><h2 id="{{ id|e }}-title">{{ title|e }}</h2></header>
+    {% endif %}
     {{ caller() }}
   </dialog>
   {% endautoescape %}{%- endmacro %}
@@ -334,9 +356,8 @@
   {% autoescape true %}
   {% if pending %}{{ status_badge("analyzing") }}{% elif state %}{{ status_badge(state if state in ["active", "unknown"] else "inactive") }}{% else %}{{ status_badge("unknown") }}{% endif %}
   {% endautoescape %}{%- endmacro %}
-{# A value that arrives later and is not refreshed by its own fragment: pending-refresh.js polls the page a bounded
-   number of times, swaps the view body once the application no longer reports it pending, and at the limit shows the
-   settled markup (Unknown plus the reason) instead of the pending markup. Never guessed from missing data. #}
+{# A value that arrives later and is not refreshed by its own fragment: pending-refresh.js polls the page a bounded number of times and swaps the view body
+   once it is no longer pending; at the limit it shows the settled markup (Unknown plus the reason), never a guess from missing data. #}
 {% set PENDING_PAGE_ATTRS = 'data-pending-page data-pending-interval="5000" data-pending-limit="24" aria-live="polite" aria-busy="true"' %}
 {% set SETTLED_REASON = "No result arrived in time; reload the page to check again" %}
 {% macro pending_slot() -%}
@@ -358,7 +379,21 @@
   {% endif %}
   {% endautoescape %}{%- endmacro %}
 {% macro problem_panel(title, problem) -%}
-  {{ unsupported(title, ("not supported: " ~ problem.reason) if problem.state == "unsupported" else problem.reason, problem.state) }}
+  {% set prefixed = (problem.reason|lower).startswith("not supported") %}
+  {{ unsupported(title, ("not supported: " ~ problem.reason) if problem.state == "unsupported" and not prefixed else problem.reason, problem.state) }}
+{%- endmacro %}
+{# The one page-level answer when the DMS is not connected. `connection` is the Readiness signal (ctx.services.dms_connection());
+   title, badge, reason and next step all come from it, never from the page. Renders nothing while connected. #}
+{% macro connection_notice(connection, setup_cta=False) -%}
+  {% if not connection.connected %}
+  {{ unsupported(connection.title, connection.reason, connection.badge) }}
+  {% if connection.next_step and connection.target.value == 'setup' %}
+  {% if setup_cta %}
+  <p>{{ connection.next_step|e }}</p>
+  <p>{{ link_button("Start setup", "/ui/setup", kind="primary", icon="play_circle") }}</p>
+  {% endif %}
+  {% elif connection.next_step %}<p><a href="/ui/system/services">{{ connection.next_step|e }}</a></p>{% endif %}
+  {% endif %}
 {%- endmacro %}
 {% macro theme_toggle(extra_class="") -%}
   <button class="ui-icon-button{% if extra_class %} {{ extra_class }}{% endif %}" type="button" data-theme-toggle aria-label="Change theme" title="Change theme">
@@ -367,8 +402,6 @@
 {%- endmacro %}
 {% macro local_path(value, fallback="/") -%}
   {{- (value if value is string and value.startswith("/") and not value.startswith(("//", "/\\")) else fallback)|e -}}
-{%- endmacro %}
-{% macro actual_as_of(as_of) -%}
 {%- endmacro %}
 {#- The one page header: title and lead left, the primary actions at the right end of the same row. Optional tabs follow the title in the DOM and sit on their own row, so focus runs tabs first, then actions. #}
 {% macro page_heading(title, lead=None, tabs=None) -%}

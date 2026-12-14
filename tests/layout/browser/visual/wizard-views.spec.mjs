@@ -5,14 +5,15 @@
 
 // Visual regression of the setup wizard (DMS-GATE-005, user decision 6): every step, light and dark at
 // 1280 and 375 px. Chromium only; the first-start application of onboarding-flow.mjs runs on a data directory of its own.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test as base } from "../fixtures.mjs";
 import {
-	HEALTH_TIMEOUT_MS, ORIGIN, expectStep, fillIdentity, flow, passProfile, passRecovery, reachSummary, signInAsNewAdministrator, startServer, stopServer, waitUntilServing, wizard,
+	HEALTH_TIMEOUT_MS, ORIGIN, expectStep, fillIdentity, flow, passProfile, passRecovery, passVersion, reachSummary, signInAsNewAdministrator, startServer, stopServer, waitUntilServing, wizard,
 } from "../onboarding-flow.mjs";
-import { animationsSettled } from "../support.mjs";
+import { visit } from "../support.mjs";
+import { scrollContentToEnd, settled } from "./capture-helpers.mjs";
 
 // A refused postmaster login check answers 422 by design when the activation runs.
 const test = base.extend({
@@ -49,11 +50,6 @@ test.afterEach(async ({ page }) => {
 // Footer: version and build hash. Wall-clock stamps and generated names are masked by their data attributes where a step shows them.
 const VOLATILE = (page) => [page.locator(".app-footer"), page.locator("[data-recovery-state], .overview-meta, [data-actual-state-time]")];
 
-async function settled(page) {
-	await page.evaluate(() => document.fonts.ready);
-	await expect.poll(() => page.evaluate(() => [...document.images].every((image) => image.complete))).toBe(true);
-	await animationsSettled(page);
-}
 async function expectView(page, step, theme, width) {
 	await settled(page);
 	await expect(page).toHaveScreenshot([`wizard-${step}-${theme}-${width}.png`], { mask: VOLATILE(page) });
@@ -67,8 +63,8 @@ for (const viewport of VIEWPORTS) {
 			test("every step", async ({ page }) => {
 				const view = (step) => expectView(page, step, theme, viewport.width);
 				await signInAsNewAdministrator(page);
-				await page.goto("/ui/setup");
-				await expectStep(page, "identity");
+				await visit(page, "/ui/setup");
+				await passVersion(page);
 				await view("identity");
 				await fillIdentity(page);
 				await wizard(page).locator('form[aria-label="Mail server identity"] button[type="submit"]').click();
@@ -83,8 +79,18 @@ for (const viewport of VIEWPORTS) {
 				await view("summary");
 			});
 
+			test("identity step scrolled to the end", async ({ page }) => {
+				await signInAsNewAdministrator(page);
+				await visit(page, "/ui/setup");
+				await passVersion(page);
+				await settled(page);
+				await scrollContentToEnd(page);
+				await expectView(page, "identity-end", theme, viewport.width);
+			});
 			test("activation view", async ({ page }) => {
 				await reachSummary(page);
+				// Unscripted, the test server shows no running mail server and the activation ends in "not reachable" (see onboarding_server.py).
+				writeFileSync(path.join(flow.root, "probe.json"), JSON.stringify({ mode: "healthy" }));
 				await page.getByRole("button", { name: "Set up and start the mail server" }).click();
 				await expect(page.locator("[data-activation-panel]")).toBeVisible();
 				await expect(page.locator("[data-activation-done]")).toBeVisible({ timeout: 15_000 });

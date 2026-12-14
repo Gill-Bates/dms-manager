@@ -14,9 +14,9 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.adapters.contract import ServiceObservation, ServiceRole, ServiceState
+from app.runtime.startup_phase import STARTUP
 from app.services.dashboard import (
     REASON_KIND_LABELS,
-    SERVICE_STATUS_MAX_AGE,
     TileView,
     service_status_value,
     settle_tile,
@@ -29,9 +29,12 @@ from app.services.dashboard_overview import (
     TrafficSummary,
     build_overview,
 )
+from app.services.dms_views import ServiceRuntime, _runtime_row
 from app.services.metrics import Delta
 from app.services.read_state import REFRESH_LIMIT
 from app.services.readiness import ReadinessFacts, assess
+from app.services.service_condition import SERVICE_STATUS_MAX_AGE
+from app.services.service_widget import build_service_widget
 from app.services.tiles import HERO_IDS, TILES, TileState
 
 CHECKED_AT = "2026-11-30T12:00:00+00:00"
@@ -170,7 +173,7 @@ def test_the_partial_first_state_is_verification_pending_with_one_action_and_no_
     assert issues["Pending changes"] == "1"
     assert issues["Differences"] == "0"
     mailboxes = card(overview, "mailboxes")
-    assert figures(mailboxes)["Quota monitoring"] == "Unreadable"
+    assert figures(mailboxes)["Quota monitoring"] == "Unknown (unreadable)"
     assert mailboxes.quality is DataQuality.PARTIAL
     assert {gap.code for gap in overview.gaps} == {"services", "traffic", "quota", "spam"}
     assert all(gap.link.href.startswith("/ui/") for gap in overview.gaps)
@@ -201,7 +204,7 @@ def test_only_an_open_imaps_check_never_makes_the_mail_server_healthy():
             state="unknown",
             role=ServiceRole.CORE,
             observation=ServiceObservation.UNAVAILABLE,
-            detail="Not checked yet",
+            detail="No check has run yet",
         ),
     ],
     ids=["not-observable", "unavailable"],
@@ -374,7 +377,7 @@ def test_drift_is_the_action_when_nothing_is_pending():
 def test_drift_that_was_never_checked_is_not_shown_as_zero():
     tiles = tiles_of(drift={"checked": False})
     overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
-    assert figures(card(overview, "open-issues"))["Differences"] == "Not checked yet"
+    assert figures(card(overview, "open-issues"))["Differences"] == "Unknown (not checked yet)"
 
 
 def test_an_unreadable_queue_has_no_numbers_and_an_unknown_card():
@@ -405,6 +408,26 @@ def test_partly_unreadable_quota_never_claims_that_no_mailbox_is_near_its_limit(
     assert "quota" in {gap.code for gap in overview.gaps}
 
 
+def test_a_stale_quota_reading_is_unknown_with_outdated_as_the_reason():
+    rows = [{"address": "a", "level": "ok"}]
+    tiles = tiles_of(**{"quota-usage": {"rows": rows, "stale_since": NOW.isoformat()}})
+    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    mailboxes = card(overview, "mailboxes")
+    assert figures(mailboxes)["Quota monitoring"] == "Unknown (outdated)"
+    assert mailboxes.quality is DataQuality.STALE
+    assert (mailboxes.status, mailboxes.status_text) == ("unknown", "Storage usage is outdated; the last read failed.")
+    assert next(gap.text for gap in overview.gaps if gap.code == "quota") == "Quota usage: Unknown (outdated)"
+
+
+def test_a_stale_mailbox_list_is_never_verified_even_with_a_complete_quota_reading():
+    rows = [{"address": "a", "level": "ok"}]
+    tiles = tiles_of(
+        **{"quota-usage": {"rows": rows}, "mailboxes": {"mailboxes": 1, "domains": 1, "stale_since": NOW.isoformat()}}
+    )
+    overview = build_overview(tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
+    assert card(overview, "mailboxes").quality is DataQuality.STALE
+
+
 def test_a_quota_warning_beside_unreadable_rows_is_counted_but_never_verified():
     rows = [{"address": "a", "level": "warning"}, {"address": "b", "level": "unknown"}]
     overview = build_overview(
@@ -421,7 +444,7 @@ def test_a_quota_warning_beside_unreadable_rows_is_counted_but_never_verified():
     ("kind", "label"),
     [
         ("unavailable", "Unavailable"),
-        ("unreadable", "Unreadable"),
+        ("unreadable", "Unknown (unreadable)"),
         ("not_supported", "Not supported by the current DMS Manager adapter"),
     ],
 )
@@ -479,7 +502,7 @@ def test_healthy_needs_a_completed_verification_and_the_card_agrees_with_the_hea
 
 
 def test_an_activation_waiting_for_the_postmaster_login_is_pending_and_points_to_the_setup_page():
-    facts = replace(OBSERVED, activation="awaiting_external_apply")
+    facts = replace(OBSERVED, activation="starting")
     overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
     assert overview.state is OperatingState.VERIFICATION_PENDING
     assert figures(card(overview, "system"))["Onboarding verification"] == "Pending"
@@ -506,6 +529,23 @@ def test_open_production_items_of_a_fresh_install_are_not_counted_as_failed_issu
     assert "Failed checks" not in figures(issues)
     assert issues.link is None
     assert "2 production readiness items open, not counted here" in issues.facts
+    assert overview.state is OperatingState.HEALTHY
+
+
+def test_a_failed_check_during_an_open_activation_is_verification_pending_not_degraded():
+    facts = replace(OBSERVED, version_confirmed=False, activation="starting")
+    overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
+    assert overview.state is OperatingState.VERIFICATION_PENDING
+
+
+def test_a_failed_check_inside_the_start_up_window_is_not_degraded():
+    facts = replace(OBSERVED, version_confirmed=False)
+    STARTUP.begin()
+    try:
+        overview = build_overview(tiles_of(), assess(facts), simulated=False, times=CheckTimes(CHECKED_AT))
+    finally:
+        STARTUP.end()
+    assert overview.state is not OperatingState.DEGRADED
 
 
 LAST_OK = "2026-11-30T11:00:00+00:00"
@@ -514,7 +554,7 @@ LAST_OK = "2026-11-30T11:00:00+00:00"
 def test_the_system_card_never_shows_a_time_without_a_proven_successful_check():
     overview = build_overview(tiles_of(), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT))
     line = card(overview, "system").lines[2]
-    assert (line.label, line.value, line.as_time) == ("Last successful check", "Never verified", False)
+    assert (line.label, line.value, line.as_time) == ("Last successful check", "Unknown (never verified)", False)
     assert CHECKED_AT not in {item.value for item in card(overview, "system").lines}
 
 
@@ -638,3 +678,92 @@ def test_a_pending_quota_read_is_analyzing_and_a_settled_one_is_never_claimed_co
         tiles_of(**{"quota-usage": settled}), assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT)
     )
     assert figures(card(overview, "mailboxes"))["Quota monitoring"] != "Analyzing"
+
+
+@pytest.mark.parametrize(
+    ("pending", "status"),
+    [(True, "analyzing"), (False, "unavailable")],
+)
+def test_the_mail_flow_statistics_are_analyzing_until_the_first_interval_and_unavailable_after(pending, status):
+    spam = replace(
+        tile(
+            "spam-rate",
+            {"rate": None, "reason": "no valid measurement intervals", "coverage": {"valid": 0, "expected": 24}},
+        ),
+        pending=pending,
+    )
+    tiles = tiles_of(**{"spam-rate": spam})
+    overview = build_overview(
+        tiles, assess(OBSERVED), simulated=False, times=CheckTimes(CHECKED_AT), traffic=TrafficSummary(None, None)
+    )
+    flow = card(overview, "mail-flow")
+    assert flow.status == status
+    assert ("being read" in flow.status_text) is pending
+
+
+def widget_of(*items, pending=False):
+    rows = {row.service: row for row in (_runtime_row(item, NOW, pending) for item in items)}
+    return build_service_widget(list(items), ServiceRuntime(rows))
+
+
+def test_the_services_widget_is_healthy_when_every_checked_service_is_active_and_names_the_unchecked_ones():
+    widget = widget_of(
+        *core(),
+        unobserved("a", ServiceObservation.NOT_OBSERVABLE),
+        unobserved("b", ServiceObservation.NOT_OBSERVABLE),
+        unobserved("c", ServiceObservation.DISABLED),
+    )
+    assert widget.healthy
+    assert widget.problems == ()
+    assert widget.caption == "3 checked · 2 not observable · 1 disabled"
+
+
+def test_an_inactive_service_is_listed_and_the_healthy_ones_are_not():
+    widget = widget_of(*core(imap="inactive"))
+    assert not widget.healthy
+    assert [(p.service, p.badge) for p in widget.problems] == [("imap", "inactive")]
+
+
+def test_a_service_with_an_intended_check_but_no_answer_is_listed_as_unknown():
+    missing = ServiceState(
+        service="rspamd",
+        state="unknown",
+        role=ServiceRole.MONITORED,
+        observation=ServiceObservation.UNAVAILABLE,
+        detail="The probe timed out",
+    )
+    widget = widget_of(*core(), missing)
+    assert [(p.service, p.badge) for p in widget.problems] == [("rspamd", "unknown")]
+    assert "The probe timed out" in widget.problems[0].reason
+    assert widget.checked == len(core())
+
+
+def test_an_outdated_check_is_listed_as_unknown_with_the_age_reason():
+    widget = widget_of(*core(at=OUTDATED))
+    assert {p.badge for p in widget.problems} == {"unknown"}
+    assert "older than" in widget.problems[0].reason
+
+
+def test_problems_are_sorted_core_first_then_monitored_then_other_and_by_name_inside_a_role():
+    items = [
+        checked("zeta", "inactive", role=ServiceRole.OTHER),
+        checked("rspamd", "inactive", role=ServiceRole.MONITORED),
+        checked("smtp", "inactive"),
+        checked("alpha", "inactive", role=ServiceRole.OTHER),
+        checked("imap", "inactive"),
+    ]
+    assert [p.service for p in widget_of(*items).problems] == ["imap", "smtp", "rspamd", "alpha", "zeta"]
+
+
+def test_only_unobservable_and_disabled_services_are_neither_listed_nor_healthy():
+    widget = widget_of(unobserved("a", ServiceObservation.NOT_OBSERVABLE), unobserved("b", ServiceObservation.DISABLED))
+    assert widget.problems == ()
+    assert not widget.healthy
+    assert widget.caption == "0 checked · 1 not observable · 1 disabled"
+
+
+def test_a_service_read_without_rows_is_not_readable_and_never_healthy():
+    widget = build_service_widget([], ServiceRuntime({}, "The service check failed: timeout"))
+    assert not widget.readable
+    assert not widget.healthy
+    assert widget.reason == "The service check failed: timeout"

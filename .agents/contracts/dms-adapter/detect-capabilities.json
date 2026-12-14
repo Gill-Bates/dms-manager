@@ -48,7 +48,6 @@
           "log_access",
           "config_state_read",
           "config_change_detection",
-          "deployment_export",
           "deployment_state_read",
           "start_settings"
         ],

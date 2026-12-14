@@ -23,20 +23,19 @@ from app.api.v1.deps import ActorDep, MailServerDep, ServicesDep, mark_simulated
 from app.api.v1.models import (
     ConfirmationBody,
     EditChange,
-    ExternalApplyBody,
     SettingStatusView,
     StageChange,
     StagePassword,
 )
-from app.apply.model import ApplyConfirmation, AwaitingView, OperatorStep
+from app.apply.model import ApplyConfirmation
+from app.middleware.route_limit import RATE_LIMIT_DEFAULT, RATE_LIMIT_HEAVY, rate_limit
 from app.services.staging import (
-    PERMISSION_APPLY,
-    STATUS_SUCCEEDED,
     ChangeItemView,
     ChangeSetView,
     ConflictView,
     DependencyView,
     DiffEntry,
+    RecheckResult,
 )
 from app.services.start_adoption import SettingStatesView, parse_wire_value
 from app.settings.registry import SettingsRegistry, UnknownSettingError
@@ -111,7 +110,11 @@ def discard_change(change_set_id: int, item_id: int, services: ServicesDep, acto
     services.staging.discard_change(actor, change_set_id, item_id)
 
 
-@router.delete("/change-sets/{change_set_id}", summary="Discard a whole Change_Set")
+@router.delete(
+    "/change-sets/{change_set_id}",
+    dependencies=[Depends(rate_limit(RATE_LIMIT_DEFAULT))],
+    summary="Discard a whole Change_Set",
+)
 def discard(change_set_id: int, services: ServicesDep, actor: ActorDep) -> ChangeSetView:
     """The Change_Set becomes "discarded"; DMS and the Desired_State stay as they are."""
     return public.change_set(services.staging.registry, services.staging.discard_change_set(actor, change_set_id))
@@ -134,10 +137,25 @@ def conflicts(change_set_id: int, services: ServicesDep, actor: ActorDep) -> lis
     return services.staging.conflicts(actor, change_set_id)
 
 
-@router.post("/change-sets/{change_set_id}/rebase", summary="Rebase onto the latest revision")
+@router.post(
+    "/change-sets/{change_set_id}/rebase",
+    dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))],
+    summary="Rebase onto the latest revision",
+)
 def rebase(change_set_id: int, services: ServicesDep, actor: ActorDep) -> ChangeSetView:
     """Move the Change_Set to the latest Desired_State revision after the conflict was resolved."""
     return public.change_set(services.staging.registry, services.staging.rebase_change_set(actor, change_set_id))
+
+
+@router.post(
+    "/change-sets/{change_set_id}/recheck",
+    dependencies=[Depends(mark_simulated), Depends(rate_limit(RATE_LIMIT_HEAVY))],
+    summary="Check a Change_Set again",
+)
+def recheck(change_set_id: int, services: ServicesDep, actor: ActorDep) -> RecheckResult:
+    """Re-validate an open Change_Set against the real state; it never applies and needs a connected DMS."""
+    result = services.staging.recheck_change_set(actor, change_set_id)
+    return result.model_copy(update={"change_set": public.change_set(services.staging.registry, result.change_set)})
 
 
 @router.get("/settings/status", summary="Availability of every managed setting")
@@ -175,47 +193,13 @@ def review(change_set_id: int, services: ServicesDep, actor: ActorDep) -> public
 
 @router.post(
     "/change-sets/{change_set_id}/apply",
-    dependencies=[Depends(mark_simulated)],
+    dependencies=[Depends(mark_simulated), Depends(rate_limit(RATE_LIMIT_HEAVY))],
     summary="Confirm and apply a Change_Set",
 )
 def apply(
     change_set_id: int, body: ConfirmationBody, services: ServicesDep, actor: ActorDep
 ) -> public.PublicApplyOutcome:
-    """The confirmation names the content digest, base revision and plan of the review; a difference voids it.
-
-    After a verified apply the answer lists the operator steps; the manager shows them and never runs them.
-    """
+    """The confirmation names the content digest, base revision and plan of the review; a difference voids it."""
     confirmation = ApplyConfirmation(**body.model_dump())
     outcome = services.engine.apply(actor, change_set_id, confirmation)
-    return public.outcome(outcome, _operator_steps(services, actor, outcome.status, change_set_id))
-
-
-def _operator_steps(services: ServicesDep, actor: ActorDep, status: str, change_set_id: int) -> list[OperatorStep]:
-    if status != STATUS_SUCCEEDED:
-        return []
-    plan = services.engine.history_of(actor, change_set_id).plan
-    return [] if plan is None else list(plan.operator_steps)
-
-
-@router.get(
-    "/change-sets/{change_set_id}/awaiting",
-    dependencies=[Depends(mark_simulated)],
-    summary="State of a Change_Set that waits for an external apply",
-)
-def awaiting(change_set_id: int, services: ServicesDep, actor: ActorDep) -> AwaitingView:
-    """Shows the wait, drift outside the export and whether the running state matches; the status stays."""
-    services.auth.require(actor, PERMISSION_APPLY)
-    return services.engine.awaiting_view(change_set_id)
-
-
-@router.post(
-    "/change-sets/{change_set_id}/external-apply/verify",
-    dependencies=[Depends(mark_simulated)],
-    summary="Verify an exported change against the running state",
-)
-def verify_external(
-    change_set_id: int, body: ExternalApplyBody, services: ServicesDep, actor: ActorDep
-) -> public.PublicApplyOutcome:
-    """A match completes the Change_Set; a mismatch changes its status only when the export was reported as applied."""
-    outcome = services.engine.verify_external_apply(change_set_id, actor=actor, reported_applied=body.reported_applied)
-    return public.outcome(outcome, [])
+    return public.outcome(outcome)

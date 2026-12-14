@@ -22,7 +22,6 @@ from app.apply.model import (
 )
 from app.services.staging import (
     STATUS_APPLYING,
-    STATUS_AWAITING_EXTERNAL,
     STATUS_CONFLICTED,
     STATUS_DISCARDED,
     STATUS_FAILED,
@@ -101,15 +100,13 @@ def _operation_state(steps: Sequence[StepOutcome], *, running: bool) -> str:
 def describe_run(change_set: ChangeSetView, history: ApplyHistory) -> SetResult:
     """Map the journaled steps of the last run onto the business changes of the set."""
     running = change_set.status == STATUS_APPLYING
-    # The preflight keeps container-recreate changes in a set of their own, so nothing in it is effective yet.
-    waiting = change_set.status == STATUS_AWAITING_EXTERNAL
     steps = {step.index: step for step in history.steps}
     plan_steps = history.plan.steps if history.plan is not None else []
     operations = []
     for operation in group_changes(change_set.items):
         keys = {item.logical_key for item in operation.items}
         touching = [steps[step.index] for step in plan_steps if keys & set(step.logical_keys) and step.index in steps]
-        status = "awaiting_external_apply" if waiting else _operation_state(touching, running=running)
+        status = _operation_state(touching, running=running)
         operations.append(OperationResult(operation.title, status))
     return SetResult(
         change_set=change_set,

@@ -5,7 +5,7 @@
 
 // Keyboard operation of the Logs view: category links, search and pagination replace the view through HTMX and must
 // keep the keyboard focus on the matching control (or the result summary) and announce the new result.
-import { REFUSED_STREAM_CONSOLE, expect, test } from "./fixtures.mjs";
+import { expect, test } from "./fixtures.mjs";
 import { CONTROL_URL, resetTheme, setTheme } from "./support.mjs";
 // The spec changes the simulated log lines; each test starts from the server baseline.
 test.use({ pristine: true });
@@ -82,10 +82,8 @@ for (const theme of ["light", "dark"]) {
 	});
 }
 
-// Live tail. `/external/logs?style=events` seeds Dovecot lines: line n has the time 18:00:00 + n seconds and the kind
-// success (n % 3 = 0), warning (1) or info (2); growing the count appends exactly the lines n >= old count.
-// The server tails files that only grow, so each category below is only ever seeded with growing counts: a
-// shrinking list inside one 2 s tail tick is not a log file behaviour and would lose lines.
+// Live tail. `/external/logs?style=events` seeds Dovecot lines: line n has time 18:00:00 + n seconds and kind success (n % 3 = 0), warning (1) or info (2); growing the count appends the lines n >= old count.
+// Categories are only seeded with growing counts: a shrinking list inside one 2 s tail tick is no log file behaviour and would lose lines.
 const STATE = "[data-logs-state]";
 const SHOW = "[data-logs-show]";
 const TAIL_PATH = "/ui/logs/tail";
@@ -189,13 +187,17 @@ test("a newer filter request replaces a slower older one", async ({ page, reques
 		// The held request was aborted by the newer one, so it is already handled.
 		await route.continue().catch(() => {});
 	});
-	const older = page.waitForRequest((item) => item.url().includes("q=user1"));
-	await page.locator(SEARCH()).fill("user1");
-	const oldRequest = await older;
-	await page.locator(SEARCH()).fill("user22@");
-	await expect(rows(page)).toHaveCount(1);
-	release();
-	await page.unroute("**/ui/logs?*");
+	let oldRequest;
+	try {
+		const older = page.waitForRequest((item) => item.url().includes("q=user1"));
+		await page.locator(SEARCH()).fill("user1");
+		oldRequest = await older;
+		await page.locator(SEARCH()).fill("user22@");
+		await expect(rows(page)).toHaveCount(1);
+	} finally {
+		release();
+		await page.unroute("**/ui/logs?*");
+	}
 	const problems = diagnostics.drain();
 	const expectedFailure = `request failed: GET ${oldRequest.url()}`;
 	const abort = problems.find((problem) => problem.startsWith(expectedFailure));
@@ -258,7 +260,9 @@ test("opening an event shows its details and pauses the list until Show is used"
 	const opened = row(page, 5);
 	await opened.locator("summary").click();
 	await expect(opened.locator(".log-title")).toHaveText("Login aborted");
-	await expect(opened.locator(".log-detail")).toHaveText("imap-login · No authentication attempted");
+	await expect(opened.locator("dl.log-facts dt", { hasText: "Detail" })).toHaveCount(1);
+	await expect(opened.locator("dl.log-facts")).toContainText("imap-login · No authentication attempted");
+	await expect(opened.locator(".log-detail")).toHaveCount(0);
 	await expect(opened.locator("pre.log-lines")).toContainText("Login aborted: Logged out (no auth attempts in 0 secs): user=<user5@example.org>");
 	await expect(opened.locator("dl.log-facts")).toContainText("9ca7caa6420a");
 	await expect(page.locator(STATE)).toHaveText("Paused");
@@ -353,7 +357,7 @@ test("a failed tail fetch shows Update failed as text and the next success retur
 	expect(problems).toContainEqual(expect.stringMatching(/^http 500: GET \S+\/ui\/logs\/tail\?/));
 	expect(problems.every((problem) => /^http 500: GET \S+\/ui\/logs\/tail\?/.test(problem))).toBe(true);
 });
-test("a lost stream shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, diagnostics, allow, browserName }) => {
+test("a stream that ends shows Reconnecting, requests nothing meanwhile and catches up without duplicates", async ({ page, request, diagnostics }) => {
 	const tails = tailRequests(page);
 	await openLive(page, request, "smtp", 21);
 	await settle(page, request, "smtp", 22);
@@ -361,10 +365,10 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	let attempts = 0;
 	await page.route("**/ui/events", (route) => {
 		attempts += 1;
-		return route.fulfill({ status: 503, body: "unavailable" });
+		return route.fulfill({ status: 200, contentType: "text/event-stream", body: "" });
 	});
-	const refusedStream = browserName === "firefox" ? allow.console(REFUSED_STREAM_CONSOLE, "/ui/events") : null;
 	// A persisted pagehide closes the stream as a cache entry does; the lines below arrive while no stream is open.
+	// An ended 200 event stream, not an HTTP 503 (covered in diagnostics.spec.mjs): engines differ in how they report a refused stream.
 	await transition(page, "pagehide", true);
 	await seedEvents(request, "smtp", 25);
 	await transition(page, "pageshow", true);
@@ -374,7 +378,6 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	await expect(rows(page)).toHaveCount(22);
 	await page.unroute("**/ui/events");
 	await expect(page.locator(STATE)).toHaveText("Live");
-	refusedStream?.end();
 	await expect(row(page, 24)).toBeVisible();
 	await expect(rows(page)).toHaveCount(25);
 	for (const added of [22, 23, 24]) await expect(row(page, added)).toHaveCount(1);
@@ -382,9 +385,7 @@ test("a lost stream shows Reconnecting, requests nothing meanwhile and catches u
 	const eventUrl = new URL("/ui/events", page.url()).href;
 	const abort = problems.find((problem) => problem.startsWith(`request failed: GET ${eventUrl} `));
 	if (abort) expect(abort).toMatch(BROWSER_ABORT);
-	const responses = problems.filter((problem) => /^http 503: GET \S+\/ui\/events$/.test(problem));
-	expect(responses.length).toBeGreaterThanOrEqual(2);
-	expect(problems).toHaveLength(responses.length + Number(Boolean(abort)));
+	expect(problems).toHaveLength(Number(Boolean(abort)));
 });
 
 test("a connected page sends no request of its own while timers run", async ({ page, request }) => {
@@ -403,6 +404,86 @@ test("a connected page sends no request of its own while timers run", async ({ p
 	await expect(page.locator(STATE)).toHaveText("Live");
 });
 
+
+// Collapsed rows: one line (measured about 32 px) above 48rem, the client address shown once, long values cut by an ellipsis.
+const LONG_IPV6 = "2001:0db8:85a3:0000:0000:8a2e:0370:7334:aaaa:bbbb:cccc:dddd";
+const LONG_TITLE = "Authentication failed because the remote client closed the connection before the SASL exchange could finish";
+const summaryOf = (page, number) => row(page, number).locator("summary");
+const summaryBox = (summary) => summary.evaluate((node) => {
+	const { height, width } = node.getBoundingClientRect();
+	return { height, width };
+});
+// The seed has no IPv6 or long-title line, so the first row is rewritten in the page; this proves the CSS, not the server rendering.
+const stretchRow = (summary) => summary.evaluate((node, [client, title]) => {
+	node.querySelector(".log-client").textContent = client;
+	node.querySelector(".log-title").textContent = title;
+}, [LONG_IPV6, LONG_TITLE]);
+const overflowOf = (page) => page.evaluate(() => ({
+	page: document.documentElement.scrollWidth - document.documentElement.clientWidth,
+	wide: [...document.querySelectorAll("[data-logs-view] *")].filter((node) => node.getBoundingClientRect().right > document.documentElement.clientWidth + 1).length,
+}));
+test("a collapsed row is one line of 30 to 44 px with the client address shown once", async ({ page, request }) => {
+	await openLive(page, request, "imap", 6);
+	for (const number of [3, 4, 5]) {
+		const summary = summaryOf(page, number);
+		const box = await summaryBox(summary);
+		expect(box.height).toBeGreaterThanOrEqual(30);
+		expect(box.height).toBeLessThanOrEqual(44);
+		await expect(summary.locator(".log-client")).toHaveText(`192.0.2.${number}`);
+		expect((await summary.innerText()).split(`192.0.2.${number}`)).toHaveLength(2);
+		await expect(summary.locator(".ip-enrichment-meta")).toHaveCount(0);
+	}
+	await expect(page.locator("[data-logs-list] .log-row-info > details > .log-summary")).not.toHaveCount(0);
+	await expect(page.locator("[data-logs-view] .card-header, [data-logs-view] .ui-card-header")).toHaveCount(0);
+});
+test("an opened row shows the country and the ASN of its client once", async ({ page, request }) => {
+	await page.route("**/ui/ip-enrichment", (route) => route.fulfill({ json: { data: { "192.0.2.5": { global: true, country: "DE", asn: 3320, provider: "Example Net" } } } }));
+	await openLive(page, request, "imap", 6);
+	const details = row(page, 5).locator("details");
+	await summaryOf(page, 5).click();
+	await expect(details).toHaveJSProperty("open", true);
+	const fact = details.locator(".log-facts dd:has([data-ip-enrichment])");
+	await expect(fact.locator(".ip-enrichment-meta")).toHaveCount(1);
+	await expect(fact.locator(".ip-enrichment-meta")).toContainText("AS3320 · Example Net");
+	const text = await fact.innerText();
+	expect(text.match(/192\.0\.2\.5/g)).toHaveLength(1);
+	expect(text.match(/AS3320/g)).toHaveLength(1);
+});
+test("the widest status word fits its column and a long client and title stay on one line", async ({ page, request }) => {
+	await openLive(page, request, "imap", 6);
+	const summary = summaryOf(page, 5);
+	const badge = summary.locator(".log-badge .ui-status");
+	await expect(badge).toHaveText("Information");
+	const fit = await badge.evaluate((node) => ({ clipped: node.scrollWidth > node.clientWidth, width: node.getBoundingClientRect().width, column: parseFloat(getComputedStyle(document.documentElement).fontSize) * 7 }));
+	expect(fit.clipped).toBe(false);
+	expect(fit.width).toBeLessThanOrEqual(fit.column);
+	await stretchRow(summary);
+	const box = await summaryBox(summary);
+	expect(box.height).toBeLessThanOrEqual(44);
+	for (const part of [".log-client", ".log-title"]) {
+		const cut = await summary.locator(part).evaluate((node) => ({ clipped: node.scrollWidth > node.clientWidth, style: getComputedStyle(node).textOverflow }));
+		expect(cut, part).toEqual({ clipped: true, style: "ellipsis" });
+	}
+	expect(await overflowOf(page)).toEqual({ page: 0, wide: 0 });
+});
+for (const theme of ["light", "dark"]) {
+	for (const width of [320, 375, 1280]) {
+		for (const text of ["100%", "200%"]) {
+			test(`log rows stay inside the viewport at ${width} px in the ${theme} theme with ${text} text`, async ({ page, request }) => {
+				await page.setViewportSize({ width, height: 900 });
+				await openLive(page, request, "imap", 6);
+				await setTheme(page, theme);
+				await stretchRow(summaryOf(page, 5));
+				const wide = width > 768;
+				await expect(summaryOf(page, 5).locator(".log-client")).toBeVisible({ visible: wide });
+				await page.evaluate((size) => { document.documentElement.style.fontSize = size; }, text);
+				expect(await overflowOf(page)).toEqual({ page: 0, wide: 0 });
+				if (!wide) await expect(summaryOf(page, 5).locator(".log-title")).toHaveText(LONG_TITLE);
+				await resetTheme(page);
+			});
+		}
+	}
+}
 test.describe("on a phone", () => {
 	test.use({ viewport: { width: 375, height: 812 } });
 	test("the live list fits the viewport, scrolls only in the page and shows state and type as text", async ({ page, request }) => {
