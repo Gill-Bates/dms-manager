@@ -120,7 +120,8 @@ def test_wizard_report_keeps_running_and_production_ready_apart():
 def test_the_dashboard_core_checks_are_a_separate_result_from_the_onboarding_items():
     wizard = _load("wizard")
     page = (
-        '<article data-overview-state="partially_verified"><p>Core checks: 2 of 3 confirmed · Simulated data</p></article>'
+        '<article data-overview-state="partially_verified">'
+        "<p>Core checks: 2 of 3 confirmed · Simulated data</p></article>"
     )
     assert wizard.parse_core_checks(page) == ("2 of 3 confirmed", "partially_verified")
     assert wizard.parse_core_checks("<p>nothing</p>") == (None, None)
