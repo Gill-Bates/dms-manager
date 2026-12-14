@@ -110,9 +110,10 @@ test("the services view lists every switch with its access and the queue page re
 	await expect(imap).toContainText(/Fixed\s+IMAP stays active/);
 	await expect(await openServiceDetails(page, "pop3")).toContainText("Not supported");
 	// Only the changeable services carry a switch; every other row names why it has none.
-	await expect(page.getByRole("switch")).toHaveCount(2);
+	await expect(page.getByRole("switch")).toHaveCount(3);
 	await expect(clamav.getByRole("switch", { name: "Enable ClamAV" })).toBeVisible();
 	await expect(serviceRow(page, "postgrey").getByRole("switch", { name: "Enable Postgrey" })).toBeVisible();
+	await expect(page.getByRole("switch", { name: "Enable SRS (sender rewriting)" })).toBeVisible();
 	await expect(imap.getByRole("switch")).toHaveCount(0);
 	await expect(imap.getByRole("link")).toHaveCount(0);
 	await expect(page.getByRole("link", { name: "Change on Anti-Spam" })).toHaveCount(0);
