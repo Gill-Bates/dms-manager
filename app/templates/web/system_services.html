@@ -33,7 +33,7 @@
             <details class="ui-disclosure">
               <summary>Details</summary>
               <ul class="list-unstyled">
-                <li><strong>Check:</strong> {% if live.cause %}{{ live.cause|e }}{% else %}Current and confirmed.{% endif %}</li>
+                <li><strong>Check:</strong> {% if live.cause %}{{ live.cause|e }}{% elif live.checked_at is none %}No current check.{% else %}Current and confirmed.{% endif %}</li>
                 {% if entry %}
                 <li><strong>Written:</strong>
                   {% if entry.written.state.value == "known" %}{{ ui.status_badge("enabled" if entry.written.value else "disabled") }}
@@ -44,7 +44,7 @@
                 <li><strong>Access:</strong>
                   {% if entry.access.value == "fixed" and not entry.reason %}Fixed by the setup{% else %}{{ access_labels.get(entry.access.value, "")|e }}{% endif %}
                   {% if entry.reason %}<small class="text-muted">{{ entry.reason|e }}</small>{% endif %}
-                  {% if entry.access.value == "changeable" and access.stage %}<br><a href="/ui/antispam">Change on Anti-Spam</a>{% endif %}
+                  {% if entry.access.value == "changeable" and access.stage %}<br><a href="/ui/antispam#antispam-filtering">Change on Anti-Spam</a>{% endif %}
                 </li>
                 {% if entry.staged is not none %}<li><strong>Staged:</strong> {{ ui.status_badge("staged") }}</li>{% endif %}
                 {% if entry.conflicting %}<li><a href="/ui/changes">{{ conflict_label|e }}: open changes disagree</a></li>{% endif %}

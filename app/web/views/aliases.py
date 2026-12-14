@@ -71,9 +71,11 @@ def _key(kind: str, source: str) -> str:
 def _context(ctx: Ctx) -> dict[str, Any]:
     connection = ctx.services.dms_connection()
     view, problem = None, None
+    domains, domain_problem = [], None
     if connection.connected:
         view, problem = read_view(lambda: ctx.services.views.aliases(ctx.actor), ctx.services.dms_connection)
         problem = connected_read_error(problem)
+        domains, domain_problem = domain_options(ctx)
     staged = open_items(ctx)
     rows = []
     for alias in [] if view is None else sorted(view.data, key=lambda a: (a.kind.value, a.source)):
@@ -87,7 +89,14 @@ def _context(ctx: Ctx) -> dict[str, Any]:
                 "targets_staged": item.new_value if item is not None and item.new_value else None,
             }
         )
-    return {"connection": connection, "rows": rows, "problem": problem, "status": None if view is None else view.status}
+    return {
+        "connection": connection,
+        "rows": rows,
+        "problem": problem,
+        "status": None if view is None else view.status,
+        "domains": domains,
+        "domain_problem": domain_problem,
+    }
 
 
 @router.get("/aliases")

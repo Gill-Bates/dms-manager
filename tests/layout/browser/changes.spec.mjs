@@ -342,7 +342,7 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 		await expect(toggle).toHaveAttribute("aria-expanded", "false");
 		await expect(detail).toBeHidden();
 	});
-	await test.step("the history stays readable on a narrow viewport in both themes", async () => {
+	await test.step("the history never scrolls sideways on a narrow viewport, collapsed or opened, in both themes", async () => {
 		await page.setViewportSize({ width: 375, height: 812 });
 		try {
 			for (const theme of ["light", "dark"]) {
@@ -361,8 +361,6 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 					expect(await historyOverflow(page), `Recent changes scrolls sideways (375 px, ${theme}, opened: ${opened})`).toBeLessThanOrEqual(1);
 				}
 				expect(await overflowsHorizontally(page), `Changes view overflows the page (375 px, ${theme})`).toBe(false);
-				const times = await page.locator("#changes-history").evaluate((panel) => [...panel.querySelectorAll("tbody tr:not(.ui-row-detail) td:first-child time")].every((time) => time.getClientRects().length === 1));
-				expect(times).toBe(true);
 				const issues = await layoutIssues(page, { label: `Changes result (375 px, ${theme})` });
 				expect(issues.lines, issues.lines.join("\n")).toEqual([]);
 			}

@@ -102,10 +102,12 @@ def _usage_cells(tile: TileView | None, addresses: list[str]) -> dict[str, dict[
 def _context(ctx: Ctx) -> dict[str, Any]:
     connection = ctx.services.dms_connection()
     view, problem, quota_tile = None, None, None
+    domains, domain_problem = [], None
     if connection.connected:
         view, problem = read_view(lambda: ctx.services.views.mailboxes(ctx.actor), ctx.services.dms_connection)
         problem = connected_read_error(problem)
         quota_tile = _quota_tile(ctx)
+        domains, domain_problem = domain_options(ctx)
     staged = open_items(ctx)
     boxes = [] if view is None else sorted(view.data, key=lambda box: box.address)
     usage = _usage_cells(quota_tile, [box.address for box in boxes])
@@ -139,6 +141,8 @@ def _context(ctx: Ctx) -> dict[str, Any]:
         "problem": problem,
         "status": None if view is None else view.status,
         "quota_tile": quota_tile,
+        "domains": domains,
+        "domain_problem": domain_problem,
         "min_password": PasswordPolicy.min_length,
     }
 

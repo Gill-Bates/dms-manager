@@ -9,7 +9,7 @@
   {% elif domain_problem %}
     {{ ui.unsupported("Domain list", domain_problem, "unavailable") }}
   {% elif not domains %}
-    <p>No managed domain is available. See <a href="/ui/domains">Domains</a>.</p>
+    <p>No managed domain is available. <a class="ui-button ui-button-primary" href="/ui/domains">Create a domain first</a></p>
   {% else %}
   <form class="form-panel alias-form" id="alias-create" aria-label="Create alias"
         hx-post="/ui/aliases/set" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type=submit]">

@@ -38,6 +38,7 @@
       </div>
       {% else %}
       <div class="queue-state-{{ shown }}" data-queue-state="{{ shown }}" data-queue-reading="{{ queue.state.value }}" data-queue-stale="{{ 'true' if queue.stale else 'false' }}">
+        {% if queue.simulated %}<p class="queue-badge" data-queue-simulated><span class="ui-status ui-status-info"><span>Simulated data</span></span></p>{% endif %}
         {% if shown != "zero" %}
         <p class="queue-badge" id="queue-state-badge" data-queue-badge>
           {% if shown == "known" %}{{ ui.tag("Messages waiting", "warning") }}

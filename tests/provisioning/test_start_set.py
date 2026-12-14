@@ -17,6 +17,7 @@ from hypothesis import strategies as st
 
 from app.adapters.registry import start_settings_for
 from app.adapters.simulated import STARTING_PROPOSAL_ENV
+from app.adapters.v17.start_operations import read_start_text
 from app.adapters.v17.start_set import (
     ALLOWED_VARIABLES,
     FIXED_SERVICE_VARIABLES,
@@ -661,3 +662,15 @@ def test_only_clamav_and_postgrey_are_managed_service_switches_and_the_rest_is_r
     assert render_managed_values({"services.postgrey.enabled": RESET}) == [("start/ENABLE_POSTGREY", None)]
     with pytest.raises(StartValueError, match="fixed by the setup"):
         render_managed_values({"services.rspamd.enabled": True})
+
+
+def test_fixed_service_defaults_follow_dms_and_the_profile_still_writes_off() -> None:
+    on = {"amavis": "ENABLE_AMAVIS", "opendkim": "ENABLE_OPENDKIM", "opendmarc": "ENABLE_OPENDMARC"}
+    on["policyd_spf"] = "ENABLE_POLICYD_SPF"
+    for service, name in on.items():
+        variable = FIXED_SERVICE_VARIABLES[f"services.{service}.enabled"]
+        assert (variable.name, variable.dms_default) == (name, "1")
+        assert STARTING_PROPOSAL_ENV[name] == "0"
+        assert read_start_text(variable.logical_key, variable, None).state == "unknown"
+    others = {v.dms_default for v in FIXED_SERVICE_VARIABLES.values() if v.name not in on.values()}
+    assert others == {"0"}

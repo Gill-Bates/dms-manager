@@ -5,7 +5,8 @@
   {% set mailbox_tabs = [("mailbox-list", "Mailboxes", "mail")] %}
   {% if quota_tile or not connection.connected %}{% set mailbox_tabs = mailbox_tabs + [("quota", "Quota monitoring", "data_usage")] %}{% endif %}
   {% call ui.page_heading("Mailboxes", "Mailboxes, quotas and passwords. Changes are staged and take effect only after review and apply.", tabs=ui.tabs("mailbox-tabs", "Mailbox management", mailbox_tabs)) %}
-    {% if access.stage and connection.connected %}{{ ui.link_button("Create mailbox", "/ui/mailboxes/new", kind="primary", data_ui_tab_owner="mailbox-list-tab") }}
+    {% if access.stage and connection.connected and domain_problem is none %}{{ ui.link_button("Create mailbox", "/ui/mailboxes/new", kind="primary", data_ui_tab_owner="mailbox-list-tab") if domains else ui.link_button("Create a domain first", "/ui/domains", kind="primary") }}
+    {% elif access.stage and connection.connected %}{{ ui.button("Create mailbox", kind="primary", disabled=True, aria_describedby="mailboxes-domain-notice") }}
     {% elif access.stage %}{{ ui.button("Create mailbox", kind="primary", disabled=True, aria_describedby="mailboxes-connection-notice") }}{% endif %}
   {% endcall %}
   <div class="tab-content ui-tab-content">
@@ -49,6 +50,7 @@
   {% endcall %}
   {% endif %}
   </div>
+  {% if access.stage and connection.connected and domain_problem %}<p id="mailboxes-domain-notice" class="text-muted">The domain list is unavailable: {{ domain_problem|e }} <a href="/ui/domains">Open Domains</a>.</p>{% endif %}
 
   {% if access.stage and connection.connected %}
   {% call ui.dialog("quota-dialog", "Change quota", intent="form", size="compact") %}

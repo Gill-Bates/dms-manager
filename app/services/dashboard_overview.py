@@ -315,16 +315,17 @@ def _system_card(
             tuple(lines),
             _SERVICES,
             details,
-            summary="Core checks are being read" + (" · Sample data" if simulated else ""),
+            summary="Core checks are being read" + (" · Simulated data" if simulated else ""),
             status=BADGE_KEY_PENDING,
             status_text=SERVICES_PENDING_NOTE,
         )
     core = lines[1].value if lines[1].value is not None else "Unknown"
-    summary = f"Core checks: {core}" + (" · Sample data" if simulated else "")
+    summary = f"Core checks: {core}" + (" · Simulated data" if simulated else "")
     return Card("system", "System status", quality, tuple(lines), _SERVICES, details, summary=summary)
 
 
 def _flow_card(tiles: Mapping[str, TileView], traffic: TrafficSummary | None) -> Card:
+    queue_tile = tiles.get("queue")
     queue = _allowed_value(tiles, "queue")
     total = None if queue is None else queue.get("total")
     stale = queue is not None and queue.get("state") == "stale"
@@ -360,6 +361,8 @@ def _flow_card(tiles: Mapping[str, TileView], traffic: TrafficSummary | None) ->
     status, status_text = _statistics_note(tiles, traffic)
     if not status and measured:
         status_text = f"Last 24 h: {lines[-1].value}"
+    if queue_tile is not None and queue_tile.simulated:
+        summary += " · Simulated data"
     return Card(
         "mail-flow",
         "Mail flow",
@@ -563,9 +566,7 @@ def _mailbox_card(tiles: Mapping[str, TileView]) -> Card:
             Line("Domains", None if value is None else str(value["domains"])),
             Line("Quota monitoring", quota_text, Link("Open quota details", "/ui/mailboxes#quota")),
         ),
-        Link("Open quota details", "/ui/mailboxes#quota")
-        if status != "verified"
-        else Link("Open mailboxes", "/ui/mailboxes"),
+        Link("Open mailboxes", "/ui/mailboxes"),
         summary=summary,
         status=status,
         status_text=status_text,

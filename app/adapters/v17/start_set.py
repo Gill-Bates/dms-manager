@@ -387,10 +387,16 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
 START_VARIABLE_BY_KEY: dict[str, StartVariable] = {v.logical_key: v for v in MANAGED_START_VARIABLES.values()}
 PROFILE_FIXED_VARIABLES = frozenset(STARTING_PROPOSAL_ENV) - MANAGED_START_VARIABLES.keys()
 # Service switches the wizard fixes: read for display and dependencies, never written (Property 4). The DMS
-# default is the one DMS applies to a missing variable, not the registry default of the starting profile.
+# default is what DMS applies to a missing variable (1 for these four), not the starting profile's 0.
+_DMS_DEFAULT_ON = frozenset({"ENABLE_AMAVIS", "ENABLE_OPENDKIM", "ENABLE_OPENDMARC", "ENABLE_POLICYD_SPF"})
 FIXED_SERVICE_VARIABLES: dict[str, StartVariable] = {
     f"services.{service}.enabled": StartVariable(
-        f"services.{service}.enabled", name, _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
+        f"services.{service}.enabled",
+        name,
+        _encode_switch,
+        _decode_switch,
+        _SWITCH_CHARSET,
+        "1" if name in _DMS_DEFAULT_ON else "0",
     )
     for service, name in SERVICE_ENV.items()
     if name in PROFILE_FIXED_VARIABLES

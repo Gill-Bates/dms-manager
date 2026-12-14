@@ -11,7 +11,7 @@
 
 	const state = () => target.querySelector("[data-queue-state]")?.dataset.queueState ?? "unavailable";
 	const summary = () =>
-		(state() === "zero" ? "Queue empty." : null) ||
+		(state() === "zero" ? `${target.querySelector("[data-queue-simulated]") ? "Simulated data: " : ""}Queue empty.` : null) ||
 		target.querySelector("[data-queue-badge], .unsupported-panel p")?.textContent.replace(/\s+/g, " ").trim() || "Queue status unavailable.";
 	let lastState = state();
 	announcement.textContent = summary();

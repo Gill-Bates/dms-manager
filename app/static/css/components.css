@@ -950,6 +950,13 @@
   #changes-history .ui-table-compact :is(th, td):nth-child(2) {
     display: none;
   }
+  /* The timestamp may break after the date so the row fits a phone without sideways scrolling. */
+  #changes-history .ui-table-compact :is(th, td) {
+    padding-inline: var(--space-2);
+  }
+  #changes-history .ui-table-compact td:first-child {
+    white-space: normal;
+  }
 }
 /* A detail row spans the table, wraps normally and never widens it. */
 .ui-table.ui-table-compact .ui-row-detail > td {

@@ -2,7 +2,8 @@
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
   {% call ui.page_heading("Aliases", "Forwarding, catch-all and regular-expression aliases with their recipients.") %}
-    {% if access.stage and connection.connected %}{{ ui.link_button("Create alias", "/ui/aliases/new", kind="primary") }}
+    {% if access.stage and connection.connected and domain_problem is none %}{{ ui.link_button("Create alias", "/ui/aliases/new", kind="primary") if domains else ui.link_button("Create a domain first", "/ui/domains", kind="primary") }}
+    {% elif access.stage and connection.connected %}{{ ui.button("Create alias", kind="primary", disabled=True, aria_describedby="aliases-domain-notice") }}
     {% elif access.stage %}{{ ui.button("Create alias", kind="primary", disabled=True, aria_describedby="aliases-connection-notice") }}{% endif %}
   {% endcall %}
   <div class="tab-content ui-tab-content">
@@ -39,4 +40,5 @@
   {% endif %}
   {% endcall %}
   </div>
+  {% if access.stage and connection.connected and domain_problem %}<p id="aliases-domain-notice" class="text-muted">The domain list is unavailable: {{ domain_problem|e }} <a href="/ui/domains">Open Domains</a>.</p>{% endif %}
 </div>

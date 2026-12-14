@@ -270,7 +270,14 @@ def _cart_context(ctx: Ctx) -> dict[str, Any]:
     staging = ctx.services.staging
     connection = ctx.services.dms_connection()
     if not ctx.access.view:
-        return {"blocks": [], "own_count": 0, "other_count": 0, "starting_point": None, "connection": connection}
+        return {
+            "blocks": [],
+            "own_count": 0,
+            "other_count": 0,
+            "starting_point": None,
+            "connection": connection,
+            "simulated": ctx.simulated,
+        }
     everything = staging.list_change_sets(ctx.actor, OPEN_STATUSES)
     editable = sorted((c for c in everything if c.status in OPEN_STATUSES and c.items), key=lambda c: c.id)
     own = [c for c in editable if c.creator == ctx.actor.name]
@@ -287,6 +294,7 @@ def _cart_context(ctx: Ctx) -> dict[str, Any]:
         "other_count": sum(len(group_changes(c.items)) for c in editable if c.creator != ctx.actor.name),
         "starting_point": _starting_point(ctx),
         "connection": connection,
+        "simulated": ctx.simulated,
     }
 
 
