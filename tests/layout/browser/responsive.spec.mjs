@@ -45,7 +45,7 @@ test("the narrow status bar follows its visible contents", async ({ page }) => {
 	await page.goto("/ui/domains");
 	const bar = page.locator(".app-topbar");
 	await expect(bar).toBeVisible();
-	await page.locator("#dms-offline").evaluate((node) => node.remove());
+	await page.locator("#dms-simulated").evaluate((node) => node.remove());
 	await page.locator("#pending-changes").evaluate((node) => node.replaceChildren());
 	await expect(bar).toBeHidden();
 	await page.locator("#live-status").evaluate((node) => {
@@ -57,10 +57,12 @@ test("the narrow status bar follows its visible contents", async ({ page }) => {
 });
 
 test("the navigation is permanent on wide screens", async ({ page }) => {
-	await page.setViewportSize({ width: 1280, height: HEIGHT });
-	await page.goto("/ui/domains");
+	await page.setViewportSize({ width: 1280, height: 800 });
+	await page.goto("/ui/dashboard");
 	await expect(page.locator("[data-nav-toggle]")).toBeHidden();
 	await expect(page.locator("nav.app-nav")).toBeVisible();
+	await expect(page.getByRole("link", { name: "Administration", exact: true })).toBeInViewport();
+	await expect(page.getByRole("link", { name: "About", exact: true })).toBeInViewport();
 });
 
 test("narrow navigation labels stay on one line at normal and double text size", async ({ page }) => {
@@ -76,6 +78,8 @@ test("narrow navigation labels stay on one line at normal and double text size",
 				range.selectNodeContents(node);
 				return { text: node.textContent, lines: range.getClientRects().length, fits: node.getBoundingClientRect().right <= node.closest("a").getBoundingClientRect().right + 1 };
 			}));
+			const targetHeights = await page.locator("nav.app-nav a").evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().height));
+			expect(Math.min(...targetHeights)).toBeGreaterThanOrEqual(44);
 			expect(labels.length).toBeGreaterThan(5);
 			expect(labels.filter((label) => label.lines !== 1 || !label.fits), `${width}px at ${scale}%`).toEqual([]);
 			const columns = await page.locator("nav.app-nav a").evaluateAll((nodes) => new Set(nodes.map((node) => Math.round(node.getBoundingClientRect().left))).size);

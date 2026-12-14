@@ -4,13 +4,9 @@
 {% endmacro %}
 <div id="view-body" class="view-body">
   {{ ui.notice(notice) }}
-  {% set domain_tabs = [("domain-overview", "Domains", "language")] %}
-  {% if access.operate %}{% set domain_tabs = domain_tabs + [("domain-dkim", "DKIM", "vpn_key"), ("domain-spf", "SPF", "alternate_email"), ("domain-dmarc", "DMARC", "policy")] %}{% endif %}
-  {% call ui.page_heading("Domains", "Domains with their DNS, DKIM, SPF and TLS status.", tabs=ui.tabs("domain-tabs", "Domain management", domain_tabs)) %}
+  {% call ui.page_heading("Domains", "Domains with their DNS, DKIM, SPF and TLS status.") %}
     {% if access.stage %}{{ ui.dialog_open("domain-add-dialog", "Create domain", kind="primary", id="domain-add-open", disabled=not connection.connected, aria_describedby=("domains-connection-notice" if not connection.connected else none)) }}{% endif %}
   {% endcall %}
-  <div class="tab-content ui-tab-content">
-  {% call ui.tab_panel("domain-overview", active=True) %}
   {% if not connection.connected %}
     <div id="domains-connection-notice">{{ ui.connection_notice(connection) }}</div>
   {% elif problem %}
@@ -26,6 +22,9 @@
       <td>{% if row.not_in_dms %}<span class="text-muted">–</span>{% else %}{{ ui.status_badge(row.tls) }}{% endif %}</td>
       <td>
         <div class="button-row">
+        {% if access.operate and not row.not_in_dms and not row.removal_staged %}
+        {{ ui.link_button("Edit", "/ui/domains/" ~ (row.name|urlencode), size="compact", icon="edit", icon_only=True, aria_label="Edit domain " ~ row.name ~ " (DKIM, SPF, DMARC)") }}
+        {% endif %}
         {% if access.stage and not row.removal_staged and row.removal_plan %}
         {{ ui.dialog_open("remove-domain-dialog-" ~ loop.index, "Remove", kind="danger", size="compact", icon="delete", icon_only=True, aria_label="Remove domain " ~ row.name ~ " with its mailboxes and aliases") }}
         {% endif %}
@@ -73,20 +72,4 @@
     {{ ui.password_field("Postmaster password", "password", "domain-postmaster-password", min_length=min_password, hint="For the mailbox postmaster@<domain>; ignored when postmaster already exists.") }}
   {% endcall %}
   {% endif %}
-  {% endcall %}
-
-  {% if access.operate %}
-  {% call ui.tab_panel("domain-dkim") %}
-  {% include "web/domains_dkim.html" %}
-  {% endcall %}
-
-  {% call ui.tab_panel("domain-spf") %}
-  {% include "web/domains_spf.html" %}
-  {% endcall %}
-  {% call ui.tab_panel("domain-dmarc") %}
-  {% include "web/domains_dmarc.html" %}
-  {% endcall %}
-
-  {% endif %}
-  </div>
 </div>

@@ -323,17 +323,15 @@ def test_local_time_keeps_recorded_sub_seconds_only_when_precise() -> None:
 
 
 @pytest.mark.parametrize("path", PAGES)
-def test_every_view_renders_with_navigation_and_one_offline_indicator(world: ApiWorld, path: str) -> None:
+def test_every_view_renders_with_navigation_and_the_simulated_source(world: ApiWorld, path: str) -> None:
     answer = Browser(world).get(f"/ui/{path}")
     assert answer.status_code == HTTPStatus.OK
     assert 'aria-current="page"' in answer.text
-    assert answer.text.count("DMS offline") == 1
+    assert answer.text.count("Simulated adapter") == 1
     assert f"DMS Manager v{__version__}</span>" in answer.text
     assert re.search(r'\(<span class="app-footer-build">#[^<]+</span>\)', answer.text)
     assert 'href="https://github.com/Gill-Bates/dms-manager"' in answer.text
-    assert answer.text.index('class="app-topbar"') < answer.text.index("DMS offline") < answer.text.index("<main")
-    assert "Simulated" not in answer.text
-    assert "simulated adapter" not in answer.text
+    assert answer.text.index('class="app-topbar"') < answer.text.index("Simulated adapter") < answer.text.index("<main")
     for label in ("Domains", "Mailboxes", "Aliases", "Anti-Spam", "Mail queue", "Logs", "System", "Administration"):
         assert label in answer.text
 
@@ -790,7 +788,13 @@ def test_services_page_lists_smtp_and_submission_and_keeps_the_switch_details_ou
     world.adapter.state.operational.update({"smtp": "active", "submission": "inactive"})
     page = Browser(world).get("/ui/system?tab=services").text
     headers = re.findall(r'<th scope="col"[^>]*>(.*?)</th>', page, re.DOTALL)
-    assert [re.sub(r"<[^>]+>|\s+", "", header) for header in headers] == ["Service", "Running", "Lastcheck", "Details"]
+    assert [re.sub(r"<[^>]+>|\s+", "", header) for header in headers] == [
+        "Service",
+        "Running",
+        "Lastcheck",
+        "Details",
+        "Switch",
+    ]
     assert _badge_words(_service_cells(page, "smtp")[0]) == ["Active"]
     assert _badge_words(_service_cells(page, "submission")[0]) == ["Inactive"]
     for name, details in (("smtp", 0), ("submission", 1)):
@@ -933,21 +937,26 @@ def test_services_page_keeps_the_live_region_when_the_profile_cannot_be_read(
     assert 'id="services-running"' in page and "dms-services-updated from:body" in page
 
 
-def test_services_page_has_no_staging_controls_and_points_changeable_rows_to_anti_spam(world: ApiWorld) -> None:
+def test_services_page_offers_a_switch_only_for_changeable_services_and_names_the_reason_otherwise(
+    world: ApiWorld,
+) -> None:
     page = Browser(world).get("/ui/system?tab=services").text
-    assert "Change a service switch" not in page
-    assert "<form" not in page.split("<main", 1)[1]
-    assert 'href="/ui/antispam">Change on Anti-Spam</a>' in _service_row(page, "clamav")
-    assert "Change on Anti-Spam" not in _service_row(page, "rspamd")
+    assert "Change on Anti-Spam" not in page
+    for name in ("clamav", "postgrey"):
+        row = _service_row(page, name)
+        assert 'hx-post="/ui/system/services"' in row and f'name="services.{name}.enabled" value="true"' in row
+        assert f"Enable {name.capitalize() if name == 'postgrey' else 'ClamAV'}" in row
+    for name in ("rspamd", "imap", "pop3"):
+        row = _service_row(page, name)
+        assert 'role="switch"' not in row and "<form" not in row
+    assert "stays" in _service_row(page, "imap") or "Fixed by the setup." in _service_row(page, "imap")
+    assert "Not supported" in _service_row(page, "pop3") or "POP3" in _service_row(page, "pop3")
+    assert "Reported by the probe only." in _service_row(page, "smtp")
     viewer = Browser(world, "viewer").get("/ui/system?tab=services").text
-    assert "Changeable" in _service_row(viewer, "clamav")
-    assert "Change on Anti-Spam" not in viewer
-    assert Browser(world).post(
-        "/ui/system/services/stage", key="services.clamav.enabled", value="true"
-    ).status_code == (HTTPStatus.NOT_FOUND)
+    assert 'role="switch"' not in viewer and "Your role cannot stage changes." in _service_row(viewer, "clamav")
 
 
-def test_antispam_filtering_tab_offers_the_changeable_service_switches(world: ApiWorld) -> None:
+def test_antispam_filtering_tab_offers_only_greylisting_and_no_service_switches(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     page = Browser(world).get("/ui/antispam").text
     forms = re.findall(r"<form\b[^>]*>.*?</form>", page, re.DOTALL)
@@ -956,20 +965,15 @@ def test_antispam_filtering_tab_offers_the_changeable_service_switches(world: Ap
         "Learning settings",
     ]
     filtering = next(form for form in forms if 'aria-label="Filtering settings"' in form)
-    assert 'hx-post="/ui/antispam/filtering"' in filtering
-    assert filtering.count("Stage changes") == 1
-    for key in ("services.postgrey.enabled", "services.clamav.enabled", "spam.greylisting.enabled"):
-        assert f'name="{key}" value="true"' in filtering
-    assert 'for="services-postgrey-enabled-value"' in page and "Enable Postgrey greylisting" in page
-    assert 'for="services-clamav-enabled-value"' in page and "Enable ClamAV virus scanning" in page
-    for key, title in (("services-clamav-enabled", "Virus scanning"), ("spam-greylisting-enabled", "Greylisting")):
-        tile = re.search(rf'<section class="panel" aria-labelledby="{key}-title">.*?</section>', page, re.DOTALL)
-        assert tile is not None and len(re.findall(rf">{title}\b", tile.group(0))) == 1
-        assert tile.group(0).index("<h2") < tile.group(0).index('role="switch"') < tile.group(0).index("text-muted")
-        assert re.search(r'<span class="u-visually-hidden">Enable [^<]*</span>', tile.group(0))
-    viewer = Browser(world, "viewer").get("/ui/antispam").text
-    assert "Enable ClamAV virus scanning" not in viewer and "Enable Postgrey greylisting" not in viewer
-    assert "Virus scanning" in viewer
+    assert 'hx-post="/ui/antispam/filtering"' in filtering and filtering.count("Stage changes") == 1
+    assert 'name="spam.greylisting.enabled" value="true"' in filtering
+    assert "services." not in page and "ClamAV" not in page and "Postgrey" not in page
+    tile = re.search(
+        r'<section class="panel" aria-labelledby="spam-greylisting-enabled-title">.*?</section>', page, re.DOTALL
+    )
+    assert tile is not None and len(re.findall(r">Greylisting\b", tile.group(0))) == 1
+    assert tile.group(0).index("<h2") < tile.group(0).index('role="switch"') < tile.group(0).index("text-muted")
+    assert re.search(r'<span class="u-visually-hidden">Enable [^<]*</span>', tile.group(0))
 
 
 @pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
@@ -1005,7 +1009,7 @@ def test_antispam_posts_are_refused_when_the_dms_is_not_connected(
     browser = Browser(world)
     posts = (
         ("/ui/antispam/settings", {"key": "spam.greylisting.enabled", "value": "true"}),
-        ("/ui/antispam/settings", {"key": "services.clamav.enabled", "value": "true"}),
+        ("/ui/system/services", {"services.clamav.enabled": "true"}),
         ("/ui/antispam/filtering", {"spam.greylisting.enabled": "true"}),
         ("/ui/antispam/learning", {"spam.learning.auto.enabled": "false"}),
     )
@@ -1143,35 +1147,43 @@ def test_antispam_with_a_connected_dms_shows_no_notice_and_keeps_its_stage_contr
     assert "Stage changes" in page
 
 
-def test_antispam_service_switches_stay_available_while_rspamd_is_disabled(world: ApiWorld) -> None:
+def test_service_switches_stay_available_while_rspamd_is_disabled(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "inactive"
     world.refresh()
-    page = Browser(world).get("/ui/antispam").text
-    assert "Enable ClamAV virus scanning" in page and "Enable Postgrey greylisting" in page
-    assert "Enable Greylisting" not in page
+    page = Browser(world).get("/ui/system?tab=services").text
+    assert "Enable ClamAV" in page and "Enable Postgrey" in page
+    assert "Enable Greylisting" not in Browser(world).get("/ui/antispam").text
 
 
-def test_antispam_stages_a_service_switch_and_marks_it_on_both_pages(world: ApiWorld) -> None:
+def test_services_stages_a_switch_and_marks_it_on_the_services_page(world: ApiWorld) -> None:
     browser = Browser(world)
-    answer = browser.post("/ui/antispam/settings", key="services.clamav.enabled", value="true")
+    answer = browser.post("/ui/system/services", **{"services.clamav.enabled": "true"})
     assert answer.status_code == HTTPStatus.OK
-    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "Service ClamAV change staged."
-    title = re.search(r'<h2 id="services-clamav-enabled-title">(.*?)</h2>', answer.text, re.DOTALL)
-    assert title is not None and "<span>Staged</span>" in title.group(1)
-    assert re.search(r'id="services-clamav-enabled-value"[^>]* checked', answer.text)
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "1 change staged."
+    row = _service_row(answer.text, "clamav")
+    assert re.search(r'id="switch-clamav"[^>]* checked', row)
     assert "Staged" in _service_row(browser.get("/ui/system?tab=services").text, "clamav")
     items = world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor)[0].items
     assert [(i.logical_key, i.new_value) for i in items] == [("services.clamav.enabled", True)]
+    repeated = browser.post("/ui/system/services", **{"services.clamav.enabled": "true"})
+    assert json.loads(repeated.headers["HX-Trigger"])["dms-toast"]["text"] == "No changes to stage."
+
+
+def test_antispam_no_longer_stages_service_switches(world: ApiWorld) -> None:
+    for url, fields in (
+        ("/ui/antispam/settings", {"key": "services.clamav.enabled", "value": "true"}),
+        ("/ui/antispam/filtering", {"services.clamav.enabled": "true"}),
+    ):
+        Browser(world).post(url, **fields)
+    assert _staged_items(world) == []
 
 
 def test_services_page_marks_a_switch_staged_in_several_open_change_sets_and_prefers_the_own_value(
     world: ApiWorld,
 ) -> None:
     operator, root = Browser(world, "operator"), Browser(world)
-    assert (
-        operator.post("/ui/antispam/settings", key="services.clamav.enabled", value="true").status_code == HTTPStatus.OK
-    )
-    assert root.post("/ui/antispam/settings", key="services.clamav.enabled", value="false").status_code == HTTPStatus.OK
+    assert operator.post("/ui/system/services", **{"services.clamav.enabled": "true"}).status_code == HTTPStatus.OK
+    assert root.post("/ui/system/services", **{"services.clamav.enabled": "false"}).status_code == HTTPStatus.OK
     for browser in (operator, root):
         row = _service_row(browser.get("/ui/system?tab=services").text, "clamav")
         assert 'href="/ui/changes">Overlapping change' in row
@@ -1191,21 +1203,24 @@ def test_services_page_marks_a_switch_staged_in_several_open_change_sets_and_pre
         ("services.pop3.enabled", "true"),
         ("services.fail2ban.enabled", "true"),
         ("services.clamav.enabled", "maybe"),
-        ("nonsense", "true"),
     ],
 )
-def test_antispam_refuses_fixed_unsupported_and_malformed_service_switches(
+def test_services_refuses_fixed_unsupported_and_malformed_service_switches(
     world: ApiWorld, key: str, value: str
 ) -> None:
-    refused = Browser(world).post("/ui/antispam/settings", key=key, value=value)
-    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor) == []
+    Browser(world).post("/ui/system/services", **{key: value})
+    assert _staged_items(world) == []
 
 
-def test_antispam_refuses_staging_a_service_switch_for_a_read_only_user(world: ApiWorld) -> None:
-    refused = Browser(world, "viewer").post("/ui/antispam/settings", key="services.clamav.enabled", value="true")
+def test_services_refuses_a_malformed_switch_value_with_an_error(world: ApiWorld) -> None:
+    refused = Browser(world).post("/ui/system/services", **{"services.clamav.enabled": "maybe"})
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
-    assert world.services.staging.list_change_sets(world.services.auth.login("root", LOGIN).principal.actor) == []
+
+
+def test_services_refuses_staging_a_switch_for_a_read_only_user(world: ApiWorld) -> None:
+    refused = Browser(world, "viewer").post("/ui/system/services", **{"services.clamav.enabled": "true"})
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert _staged_items(world) == []
 
 
 def _staged_items(world: ApiWorld) -> list[tuple[str, object]]:
@@ -1218,37 +1233,22 @@ def test_the_filtering_area_stages_only_the_changed_settings_in_one_submit(world
     browser = Browser(world)
     answer = browser.post(
         "/ui/antispam/filtering",
-        **{
-            "spam.greylisting.enabled": "false",
-            "services.clamav.enabled": "true",
-            "services.postgrey.enabled": "false",
-        },
+        **{"spam.greylisting.enabled": "true"},
     )
     assert answer.status_code == HTTPStatus.OK
     assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"] == "1 change staged."
-    assert _staged_items(world) == [("services.clamav.enabled", True)]
-    repeated = browser.post("/ui/antispam/filtering", **{"services.clamav.enabled": "true"})
+    assert _staged_items(world) == [("spam.greylisting.enabled", True)]
+    repeated = browser.post("/ui/antispam/filtering", **{"spam.greylisting.enabled": "true"})
     assert json.loads(repeated.headers["HX-Trigger"])["dms-toast"]["text"] == "No changes to stage."
-    assert _staged_items(world) == [("services.clamav.enabled", True)]
 
 
-def test_the_filtering_area_stages_several_changes_with_one_notice(world: ApiWorld) -> None:
-    world.adapter.state.operational["rspamd"] = "active"
+def test_the_services_form_stages_several_changes_with_one_notice(world: ApiWorld) -> None:
     answer = Browser(world).post(
-        "/ui/antispam/filtering",
-        **{
-            "spam.greylisting.enabled": "true",
-            "services.clamav.enabled": "true",
-            "services.postgrey.enabled": "true",
-        },
+        "/ui/system/services", **{"services.clamav.enabled": "true", "services.postgrey.enabled": "true"}
     )
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
-    assert toast["text"] == "3 changes staged."
-    assert sorted(key for key, _ in _staged_items(world)) == [
-        "services.clamav.enabled",
-        "services.postgrey.enabled",
-        "spam.greylisting.enabled",
-    ]
+    assert toast["text"] == "2 changes staged."
+    assert sorted(key for key, _ in _staged_items(world)) == ["services.clamav.enabled", "services.postgrey.enabled"]
 
 
 def test_an_unchanged_area_form_stages_nothing(world: ApiWorld) -> None:
@@ -1260,16 +1260,13 @@ def test_an_unchanged_area_form_stages_nothing(world: ApiWorld) -> None:
 
 
 def test_a_refused_key_does_not_hide_the_keys_staged_in_the_same_submit(world: ApiWorld) -> None:
-    world.adapter.state.operational["rspamd"] = "active"
     answer = Browser(world).post(
-        "/ui/antispam/filtering", **{"services.clamav.enabled": "true", "spam.greylisting.enabled": "maybe"}
+        "/ui/system/services", **{"services.clamav.enabled": "true", "services.postgrey.enabled": "maybe"}
     )
     toast = json.loads(answer.headers["HX-Trigger"])["dms-toast"]
     assert answer.status_code == HTTPStatus.OK
-    assert toast["text"].startswith("1 change staged. Greylisting")
+    assert toast["text"].startswith("1 change staged. Postgrey")
     assert _staged_items(world) == [("services.clamav.enabled", True)]
-    refused = Browser(world).post("/ui/antispam/filtering", **{"spam.greylisting.enabled": "maybe"})
-    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
 
 
 def test_a_blocked_tile_is_disabled_and_not_staged_by_the_area_form(world: ApiWorld) -> None:
@@ -1287,7 +1284,7 @@ def test_a_blocked_tile_is_disabled_and_not_staged_by_the_area_form(world: ApiWo
 
 def test_the_area_form_refuses_a_read_only_user_and_an_unknown_area(world: ApiWorld) -> None:
     viewer = Browser(world, "viewer")
-    refused = viewer.post("/ui/antispam/filtering", **{"services.clamav.enabled": "true"})
+    refused = viewer.post("/ui/antispam/filtering", **{"spam.greylisting.enabled": "true"})
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert _staged_items(world) == []
     assert Browser(world).post("/ui/antispam/nonsense", key="x").status_code == HTTPStatus.NOT_FOUND
@@ -1690,5 +1687,5 @@ def test_backup_lives_in_the_administration_page_and_not_in_the_system_navigatio
 
 def test_the_former_services_route_is_gone_without_a_redirect(world: ApiWorld) -> None:
     answer = Browser(world).client.get("/ui/system/services", follow_redirects=False)
-    assert answer.status_code == HTTPStatus.NOT_FOUND
+    assert answer.status_code == HTTPStatus.METHOD_NOT_ALLOWED
     assert "location" not in answer.headers

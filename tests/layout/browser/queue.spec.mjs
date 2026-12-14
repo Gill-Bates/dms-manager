@@ -51,6 +51,13 @@ test("a known queue shows every figure with its description and no measurement t
 	await expect(page.locator(`${PAGE} [data-queue-summary], ${PAGE} [data-queue-measured]`)).toHaveCount(0);
 });
 
+test("simulated zero counts are labelled as simulated", async ({ page }) => {
+	await page.goto("/ui/queue");
+	await expect(page.locator("[data-queue-simulated]")).toContainText("Simulated data");
+	await expect(page.locator("[data-queue-announcement]")).toHaveText("Simulated data: Queue empty.");
+	await expect(page.locator("[data-queue-value]")).toHaveText(["0", "0", "0", "0"]);
+});
+
 test("0, Unknown, Unsupported and an outdated reading are four different presentations", async ({ page, request }) => {
 	const badge = page.locator(`${PAGE} [data-queue-badge]`);
 	const total = figure(page, "total").locator("[data-queue-value]");

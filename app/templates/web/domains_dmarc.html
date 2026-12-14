@@ -1,6 +1,6 @@
 {% import "components/ui.html" as ui %}
 {% import "web/domains_dns_macros.html" as shared %}
-{#- The DMARC tab content: one domain, the published record evaluated by the server and a fixed monitoring-start suggestion; the manager never publishes it. -#}
+{#- The DMARC section of the domain page: one domain, the published record evaluated by the server and a fixed monitoring-start suggestion; the manager never publishes it. -#}
 {% macro suggestion_block(ov) %}
   <h3>Suggested DMARC record</h3>
   {% if ov.suggestion %}
@@ -14,15 +14,9 @@
 <div id="dmarc-panel" data-dmarc-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/dmarc-state", ov.domain, dmarc_wait, ov.state.value) }}{% endif %}>
 {% if not connection.connected %}
   <div id="dmarc-connection-notice">{{ ui.connection_notice(connection) }}</div>
-{% elif not ov %}
-  <section class="panel" aria-labelledby="dmarc-title">
-    <h2 id="dmarc-title">DMARC</h2>
-    <p class="text-muted" data-dmarc-no-domain>No managed domain yet. Create a domain first, then its DMARC record is checked here.</p>
-  </section>
 {% else %}
   <section class="panel" aria-labelledby="dmarc-title">
     <h2 id="dmarc-title">DMARC</h2>
-    {{ shared.domain_picker(domain_options, ov.domain, "DMARC domain", "dmarc") }}
     {{ shared.state_result("dmarc", ov.state.value, ov.reason) }}
     <dl class="key-value">
       <dt>Record name</dt><dd class="u-mono">{{ ov.record_name|e }}</dd>

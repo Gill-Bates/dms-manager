@@ -14,7 +14,7 @@ from http import HTTPStatus
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import TypeAdapter, ValidationError
 
 from app.audit.service import AuditFilter, AuditQueryError
@@ -84,6 +84,7 @@ from app.web.views.mailboxes import NEW_ASSETS, require_connected, stage_creatio
 
 router = APIRouter()
 BODY = "web/domains_body.html"
+EDIT_BODY = "web/domain_edit_body.html"
 MAX_DKIM_LOOKUPS = 100
 # Names listed in a sentence or a dialog; the staged changes themselves are never cut.
 MAX_NAMED = 10
@@ -133,8 +134,8 @@ def _removal_staged(staged: dict[str, ChangeItemView], name: str) -> bool:
     return item is not None and item.new_value is False
 
 
-def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = True) -> dict[str, Any]:
-    """The page context; ``domain`` and ``selector`` select what the DKIM tab shows, ``lookup`` allows a refresh."""
+def _context(ctx: Ctx, *, lookup: bool = True) -> dict[str, Any]:
+    """The overview context; ``lookup`` allows a background DNS refresh."""
     connection = ctx.services.dms_connection()
     view, problem = (None, None)
     if connection.connected:
@@ -196,25 +197,8 @@ def _context(ctx: Ctx, domain: str = "", selector: str = "", *, lookup: bool = T
         "problem": problem,
         "status": None if view is None else view.status,
         "min_password": PasswordPolicy.min_length,
-        "spf_policies": list(SPF_POLICIES.items()),
         "max_named": MAX_NAMED,
-        **_prefill(
-            ctx,
-            [row for row in rows if not row.get("not_in_dms")],
-            (domain, selector),
-            lookup=lookup,
-            requested=requested,
-        ),
     }
-
-
-def _options(names: list[str]) -> list[tuple[str, str]]:
-    return [(name, name) for name in names]
-
-
-def _chosen_domain(rows: list[dict[str, Any]], wanted: str) -> dict[str, Any]:
-    """The managed domain asked for, else the one the request names, else the first."""
-    return next((row for row in rows if row["name"] == wanted.strip().lower()), rows[0])
 
 
 def _dkim_subject(ctx: Ctx, name: str, dms_selector: str | None, hint: str) -> DkimTarget:
@@ -300,45 +284,68 @@ def _dmarc_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) ->
     return build_dmarc_overview(target.domain, DNS_CACHE.get(target.domain), waiting=waiting)
 
 
-def _prefill(
-    ctx: Ctx, rows: list[dict[str, Any]], choice: tuple[str, str], *, lookup: bool, requested: set[str]
-) -> dict[str, Any]:
-    """The DKIM, SPF and DMARC overviews of the chosen (domain, selector hint)."""
-    domain, hint = choice
-    if not rows:
-        return {
-            "dkim_overview": None,
-            "dkim_reuse_offered": False,
-            "spf_overview": None,
-            "dmarc_overview": None,
-            "domain_options": [],
-            "dkim_wait": 0,
-            "spf_wait": 0,
-            "dmarc_wait": 0,
-        }
-    row = _chosen_domain(rows, domain or ctx.request.query_params.get("domain", ""))
-    name = row["name"]
-    target = _dkim_subject(ctx, name, row.get("selector"), hint)
-    dkim_overview = _dkim_overview(ctx, target, 0, lookup=lookup)
-    spf_overview = _spf_overview(ctx, target, 0, lookup=lookup)
-    dmarc_overview = _dmarc_overview(ctx, target, 0, lookup=lookup)
-    if name not in requested:
-        _request_lookup(ctx, target, dkim_overview.state, spf_overview.state, dmarc_overview.state)
-    return {
-        "dkim_overview": dkim_overview,
-        "dkim_reuse_offered": ctx.services.dkim_reuse_offered(ctx.actor, name, dkim_overview.selector),
-        "spf_overview": spf_overview,
-        "dmarc_overview": dmarc_overview,
-        "domain_options": _options([item["name"] for item in rows]),
+def _edit_context(ctx: Ctx, domain: str, selector: str = "", *, lookup: bool = True) -> dict[str, Any]:
+    """The DKIM, SPF and DMARC overviews of one managed domain; the page exists only for a managed domain.
+
+    Raises:
+        ValueError: the domain is not managed by this mail server.
+    """
+    connection = ctx.services.dms_connection()
+    context: dict[str, Any] = {
+        "connection": connection,
+        "domain": domain.strip().lower(),
+        "dkim_overview": None,
+        "dkim_reuse_offered": False,
+        "spf_overview": None,
+        "dmarc_overview": None,
+        "spf_policies": list(SPF_POLICIES.items()),
         "dkim_wait": 0,
         "spf_wait": 0,
         "dmarc_wait": 0,
     }
+    if not connection.connected:
+        return context
+    name, dms_selector, _ = _managed_domain(ctx, domain)
+    target = _dkim_subject(ctx, name, dms_selector, selector)
+    dkim = _dkim_overview(ctx, target, 0, lookup=lookup)
+    spf = _spf_overview(ctx, target, 0, lookup=lookup)
+    dmarc = _dmarc_overview(ctx, target, 0, lookup=lookup)
+    _request_lookup(ctx, target, dkim.state, spf.state, dmarc.state)
+    return {
+        **context,
+        "domain": name,
+        "dkim_overview": dkim,
+        "dkim_reuse_offered": ctx.services.dkim_reuse_offered(ctx.actor, name, dkim.selector),
+        "spf_overview": spf,
+        "dmarc_overview": dmarc,
+    }
+
+
+def _edit_fragment(
+    ctx: Ctx, domain: str, notice: Any, selector: str = "", *, lookup: bool = True, always_toast: bool = False, **extra: Any
+) -> HTMLResponse:
+    """The edit page body after an action; the overview body when the domain is not managed."""
+    toast = always_toast or as_toast(notice)
+    try:
+        context = _edit_context(ctx, domain, selector, lookup=lookup)
+    except ValueError:
+        return fragment(ctx, BODY, notice, toast=toast, **_context(ctx))
+    return fragment(ctx, EDIT_BODY, notice, toast=toast, **extra, **context)
 
 
 @router.get("/domains")
 def show(ctx: Ctx) -> HTMLResponse:
     return page(ctx, BODY, title="Domains", active="domains", **ASSETS, **_context(ctx))
+
+
+def _edit_page(ctx: Ctx, domain: str) -> Response:
+    if not ctx.access.operate:
+        return RedirectResponse("/ui/domains", status_code=HTTPStatus.SEE_OTHER)
+    try:
+        context = _edit_context(ctx, domain)
+    except ValueError:
+        raise HTTPException(HTTPStatus.NOT_FOUND, "Unknown domain.") from None
+    return page(ctx, EDIT_BODY, title=f"Domain {context['domain']}", active="domains", **ASSETS, **context)
 
 
 def _postmaster_known(ctx: Ctx, address: str) -> bool:
@@ -441,8 +448,7 @@ def _verify(ctx: Ctx, values: FormValues, key: str, expectations: DnsExpectation
         return f"{label} check completed for {result.domain}."
 
     notice = attempt(work, f"{label} check", connection=ctx.services.dms_connection)
-    domain = first(values, "domain")
-    return fragment(ctx, BODY, notice, toast=True, **{key: report.get("dns")}, **_context(ctx, domain))
+    return fragment(ctx, BODY, notice, toast=True, **{key: report.get("dns")}, **_context(ctx))
 
 
 @router.post("/domains/dns-refresh", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
@@ -485,7 +491,7 @@ def _recheck(ctx: Ctx, values: FormValues, label: str) -> HTMLResponse:
         return f"{label} check completed for {result.domain}."
 
     notice = attempt(work, f"{label} check", connection=ctx.services.dms_connection)
-    return fragment(ctx, BODY, notice, toast=True, **_context(ctx, first(values, "domain")))
+    return _edit_fragment(ctx, first(values, "domain"), notice, always_toast=True)
 
 
 def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
@@ -495,9 +501,9 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
     connection = ctx.services.dms_connection()
     if not connection.connected:
         key = {DKIM_PANEL: "dkim_overview", DMARC_PANEL: "dmarc_overview"}.get(template, "spf_overview")
-        return render(ctx, template, {"connection": connection, key: None, "domain_options": []})
+        return render(ctx, template, {"connection": connection, key: None})
     try:
-        name, dms_selector, names = _managed_domain(ctx, domain)
+        name, dms_selector, _ = _managed_domain(ctx, domain)
     except ValueError:
         raise HTTPException(HTTPStatus.NOT_FOUND, "Unknown domain.") from None
     target = _dkim_subject(ctx, name, dms_selector, "")
@@ -514,7 +520,7 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
         context = {"spf_overview": spf, "spf_policies": list(SPF_POLICIES.items()), "spf_wait": wait}
         state = spf.state
     _request_lookup(ctx, target, state)
-    return render(ctx, template, {**context, "connection": connection, "domain_options": _options(names)})
+    return render(ctx, template, {**context, "connection": connection})
 
 
 @router.post("/domains/dkim-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
@@ -565,9 +571,7 @@ def spf_build(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return "SPF record composed; publish it as a TXT record at the domain apex."
 
     notice = attempt(work, "SPF record")
-    return fragment(
-        ctx, BODY, notice, toast=True, spf_built=built.get("record"), **_context(ctx, first(values, "domain"))
-    )
+    return _edit_fragment(ctx, first(values, "domain"), notice, always_toast=True, spf_built=built.get("record"))
 
 
 DKIM_STAGED_NOTICE = "DKIM key staged. It is not installed and does not sign mail."
@@ -665,8 +669,10 @@ def dkim_generate(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return DKIM_STAGED_NOTICE
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
-    context = _context(ctx, first(values, "domain"), first(values, "selector"), lookup="key" not in generated)
-    return fragment(ctx, BODY, notice, toast=as_toast(notice), dkim_generated=generated.get("key"), **context)
+    return _edit_fragment(
+        ctx, first(values, "domain"), notice, first(values, "selector"), lookup="key" not in generated,
+        dkim_generated=generated.get("key"),
+    )
 
 
 _DKIM_SAME_SELECTOR_TEXT = (
@@ -690,8 +696,9 @@ def dkim_regenerate(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return DKIM_STAGED_NOTICE
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
-    context = _context(ctx, domain, selector, lookup="key" not in generated)
-    return fragment(ctx, BODY, notice, toast=as_toast(notice), dkim_generated=generated.get("key"), **context)
+    return _edit_fragment(
+        ctx, domain, notice, selector, lookup="key" not in generated, dkim_generated=generated.get("key")
+    )
 
 
 _DKIM_REUSE_MISSING = "No productive DKIM key exists for this domain and selector."
@@ -716,4 +723,10 @@ def dkim_reuse(ctx: Ctx, values: FormValues) -> HTMLResponse:
         return DKIM_REUSE_NOTICE
 
     notice = attempt(work, "DKIM key", connection=ctx.services.dms_connection)
-    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx, domain, selector))
+    return _edit_fragment(ctx, domain, notice, selector)
+
+
+@router.get("/domains/{domain}")
+def edit(ctx: Ctx, domain: str) -> Response:
+    """The DKIM, SPF and DMARC settings of one domain; declared last so the static panel paths match first."""
+    return _edit_page(ctx, domain)

@@ -4,6 +4,7 @@
 //
 // The System page (DMS-TAB-002): the tab in the URL, reload and Back, the keys of the tab strip and the page without JavaScript.
 import { expect, test } from "./fixtures.mjs";
+import { visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 const tab = (page, name) => page.getByRole("tab", { name, exact: true });
@@ -55,4 +56,20 @@ test("without JavaScript the page shows the tab of the URL and the tabs are link
 	await tab(page, "Overview").click();
 	await expect(page).toHaveURL(/\/ui\/system\?tab=overview$/);
 	await expect(page.getByText("Versions and compatibility")).toBeVisible();
+});
+test.describe("a service switch", () => {
+	test.use({ pristine: true });
+	test("stages on the Services tab, survives the live refresh and Anti-Spam offers none", async ({ page }) => {
+		await page.goto("/ui/system?tab=services");
+		const row = page.locator("main tr", { has: page.locator("th", { hasText: "clamav" }) });
+		const toggle = row.getByRole("switch", { name: "Enable ClamAV" });
+		await toggle.check();
+		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "1 change staged." }).last()).toBeVisible();
+		await expect(toggle).toBeChecked();
+		await page.evaluate(() => document.body.dispatchEvent(new CustomEvent("dms-services-updated", { bubbles: true })));
+		await expect(row.getByRole("switch", { name: "Enable ClamAV" })).toBeChecked();
+		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
+		await visit(page, "/ui/antispam");
+		await expect(page.getByRole("switch", { name: /ClamAV|Postgrey/ })).toHaveCount(0);
+	});
 });

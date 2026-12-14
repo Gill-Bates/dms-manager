@@ -1,6 +1,6 @@
 {% import "components/ui.html" as ui %}
 {% import "web/domains_dns_macros.html" as shared %}
-{#- The DKIM tab content: one domain and the published key evaluated by the server; key generation is offered when permitted, also for another selector. -#}
+{#- The DKIM section of the domain page: one domain and the published key evaluated by the server; key generation is offered when permitted, also for another selector. -#}
 {% macro generator(ov, heading, selector=None) %}
   <h3>{{ heading }}</h3>
   <p class="text-muted" data-dkim-generator-strength>Generates an RSA 2048 key for {{ ov.domain|e }} in the manager's staging directory and shows the TXT record to publish. A prepared key does not sign mail until it is installed for Rspamd. An existing prepared or installed key for the same selector is never replaced.</p>
@@ -26,15 +26,9 @@
 <div id="dkim-panel" data-dkim-state="{{ ov.state.value if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/dkim-state", ov.domain, dkim_wait, ov.state.value) }}{% endif %}>
 {% if not connection.connected %}
   <div id="dkim-connection-notice">{{ ui.connection_notice(connection) }}</div>
-{% elif not ov %}
-  <section class="panel" aria-labelledby="dkim-title">
-    <h2 id="dkim-title">DKIM</h2>
-    <p class="text-muted" data-dkim-no-domain>No managed domain yet. Create a domain first, then its DKIM key is checked here.</p>
-  </section>
 {% else %}
   <section class="panel" aria-labelledby="dkim-title">
     <h2 id="dkim-title">DKIM</h2>
-    {{ shared.domain_picker(domain_options, ov.domain, "DKIM domain", "dkim") }}
     {% if dkim_reuse_offered %}
     <div data-dkim-reuse-choice>
       <h3>A key for this selector already exists</h3>

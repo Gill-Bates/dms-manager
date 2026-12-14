@@ -23,8 +23,11 @@ from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, ra
 from app.services.dms_backup import coverage as backup_coverage
 from app.services.dms_views import ServiceRuntime
 from app.services.read_state import BADGE_KEY_PENDING, REFRESH_LIMIT, exhausted
+from app.services.service_profile import ServiceAccess
 from app.services.staging import CONFLICT_OVERLAP
 from app.web.multipart import read_upload
+from app.web.setting_labels import service_name
+from app.web.settings_area import AreaTile, stage_area
 from app.web.support import (
     Ctx,
     FormValues,
@@ -40,6 +43,7 @@ from app.web.support import (
 )
 from app.web.views.administration import context
 from app.web.views.changes import CONFLICT_KIND_LABEL
+from app.web.views.mailboxes import require_connected
 
 router = APIRouter()
 BODY = "web/system_body.html"
@@ -106,7 +110,15 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
         runtime = ServiceRuntime({}, None if runtime_problem is None else runtime_problem.reason)
     entries = [] if profile is None else profile.entries
     rows = [{"name": name, "entry": None, "runtime": runtime.row(name)} for name in _PROBED_ONLY]
-    rows += [{"name": item.name, "entry": item, "runtime": runtime.row(item.name)} for item in entries]
+    rows += [
+        {
+            "name": item.name,
+            "label": service_name(item.key) or item.name,
+            "entry": item,
+            "runtime": runtime.row(item.name),
+        }
+        for item in entries
+    ]
     counts = Counter(row["runtime"].badge for row in rows)
     return {
         "connection": connection,
@@ -116,6 +128,40 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
         "profile_problem": profile_problem,
         "conflict_label": CONFLICT_KIND_LABEL[CONFLICT_OVERLAP],
     }
+
+
+def _require_changeable_service(ctx: Ctx, key: str) -> str:
+    """The display name of a service switch that may be staged here; any other key is refused."""
+    known = get_mail_server(ctx.request, ctx.services).service_profile.access(key)
+    if known is None:
+        message = "Unknown service."
+        raise ValueError(message)
+    _, access, reason = known
+    name = service_name(key) or key
+    if access is not ServiceAccess.CHANGEABLE:
+        message = f"{name} cannot be changed here: {reason}"
+        raise ValueError(message)
+    return name
+
+
+def _switch_tiles(ctx: Ctx) -> list[AreaTile]:
+    """One tile per changeable service switch as the Services table rendered it."""
+    mail_server = get_mail_server(ctx.request, ctx.services)
+    profile = mail_server.service_profile.profile(ctx.actor)
+    tiles = []
+    for entry in profile.entries:
+        if entry.access is not ServiceAccess.CHANGEABLE:
+            continue
+        selected = entry.staged if entry.staged is not None else entry.control_value
+        tiles.append(
+            AreaTile(
+                key=entry.key,
+                label=service_name(entry.key) or entry.key,
+                current=selected is True,
+                check=lambda key=entry.key: _require_changeable_service(ctx, key),
+            )
+        )
+    return tiles
 
 
 def _tab_id(value: str) -> str:
@@ -141,6 +187,25 @@ def show(ctx: Ctx, tab: str = TABS[0][0], pending: Annotated[int, Query(ge=0, le
     selected = _tab_id(tab)
     active = "services" if selected == "services" else "system"
     return page(ctx, BODY, title=_title(selected), active=active, **_page_context(ctx, selected, pending))
+
+
+@router.post("/system/services")
+def stage_services(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    """Stages the posted service switches; a key the profile does not mark changeable is not offered a tile."""
+    tiles: list[AreaTile] = []
+
+    def prepare() -> str:
+        require_connected(ctx)
+        tiles.extend(_switch_tiles(ctx))
+        return ""
+
+    refused = attempt(prepare, "Staged", "", ctx.services.dms_connection)
+    if refused.kind != "success":
+        return fragment(ctx, BODY, refused, toast=True, **_page_context(ctx, "services"))
+    result = stage_area(ctx, values, tiles)
+    return fragment(
+        ctx, BODY, result.notice, stage_changed=result.staged > 0, toast=True, **_page_context(ctx, "services")
+    )
 
 
 @router.get("/system/backup/download", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))], response_model=None)

@@ -68,15 +68,15 @@ def _slot_tags(html: str) -> dict[str, str]:
     return {tile_id: _tag(html, f'data-tile-slot="{tile_id}"') for tile_id in _slots(html)}
 
 
-def test_standard_layout_keeps_the_optional_tiles_hidden_and_only_the_central_offline_indicator(
+def test_standard_layout_keeps_optional_tiles_hidden_and_identifies_the_simulated_adapter(
     world: ApiWorld,
 ) -> None:
     html = Browser(world).get("/ui/dashboard").text
     assert _slots(html) == list(OPTIONAL_TILE_IDS)
     assert all(re.search(r"\shidden>$", tag) for tag in _slot_tags(html).values())
     assert 'aria-current="page"' in html
-    assert html.count("DMS offline") == 1
-    assert "Simulated" not in html
+    assert html.count("Simulated adapter") == 1
+    assert "DMS offline" not in html
     assert "data-dashboard-edit hidden" in html
     assert 'data-dialog-open="dashboard-widgets"' in html
     assert "/static/vendor/gridstack/gridstack-all.js" in html

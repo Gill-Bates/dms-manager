@@ -1,0 +1,14 @@
+{% import "components/ui.html" as ui %}
+<div id="view-body" class="view-body">
+  {{ ui.notice(notice) }}
+  {% call ui.page_heading("Domain " ~ domain, "DKIM, SPF and DMARC of this domain.") %}
+    {{ ui.link_button("Back to domains", "/ui/domains", icon="arrow_back") }}
+  {% endcall %}
+  {% if not connection.connected %}
+  <div id="domain-edit-connection-notice">{{ ui.connection_notice(connection) }}</div>
+  {% else %}
+  {% include "web/domains_dkim.html" %}
+  {% include "web/domains_spf.html" %}
+  {% include "web/domains_dmarc.html" %}
+  {% endif %}
+</div>

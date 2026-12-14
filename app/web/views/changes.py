@@ -68,7 +68,7 @@ from app.web.support import (
     page,
     render,
 )
-from app.web.text import ERROR_TEXT, display_text, error_text
+from app.web.text import ERROR_TEXT, STARTING_POINT_DEFAULT, display_text, error_text
 
 router = APIRouter()
 LOGGER = logging.getLogger(__name__)
@@ -237,7 +237,14 @@ def _starting_point(ctx: Ctx) -> dict[str, Any] | None:
     if drift.is_initialized():
         return None
     reason = starting_point_reason(ctx)
-    info: dict[str, Any] = {"reason": reason, "preview": None, "problem": None, "can_save": False, "reading": False}
+    info: dict[str, Any] = {
+        "reason": reason,
+        "default_reason": reason == STARTING_POINT_DEFAULT,
+        "preview": None,
+        "problem": None,
+        "can_save": False,
+        "reading": False,
+    }
     if not ctx.access.decide:
         return info
     # Without a connected DMS the state is not read yet; the shared notice names why, so no read error is claimed.

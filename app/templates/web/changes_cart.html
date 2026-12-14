@@ -4,31 +4,48 @@
 <div id="changes-cart" class="view-body" hx-get="/ui/changes/cart" hx-trigger="dms-changes-pending from:body, dms-drift-changed from:body, dms-live-sync from:body" hx-swap="outerHTML" hx-sync="this:queue last">
   {% if blocked %}<div id="changes-connection-notice">{{ ui.connection_notice(connection) }}</div>{% endif %}
   {% if starting_point %}
-  <section class="panel" aria-labelledby="starting-point-title" id="changes-starting-point">
-    <h2 id="starting-point-title">Changes can be staged, but not applied yet</h2>
+  <section class="panel starting-point-card" aria-labelledby="starting-point-title" id="changes-starting-point">
+    <h2 id="starting-point-title">Starting point required</h2>
+    {% if not access.decide and not starting_point.preview %}
+    <p>An administrator must save a starting point before changes can be applied.</p>
+    {% elif starting_point.default_reason and starting_point.preview %}
+    <p>Save these settings before applying changes.</p>
+    {% elif starting_point.default_reason and starting_point.reading %}
+    <p>Waiting for a mail server connection.</p>
+    {% elif not starting_point.default_reason %}
     <p>{{ starting_point.reason }}</p>
-    <p>{% if simulated %}Before the first change can be applied, DMS Manager saves the simulated adapter's settings as a starting point. This keeps the demo flow available and does not change a mail server.{% else %}Before the first change can be applied, DMS Manager has to save the mail server's current settings as a starting point. Saving it does not change the mail server.{% endif %}</p>
-    {% if starting_point.preview %}
-    <p>{{ starting_point.preview.count|local_number }} setting(s) were read{% if simulated %} from the simulated adapter{% endif %}{% if starting_point.preview.unknown %}; {{ starting_point.preview.unknown|local_number }} could not be read and stay unknown. Unknown values are never treated as verified.{% else %}.{% endif %}</p>
-    <details class="ui-disclosure">
-      <summary>Settings that would be saved</summary>
-      {% call ui.grid(["Setting", "Current value"], "Settings read from the simulated adapter" if simulated else "Settings read from the mail server", empty=not starting_point.preview.settings, empty_message="No settings could be read.") %}
-        {% for title, value in starting_point.preview.settings %}<tr><th scope="row">{{ title }}</th><td>{{ value }}</td></tr>{% endfor %}
-      {% endcall %}
-    </details>
     {% endif %}
-    {% if starting_point.reading %}
-    <p>{{ ui.pending_slot() }}</p>
-    {% elif starting_point.problem %}
-    {{ ui.notice({"kind": "warning", "title": "Not ready to save", "text": starting_point.problem}) }}
+    {% if starting_point.preview %}
+    <p class="starting-point-source" data-starting-point-source>
+      {{ ui.tag("Simulated adapter" if simulated else "Current mail server", "info") }}
+      <span>{% if starting_point.preview.count > starting_point.preview.settings|length %}Preview: first {{ starting_point.preview.settings|length }} of {{ starting_point.preview.count|local_number }} settings{% else %}{{ starting_point.preview.count|local_number }} settings{% endif %}{% if starting_point.preview.unknown %} · {{ starting_point.preview.unknown|local_number }} unknown{% elif starting_point.preview.complete %} · all readable{% else %} · unavailable{% endif %}</span>
+    </p>
     {% endif %}
     {% if starting_point.can_save %}
     {% call ui.hx_form("/ui/changes/starting-point", "Save the starting point", "starting-point") %}
       <input type="hidden" name="digest" value="{{ starting_point.preview.digest }}">
-      <div class="button-row">{{ ui.button("Use the simulated adapter state as the starting point" if simulated else "Use the current mail server state as the starting point", kind="primary", type="submit") }}</div>
+      <div class="button-row">{{ ui.button("Save starting point", kind="primary", type="submit") }}</div>
     {% endcall %}
-    {% elif not access.decide %}
-    <p>An administrator who may decide reconciliation has to confirm the starting point.</p>
+    {% elif starting_point.reading %}
+    <p>{{ ui.pending_slot() }}</p>
+    {% elif starting_point.problem %}
+    {{ ui.notice({"kind": "warning", "title": "Not ready to save", "text": starting_point.problem}) }}
+    {% endif %}
+    {% if starting_point.preview %}
+    <details class="ui-disclosure starting-point-preview">
+      <summary>Settings preview{% if starting_point.preview.settings|length > 12 %} · scroll within the list to view all {{ starting_point.preview.settings|length }} settings{% endif %}</summary>
+      <div class="table-wrap starting-point-table-wrap{% if starting_point.preview.settings|length > 12 %} starting-point-table-scroll{% endif %}" role="region" aria-label="Starting point settings"{% if starting_point.preview.settings|length > 12 %} tabindex="0"{% endif %}>
+        <table class="ui-table starting-point-table">
+          <caption class="u-visually-hidden">Setting values from the {{ "simulated adapter" if simulated else "current mail server" }}</caption>
+          <thead><tr><th scope="col">Setting</th><th scope="col">Value</th></tr></thead>
+          <tbody>
+            {% if starting_point.preview.settings %}
+            {% for title, value in starting_point.preview.settings %}<tr><th scope="row">{{ title }}</th><td>{{ value }}</td></tr>{% endfor %}
+            {% else %}<tr><td colspan="2"><div class="empty-state">No settings could be read.</div></td></tr>{% endif %}
+          </tbody>
+        </table>
+      </div>
+    </details>
     {% endif %}
   </section>
   {% endif %}

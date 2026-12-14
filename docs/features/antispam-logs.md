@@ -1,6 +1,6 @@
 # Anti-Spam and logs
 ## Anti-Spam
-The *Anti-Spam* page has the tabs *Statistics*, *Filtering*, *Learning* and *Rules*. It shows the Rspamd statistics and stages the spam settings and two service switches.
+The *Anti-Spam* page has the tabs *Statistics*, *Filtering*, *Learning* and *Rules*. It shows the Rspamd statistics and stages the spam settings. The service switches for Postgrey and ClamAV are on *System → Services*.
 
 While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection (title, badge, the reason from the readiness check and the link to the next step) instead of service states and the *Rules* tab. *Stage changes* and the switches are disabled with that reason, and the server refuses a change posted anyway. Statistics from the manager's own metric history stay visible.
 
@@ -9,13 +9,11 @@ On the *Filtering* and *Learning* tabs the settings are tiles in two columns (on
 | --- | --- |
 | `spam.greylisting.enabled` | Greylisting of unknown senders by the spam filter. |
 | `spam.learning.auto.enabled` | Automatic spam learning. Off initially, because the mail server learns into one database shared by all mailboxes. |
-| `services.postgrey.enabled` | The separate Postgrey greylisting service, on the *Filtering* tab. It does not depend on Rspamd. |
-| `services.clamav.enabled` | ClamAV virus scanning (tile *Virus scanning*), on the *Filtering* tab. It does not depend on Rspamd. |
 
-All four are start settings: the executor applies them and restarts the affected services, and each counts as
+Both are start settings: the executor applies them and restarts the affected services, and each counts as
 effective only when the running mail server confirms it. See
 [Mail server settings](mail-server-settings.md) and [Start settings](changes-and-drift.md#start-settings).
-The two spam settings need the Rspamd service and are refused while it is disabled. The other service switches and the
+The two spam settings need the Rspamd service and are refused while it is disabled. The service switches are on *System → Services*; the
 DKIM signing engine are not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
 The *Rules* tab shows *Allow lists, block lists and scores* and *Filter rules* with the status *Not supported*; it has no controls. Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.
@@ -53,13 +51,14 @@ example on a filesystem without ACL support, the page shows the reason instead o
 ## Services
 
 The *Services* tab of the *System* page lists SMTP, Submission and the service switches of the mail server in a table with the columns
-*Service*, *Running*, *Last check* and *Details*. A line above the table counts the rows per state: *Active*,
+*Service*, *Running*, *Last check*, *Details* and *Switch*. A line above the table counts the rows per state: *Active*,
 *Inactive* and *Unknown*, plus *Analyzing* while the first check of a service is still running.
 
 | Column | Shows |
 | --- | --- |
 | Running | The result of a check in the running container: *Active*, *Inactive*, *Unknown* or *Analyzing*. |
 | Last check | How long ago the check ran (seconds, minutes or hours). *No check yet* before the first result; *n/a* for a service without a runtime check (the cause is under *Details*). |
+| Switch | A switch for a changeable service (Postgrey, ClamAV) when you may stage changes and the mail server is connected; flipping it stages the change at once. Every other row names why it has no switch. |
 | Details | The cause of the state, the value written to the start files, the default, who can change the switch and whether a change is staged. |
 
 Each row has the anchor `#service-<name>`, for example `#service-imap`; the dashboard Services widget links to it. While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection instead of the table, and the *System* page shows the same state in *DMS version*, *Compatibility*, *Configuration writes* and *Service health*. While the first read is outstanding all of them show *Analyzing*.
@@ -77,5 +76,5 @@ events). It starts no timer to poll. After the connection was lost and restored,
 browser tab is hidden, updates wait until it is visible.
 
 A service switch that can be changed is a start setting and is applied as described in
-[Mail server settings](mail-server-settings.md). The page only reads the switches; the *Details* of a changeable
-service link to the *Anti-Spam* page, where it is staged (for users who may stage changes).
+[Mail server settings](mail-server-settings.md). Flipping a switch in the *Switch* column stages the change (see [Changes](changes-and-drift.md)); it takes effect after you apply the
+change set. Users who may not stage changes see the reason instead of a switch.

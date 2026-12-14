@@ -349,9 +349,13 @@ def test_without_a_starting_point_the_cart_explains_the_blocker_and_offers_one_c
         world.services, "activation", SimpleNamespace(starting_point_refusal=lambda _principal: "foreign_configuration")
     )
     page = browser.get("/ui/changes").text
-    assert "Changes can be staged, but not applied yet" in page
+    assert "Starting point required" in page
     assert "holds mailboxes or aliases that the setup did not create" in page
-    assert "Use the current mail server state as the starting point" in page
+    assert "Simulated adapter" in page
+    assert "Save starting point" in page
+    section = page.split('id="changes-starting-point"', 1)[1].split("</section>", 1)[0]
+    assert '<details class="ui-disclosure starting-point-preview">' in section
+    assert 'class="u-visually-hidden"' in section
     refused = browser.post("/ui/changes/1/prepare")
     assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert 'id="apply-confirm"' not in refused.text
@@ -377,7 +381,7 @@ def test_an_incomplete_or_unreadable_preview_offers_no_button(world: ApiWorld, m
     assert 'hx-post="/ui/changes/starting-point"' not in page
     operator = Browser(world, "operator").get("/ui/changes").text
     assert 'hx-post="/ui/changes/starting-point"' not in operator
-    assert "confirm the starting point" in operator
+    assert "An administrator must save a starting point" in operator
 
 
 def test_a_removal_is_shown_with_exactly_one_confirmation_and_nothing_is_applied(world: ApiWorld) -> None:

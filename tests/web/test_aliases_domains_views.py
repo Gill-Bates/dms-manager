@@ -320,7 +320,7 @@ def _dkim_audit(world: ApiWorld) -> list[dict[str, object]]:
 
 
 def test_loading_the_dkim_tab_generates_no_key_and_shows_no_signing_status(dkim_world: ApiWorld) -> None:
-    answer = Browser(dkim_world).get("/ui/domains")
+    answer = Browser(dkim_world).get("/ui/domains/example.org")
     assert answer.status_code == HTTPStatus.OK
     assert 'hx-post="/ui/domains/dkim-generate"' in answer.text
     assert STAGED_NOTICE not in answer.text
@@ -370,7 +370,7 @@ def test_another_active_selector_is_shown_apart_from_the_staged_key(dkim_world: 
 @pytest.mark.parametrize("name", ["operator", "viewer"])
 def test_only_an_administrator_may_generate_a_dkim_key(dkim_world: ApiWorld, name: str) -> None:
     browser = Browser(dkim_world, name)
-    assert 'hx-post="/ui/domains/dkim-generate"' not in browser.get("/ui/domains").text
+    assert 'hx-post="/ui/domains/dkim-generate"' not in browser.get("/ui/domains/example.org").text
     answer = browser.post("/ui/domains/dkim-generate", domain="example.org", selector="mail")
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert _toast_of(answer)["title"] == "Not authorized"
@@ -573,7 +573,7 @@ def _dkim_cache(
     return cache
 
 
-def _dkim_panel(browser: Browser, path: str = "/ui/domains") -> str:
+def _dkim_panel(browser: Browser, path: str = "/ui/domains/example.org") -> str:
     """The DKIM tab of the page, unescaped."""
     page = html.unescape(browser.get(path).text)
     return page.split('id="dkim-panel"', 1)[1].split('id="domain-spf-pane"', 1)[0]
@@ -698,7 +698,7 @@ def test_a_missing_key_shows_the_generator_instead_of_the_evaluation_with_the_do
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _dkim_cache(monkeypatch, CheckStatus.MISSING)
-    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    page = html.unescape(Browser(dkim_world).get("/ui/domains/example.org").text)
     panel = page.split('id="dkim-panel"', 1)[1].split('id="domain-spf-pane"', 1)[0]
     assert 'data-dkim-state="missing"' in panel
     assert 'hx-post="/ui/domains/dkim-generate"' in panel
@@ -853,6 +853,9 @@ def test_a_read_only_user_gets_no_generator_and_no_key_data_from_the_dkim_pages(
     assert 'hx-post="/ui/domains/dkim-generate"' not in page
     assert "dkim-generate-selector" not in page
     _no_key_material(page, pem)
+    edit = browser.client.get("/ui/domains/example.org", follow_redirects=False)
+    assert edit.status_code == HTTPStatus.SEE_OTHER
+    assert edit.headers["location"] == "/ui/domains"
     assert browser.get("/ui/domains/dkim-state?domain=example.org").status_code == HTTPStatus.FORBIDDEN
 
 
@@ -1138,7 +1141,7 @@ def test_cached_dns_results_show_as_row_badges_and_a_failed_lookup_is_never_gree
         dkim=(CheckStatus.TIMEOUT, None),
         dmarc=(CheckStatus.DIVERGENT, "v=DMARC1; p=none"),
     )
-    page = Browser(dkim_world).get("/ui/domains").text
+    page = Browser(dkim_world).get("/ui/domains/example.org").text
     row = page.split("<tbody", 1)[1].split("</tr>", 1)[0]
     assert "Missing" in row and "Unknown" in row and "Correct" not in row
     assert "data-dns-warnings" not in page
@@ -1154,7 +1157,7 @@ def test_the_domains_list_shows_cached_dns_dkim_spf_and_tls_status_without_the_o
         spf=(CheckStatus.MISSING, None),
         dkim=(CheckStatus.DIVERGENT, PUBLISHED),
     )
-    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    page = html.unescape(Browser(dkim_world).get("/ui/domains/example.org").text)
     header = page.split("<thead", 1)[1].split("</thead>", 1)[0]
     assert [word for word in ("Domain", "DNS", "DKIM", "SPF", "TLS", "Change", "Actions") if f">{word}<" in header] == [
         "Domain",
@@ -1209,7 +1212,7 @@ def _spf_cache(
     cache.store(DnsReport("example.org", (DnsCheckItem("SPF", "example.org", status, None, actual, detail),)))
 
 
-def _spf_panel(browser: Browser, path: str = "/ui/domains") -> str:
+def _spf_panel(browser: Browser, path: str = "/ui/domains/example.org") -> str:
     """The SPF tab of the page, unescaped."""
     page = html.unescape(browser.get(path).text)
     return page.split('id="spf-panel"', 1)[1].split('id="domain-dmarc-pane"', 1)[0]
@@ -1276,7 +1279,7 @@ def test_an_invalid_spf_record_is_a_mismatch_with_the_reason(
 def test_a_published_spf_text_is_escaped_and_bounded(dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     hostile = "v=spf1 <script>alert(1)</script> " + "x" * 5000
     _spf_cache(monkeypatch, CheckStatus.DIVERGENT, hostile, "malformed")
-    answer = Browser(dkim_world).get("/ui/domains")
+    answer = Browser(dkim_world).get("/ui/domains/example.org")
     assert "<script>alert(1)</script>" not in answer.text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in answer.text
     assert "x" * 2001 not in answer.text
@@ -1343,7 +1346,7 @@ def _dmarc_cache(
     cache.store(DnsReport("example.org", (DnsCheckItem("DMARC", "_dmarc.example.org", status, None, actual, detail),)))
 
 
-def _dmarc_panel(browser: Browser, path: str = "/ui/domains") -> str:
+def _dmarc_panel(browser: Browser, path: str = "/ui/domains/example.org") -> str:
     """The DMARC tab of the page, unescaped."""
     page = html.unescape(browser.get(path).text)
     return page.split('id="dmarc-panel"', 1)[1]
@@ -1356,7 +1359,7 @@ def test_the_dmarc_tab_follows_the_spf_tab_and_suggests_the_record_for_a_missing
     dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _dmarc_cache(monkeypatch, CheckStatus.MISSING)
-    page = html.unescape(Browser(dkim_world).get("/ui/domains").text)
+    page = html.unescape(Browser(dkim_world).get("/ui/domains/example.org").text)
     assert page.index('id="domain-spf-tab"') < page.index('id="domain-dmarc-tab"')
     assert 'id="domain-dmarc-pane"' in page
     panel = _dmarc_panel(Browser(dkim_world))
@@ -1408,7 +1411,7 @@ def test_a_failed_dmarc_lookup_is_unknown_and_never_correct(
 
 def test_a_published_dmarc_text_is_escaped_and_bounded(dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch) -> None:
     _dmarc_cache(monkeypatch, CheckStatus.DIVERGENT, "<script>alert(1)</script>" + "x" * 5000, "malformed entry")
-    raw = Browser(dkim_world).get("/ui/domains").text
+    raw = Browser(dkim_world).get("/ui/domains/example.org").text
     assert "<script>alert(1)</script>" not in raw
     assert "x" * 2100 not in raw
 
@@ -1910,6 +1913,17 @@ def test_the_aliases_page_is_unchanged_with_a_connected_dms(world: ApiWorld) -> 
     assert "Stage removal" in page
 
 
+def test_missing_domain_offers_the_prerequisite_before_alias_creation() -> None:
+    browser = Browser(build_world(mailboxes={}))
+    listed = browser.get("/ui/aliases").text
+    assert 'href="/ui/domains"' in listed
+    assert "Create a domain first" in listed
+    create = browser.get("/ui/aliases/new").text
+    assert "Create alias" in create
+    assert 'id="alias-create"' not in create
+    assert "Create a domain first" in create
+
+
 @pytest.mark.parametrize(
     ("error", "label"),
     [
@@ -1941,7 +1955,7 @@ def _install_productive_key(world: ApiWorld, marker: bytes = b"PRODUCTIVE-KEY-MA
 
 def test_an_existing_productive_dkim_key_offers_reuse_or_a_new_key(dkim_world: ApiWorld) -> None:
     key = _install_productive_key(dkim_world)
-    body = Browser(dkim_world).get("/ui/domains").text
+    body = Browser(dkim_world).get("/ui/domains/example.org").text
     assert 'hx-post="/ui/domains/dkim-reuse"' in body
     assert 'hx-post="/ui/domains/dkim-regenerate"' in body
     answer = Browser(dkim_world).post("/ui/domains/dkim-reuse", domain="example.org", selector="mail")
@@ -1956,7 +1970,9 @@ def test_an_existing_productive_dkim_key_offers_reuse_or_a_new_key(dkim_world: A
 def test_reusing_a_dkim_key_needs_settings_manage(dkim_world: ApiWorld, name: str) -> None:
     _install_productive_key(dkim_world)
     browser = Browser(dkim_world, name)
-    assert "dkim-reuse" not in browser.get("/ui/domains").text
+    answer = browser.client.get("/ui/domains/example.org", follow_redirects=False)
+    assert answer.status_code == (HTTPStatus.SEE_OTHER if name == "viewer" else HTTPStatus.OK)
+    assert "dkim-reuse" not in answer.text
     answer = browser.post("/ui/domains/dkim-reuse", domain="example.org", selector="mail")
     assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
     assert _toast_of(answer)["title"] == "Not authorized"
@@ -1968,7 +1984,7 @@ def test_the_dkim_reuse_choice_shows_no_key_material(dkim_world: ApiWorld) -> No
     _install_productive_key(dkim_world, b"-----BEGIN PRIVATE KEY-----SECRET")
     browser = Browser(dkim_world)
     pages = [
-        browser.get("/ui/domains").text,
+        browser.get("/ui/domains/example.org").text,
         browser.post("/ui/domains/dkim-reuse", domain="example.org", selector="mail").text,
     ]
     for page in pages:

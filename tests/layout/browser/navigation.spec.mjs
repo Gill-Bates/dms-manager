@@ -5,7 +5,7 @@
 
 // Navigation, landmarks and the DMS offline indicator of the Web_GUI (Requirements 31.1, 31.2, 49.1, 33.4, 50.11).
 import { expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, TEXT, VIEWS, WIDTHS, chartPointsReady, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
+import { CONTROL_URL, VIEWS, WIDTHS, chartPointsReady, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 800 } });
 
@@ -63,15 +63,14 @@ test("the skip link is the first stop and moves the focus to the content", async
 	await expect.poll(() => page.evaluate(() => document.activeElement?.id)).toBe("main-content");
 });
 
-test("every view shows one DMS offline indicator in the top bar and no other simulation mark", async ({ page }) => {
+test("every view identifies the simulated adapter in the top bar", async ({ page }) => {
 	for (const width of [WIDTHS[0], WIDTHS.at(-1)]) {
 		await page.setViewportSize({ width, height: 800 });
 		for (const [title, href] of VIEWS) {
 			await test.step(`${title} at ${width}`, async () => {
 				await page.goto(href);
-				await expect(page.locator(".app-topbar #dms-offline")).toBeVisible();
-				await expect(page.locator("#dms-offline")).toHaveText(TEXT.offline);
-				await expect(page.locator(".ui-status", { hasText: TEXT.simulationMark })).toHaveCount(0);
+				await expect(page.locator(".app-topbar #dms-simulated")).toBeVisible();
+				await expect(page.locator("#dms-simulated")).toContainText("Simulated adapter");
 			});
 		}
 	}
@@ -103,18 +102,20 @@ test("the services view lists every switch with its access and the queue page re
 	await expect(page.locator("main h1")).toHaveText("System");
 	await expect(page.getByRole("tab", { name: "Services" })).toHaveAttribute("aria-selected", "true");
 	await expect(page.locator("main")).not.toContainText(/Preview|not connected to a real DMS/);
-	await expect(page.locator("main .ui-table thead th")).toHaveText(["Service", "Running", "Last check", "Details"]);
+	await expect(page.locator("main .ui-table thead th")).toHaveText(["Service", "Running", "Last check", "Details", "Switch"]);
 	const clamav = await openServiceDetails(page, "clamav");
 	await expect(clamav).toContainText("Changeable");
 	await expect(await openServiceDetails(page, "rspamd")).toContainText("Fixed by the setup");
 	const imap = await openServiceDetails(page, "imap");
 	await expect(imap).toContainText(/Fixed\s+IMAP stays active/);
 	await expect(await openServiceDetails(page, "pop3")).toContainText("Not supported");
-	// The page only reads the switches; changeable ones link to the settings page that stages them.
-	await expect(page.locator("main form")).toHaveCount(0);
-	await expect(page.getByRole("switch")).toHaveCount(0);
-	await expect(clamav.getByRole("link", { name: "Change on Anti-Spam" })).toHaveAttribute("href", "/ui/antispam");
+	// Only the changeable services carry a switch; every other row names why it has none.
+	await expect(page.getByRole("switch")).toHaveCount(2);
+	await expect(clamav.getByRole("switch", { name: "Enable ClamAV" })).toBeVisible();
+	await expect(serviceRow(page, "postgrey").getByRole("switch", { name: "Enable Postgrey" })).toBeVisible();
+	await expect(imap.getByRole("switch")).toHaveCount(0);
 	await expect(imap.getByRole("link")).toHaveCount(0);
+	await expect(page.getByRole("link", { name: "Change on Anti-Spam" })).toHaveCount(0);
 	await page.goto("/ui/queue");
 	await expect(page.locator("main h1")).toHaveText("Mail queue");
 	await expect(page.locator("[data-queue-page]")).toBeVisible();
@@ -197,18 +198,12 @@ test.describe("the services table follows the event stream", () => {
 
 test.describe("staging a service switch", () => {
 	test.use({ pristine: true });
-	test("a changeable switch is staged on the Anti-Spam filtering tab and marked on both pages", async ({ page, request }) => {
+	test("a changeable switch is staged on the Services tab and marked on the page and in the pending changes", async ({ page, request }) => {
 		await page.goto("/ui/antispam");
 		await page.getByRole("tab", { name: "Filtering" }).click();
-		await expect(page.getByRole("switch", { name: "Enable Postgrey greylisting" })).toBeVisible();
-		const form = page.getByRole("form", { name: "Filtering settings", exact: true });
-		await form.getByRole("button", { name: "Stage changes" }).click();
-		await expect(page.locator("[data-toast-status] .ui-notification", { hasText: "No changes to stage." }).last()).toBeVisible();
+		await expect(page.getByRole("switch", { name: /Postgrey|ClamAV/ })).toHaveCount(0);
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveCount(0);
-		await form.getByRole("switch", { name: "Enable ClamAV virus scanning" }).check();
-		await form.getByRole("button", { name: "Stage changes" }).click();
-		await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "1 change staged." }).last()).toBeVisible();
-		await expect(page.locator("#services-clamav-enabled-title")).toContainText("Staged");
+		await stageClamav(page);
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
 		await setServiceCheck(request, "stale");
 		await page.goto("/ui/system?tab=services");
@@ -254,17 +249,12 @@ test.describe("page-ready helpers", () => {
 		await expect(chartPointsReady(page, "#chart-probe", 24, options), "a failed load").rejects.toThrow();
 	});
 });
-/** Stages the ClamAV switch on the Anti-Spam filtering tab as the signed-in actor of the page. */
+/** Stages the ClamAV switch on the System services tab as the signed-in actor of the page. */
 async function stageClamav(page) {
-	await visit(page, "/ui/antispam");
-	await expect(page.locator('[data-chart-tile="antispam-statistics"][data-chart-ready]')).toBeVisible();
-	await page.getByRole("tab", { name: "Filtering" }).click();
-	const form = page.getByRole("form", { name: "Filtering settings", exact: true });
-	await form.getByRole("switch", { name: "Enable ClamAV virus scanning" }).check();
-	await form.getByRole("button", { name: "Stage changes" }).click();
+	await visit(page, "/ui/system?tab=services");
+	await serviceRow(page, "clamav").getByRole("switch", { name: "Enable ClamAV" }).check();
 	await expect(page.locator("[data-toast-status] .ui-notification-success", { hasText: "1 change staged." }).last()).toBeVisible();
 }
-
 test.describe("conflicting service switches", () => {
 	test.use({ pristine: true });
 	test("a switch staged in two open change sets shows the conflict hint without values and links to the changes", async ({ page, newContext, request }) => {
@@ -278,7 +268,7 @@ test.describe("conflicting service switches", () => {
 		const operator = await context.newPage();
 		await signIn(operator, "operator");
 		// The form of the second actor already shows the staged "on"; the opposite value is posted as the setting form does.
-		const answer = await operator.request.post("/ui/antispam/settings", { headers: await unsafeHeaders(context), form: { key: "services.clamav.enabled", value: "false" } });
+		const answer = await operator.request.post("/ui/system/services", { headers: await unsafeHeaders(context), form: { "services.clamav.enabled": "false" } });
 		expect(answer.ok(), `operator staging: ${answer.status()}`).toBe(true);
 		await visit(page, "/ui/system?tab=services");
 		const clamav = await openServiceDetails(page, "clamav");

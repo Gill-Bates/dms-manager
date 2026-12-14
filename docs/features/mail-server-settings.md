@@ -26,8 +26,8 @@ detected as an external change, and the apply stops without overwriting it.
 | Automatic learning | `spam.learning.auto.enabled` | on, off | off | Needs the Rspamd service. |
 | Move spam to Junk folder | `spam.move_to_junk.enabled` | on, off | on | Delivers mail marked as spam into the Junk folder instead of the inbox. |
 | Spam check for authenticated senders | `spam.check_authenticated.enabled` | on, off | off | Needs the Rspamd service. Can mark mail from your own users as spam. |
-| Postgrey service | `services.postgrey.enabled` | on, off | off | Service switch. |
-| ClamAV service | `services.clamav.enabled` | on, off | off | Service switch. |
+| Postgrey service | `services.postgrey.enabled` | on, off | off | Service switch, set on *System → Services*. |
+| ClamAV service | `services.clamav.enabled` | on, off | off | Service switch, set on *System → Services*. |
 | Mail log summary report | `reports.pflogsumm.trigger` | `daily_cron`, `logrotate` | no value | See [Reports and log rotation](#reports-and-log-rotation). |
 | Mail log summary recipients | `reports.pflogsumm.recipient` | list of lowercase e-mail addresses | empty | See [Reports and log rotation](#reports-and-log-rotation). |
 | Mail log summary sender | `reports.pflogsumm.sender` | one lowercase e-mail address | no value | See [Reports and log rotation](#reports-and-log-rotation). |

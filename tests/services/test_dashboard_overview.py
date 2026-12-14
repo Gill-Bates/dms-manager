@@ -481,9 +481,17 @@ def test_an_available_spam_tile_without_a_measured_rate_is_unavailable_not_unsup
 
 def test_the_simulated_adapter_never_counts_as_failed():
     facts = ReadinessFacts(setup_offered=False, prepared=False, dms_reachable=False)
-    overview = build_overview(tiles_of(), assess(facts), simulated=True, times=CheckTimes(CHECKED_AT))
+    tiles = tiles_of()
+    tiles["queue"] = replace(tiles["queue"], simulated=True)
+    tiles["mailboxes"] = replace(tiles["mailboxes"], simulated=True)
+    overview = build_overview(tiles, assess(facts), simulated=True, times=CheckTimes(CHECKED_AT))
     assert overview.state is OperatingState.HEALTHY
     assert overview.simulated
+    assert "Simulated data" in card(overview, "system").summary
+    assert "Simulated data" in card(overview, "mail-flow").summary
+    mailboxes = card(overview, "mailboxes")
+    assert "Simulated data" in mailboxes.summary
+    assert mailboxes.link.href == "/ui/mailboxes"
 
 
 def test_the_header_text_says_nothing_about_availability():

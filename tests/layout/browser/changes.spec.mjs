@@ -7,7 +7,7 @@
 // with their decisions (Requirements 33.9, 32.13, 49). Each scenario starts from the server baseline.
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "./fixtures.mjs";
-import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
+import { CONTROL_URL, layoutIssues, overflowsHorizontally, resetTheme, setTheme, settled, signIn, unsafeHeaders, visit } from "./support.mjs";
 
 test.use({ viewport: { width: 1280, height: 900 } });
 test.use({ pristine: true });
@@ -342,27 +342,30 @@ test("staged changes are grouped, trimmed, reviewed once and applied from the Ch
 		await expect(toggle).toHaveAttribute("aria-expanded", "false");
 		await expect(detail).toBeHidden();
 	});
-	await test.step("the history never scrolls sideways on a narrow viewport, collapsed or opened, in both themes", async () => {
-		await page.setViewportSize({ width: 375, height: 812 });
+	await test.step("the history never scrolls sideways at 1280 px and 375 px, collapsed or opened, in both themes", async () => {
 		try {
-			for (const theme of ["light", "dark"]) {
-				const saved = await page.request.put("/api/v1/me/theme", { headers: await unsafeHeaders(page.context()), data: { theme } });
-				expect(saved.ok()).toBe(true);
-				await visit(page, "/ui/changes");
-				await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
-				await expect(page.locator("#changes-history .ui-status").first()).toBeVisible();
-				for (const opened of [false, true]) {
-					if (opened) {
-						for (const button of await page.locator("#changes-history [data-row-toggle]").all()) {
-							await button.click();
+			for (const width of [1280, 375]) {
+				await page.setViewportSize({ width, height: width === 375 ? 812 : 900 });
+				for (const theme of ["light", "dark"]) {
+					const saved = await page.request.put("/api/v1/me/theme", { headers: await unsafeHeaders(page.context()), data: { theme } });
+					expect(saved.ok()).toBe(true);
+					await visit(page, "/ui/changes");
+					await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+					await expect(page.locator("#changes-history .ui-status").first()).toBeVisible();
+					for (const opened of [false, true]) {
+						if (opened) {
+							for (const button of await page.locator("#changes-history [data-row-toggle]").all()) {
+								await button.click();
+							}
+							await expect(page.locator('#changes-history [data-row-toggle][aria-expanded="false"]')).toHaveCount(0);
+							await page.locator("#changes-history .ui-row-detail details").evaluateAll((list) => list.forEach((element) => { element.open = true; }));
 						}
-						await expect(page.locator('#changes-history [data-row-toggle][aria-expanded="false"]')).toHaveCount(0);
+						expect(await historyOverflow(page), `Recent changes scrolls sideways (${width} px, ${theme}, opened: ${opened})`).toBeLessThanOrEqual(1);
 					}
-					expect(await historyOverflow(page), `Recent changes scrolls sideways (375 px, ${theme}, opened: ${opened})`).toBeLessThanOrEqual(1);
+					expect(await overflowsHorizontally(page), `Changes view overflows the page (${width} px, ${theme})`).toBe(false);
+					const issues = await layoutIssues(page, { label: `Changes result (${width} px, ${theme})` });
+					expect(issues.lines, issues.lines.join("\n")).toEqual([]);
 				}
-				expect(await overflowsHorizontally(page), `Changes view overflows the page (375 px, ${theme})`).toBe(false);
-				const issues = await layoutIssues(page, { label: `Changes result (375 px, ${theme})` });
-				expect(issues.lines, issues.lines.join("\n")).toEqual([]);
 			}
 		} finally {
 			await resetTheme(page);
@@ -451,8 +454,51 @@ test("a missing starting point is explained in Changes and badged on the dashboa
 	try {
 		await visit(page, "/ui/changes");
 		const panel = page.locator("#changes-starting-point");
-		await expect(panel.getByRole("heading", { name: "Changes can be staged, but not applied yet" })).toBeVisible();
-		await expect(panel).toContainText("No starting point has been saved for this mail server yet.");
+		await expect(panel.getByRole("heading", { name: "Starting point required" })).toBeVisible();
+		await expect(panel).toContainText("Save these settings before applying changes.");
+		await expect(panel.locator("[data-starting-point-source]")).toContainText("Simulated adapter");
+		const save = panel.getByRole("button", { name: "Save starting point" });
+		await expect(save).toBeVisible();
+		const disclosure = panel.locator("details.starting-point-preview");
+		await expect(disclosure).not.toHaveAttribute("open", "");
+		await expect(save).toHaveJSProperty("type", "submit");
+		const actionPrecedesPreview = await save.evaluate(
+			(button, selector) => Boolean(button.compareDocumentPosition(document.querySelector(selector)) & Node.DOCUMENT_POSITION_FOLLOWING),
+			"#changes-starting-point details.starting-point-preview",
+		);
+		expect(actionPrecedesPreview).toBe(true);
+		await setTheme(page, "dark");
+		await disclosure.locator("summary").click();
+		const previewTable = panel.getByRole("table", { name: "Setting values from the simulated adapter" });
+		await expect(previewTable).toBeVisible();
+		await expect(previewTable.locator("thead th")).toHaveText(["Setting", "Value"]);
+		const tableRegion = panel.getByRole("region", { name: "Starting point settings" });
+		const scrollable = await tableRegion.evaluate((region) => region.scrollHeight > region.clientHeight);
+		if (scrollable) {
+			await expect(tableRegion).toHaveAttribute("tabindex", "0");
+			await tableRegion.focus();
+			await page.keyboard.press("End");
+			await expect.poll(() => tableRegion.evaluate((region) => region.scrollTop)).toBeGreaterThan(0);
+		}
+		await disclosure.locator("summary").click();
+		await expect(disclosure).not.toHaveAttribute("open", "");
+		await setTheme(page, "light");
+		for (const width of [320, 375]) {
+			await page.setViewportSize({ width, height: 812 });
+			await disclosure.locator("summary").click();
+			const mobileTable = panel.getByRole("table", { name: "Setting values from the simulated adapter" });
+			const fitsRegion = await mobileTable.evaluate((table) => {
+				const region = table.closest("[role='region']");
+				return table.getBoundingClientRect().width <= region.clientWidth + 1;
+			});
+			expect(fitsRegion).toBe(true);
+			await expect(mobileTable.locator("thead th").nth(1)).toBeInViewport();
+			await expect(save).toBeVisible();
+			await expect(save).toBeInViewport();
+			expect(await overflowsHorizontally(page)).toBe(false);
+			await disclosure.locator("summary").click();
+		}
+		await resetTheme(page);
 		await visit(page, "/ui/dashboard");
 		const card = page.locator("#card-open-issues");
 		await expect(card.locator(".overview-sub-badge")).toContainText("No starting point");

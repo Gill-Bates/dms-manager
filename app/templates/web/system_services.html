@@ -15,7 +15,7 @@
         {% for badge in ["active", "inactive", "unknown"] %}<span class="u-nowrap">{{ ui.status_badge(badge) }} <span data-count="{{ badge }}">{{ service_counts[badge] }}</span></span>{% if not loop.last %} {% endif %}{% endfor %}
         {% if service_counts["analyzing"] %}<span class="u-nowrap">{{ ui.status_badge("analyzing") }} <span data-count="analyzing">{{ service_counts["analyzing"] }}</span></span>{% endif %}
       </p>
-      {% call ui.grid(["Service", "Running", "Last check", "Details"], "Mail server services") %}
+      {% call ui.grid(["Service", "Running", "Last check", "Details", "Switch"], "Mail server services") %}
         {% for item in service_rows %}
         {% set live = item.runtime %}
         {% set entry = item.entry %}
@@ -44,13 +44,25 @@
                 <li><strong>Access:</strong>
                   {% if entry.access.value == "fixed" and not entry.reason %}Fixed by the setup{% else %}{{ access_labels.get(entry.access.value, "")|e }}{% endif %}
                   {% if entry.reason %}<small class="text-muted">{{ entry.reason|e }}</small>{% endif %}
-                  {% if entry.access.value == "changeable" and access.stage %}<br><a href="/ui/antispam#antispam-filtering">Change on Anti-Spam</a>{% endif %}
                 </li>
                 {% if entry.staged is not none %}<li><strong>Staged:</strong> {{ ui.status_badge("staged") }}</li>{% endif %}
                 {% if entry.conflicting %}<li><a href="/ui/changes">{{ conflict_label|e }}: open changes disagree</a></li>{% endif %}
                 {% endif %}
               </ul>
             </details>
+            {% endif %}
+          </td>
+          <td class="u-keep-words" data-service-switch>
+            {% if entry and entry.access.value == "changeable" and access.stage %}
+            {% set selected = entry.staged if entry.staged is not none else entry.control_value %}
+            <form class="service-switch" hx-post="/ui/system/services" hx-trigger="change" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find input[type='checkbox']" aria-label="{{ item.label|e }} switch">
+              {{ ui.binary_switch("Enable " ~ item.label, entry.key, checked=(selected == true), field_id="switch-" ~ item.name, label_hidden=True) }}
+            </form>
+            {% elif entry and entry.access.value == "changeable" %}<small class="text-muted">Your role cannot stage changes.</small>
+            {% elif entry and entry.reason %}<small class="text-muted">{{ entry.reason|e }}</small>
+            {% elif entry and entry.access.value == "fixed" %}<small class="text-muted">No switch: fixed.</small>
+            {% elif entry %}<small class="text-muted">Not supported.</small>
+            {% else %}<small class="text-muted">Reported by the probe only.</small>
             {% endif %}
           </td>
         </tr>

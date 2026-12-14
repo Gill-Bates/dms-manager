@@ -15,10 +15,8 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse
 
 from app.adapters.contract import ServiceObservation
-from app.api.v1.deps import get_mail_server
-from app.services.service_profile import ServiceAccess
-from app.web.setting_labels import ANTISPAM_SERVICE_SWITCHES, ANTISPAM_SETTINGS, service_name
-from app.web.settings_area import AreaTile, parse_switch, stage_area
+from app.web.setting_labels import ANTISPAM_SETTINGS
+from app.web.settings_area import AreaTile, stage_area
 from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
 from app.web.views.mailboxes import require_connected
 
@@ -26,10 +24,9 @@ router = APIRouter()
 BODY = "web/antispam_body.html"
 RSPAMD = "rspamd"
 AREAS = {
-    "filtering": ("spam.greylisting.enabled", "services.postgrey.enabled", "services.clamav.enabled"),
+    "filtering": ("spam.greylisting.enabled",),
     "learning": ("spam.learning.auto.enabled",),
 }
-_SERVICE_KEYS = frozenset(item[0] for item in ANTISPAM_SERVICE_SWITCHES)
 PAGE_STYLES = ("/static/css/tiles.css",)
 PAGE_SCRIPTS = ("/static/vendor/chartjs/chart.umd.js", "/static/js/dashboard-charts.js")
 
@@ -52,46 +49,6 @@ def _rspamd_state(ctx: Ctx) -> str:
     return _rspamd_read(ctx)[0]
 
 
-def _service_tiles(ctx: Ctx, availability: dict[str, Any]) -> list[dict[str, Any]]:
-    """The switch tiles of the changeable services; a profile that cannot be read stays visible as a problem."""
-    profile, problem = (None, None)
-    if ctx.access.view and ctx.services.dms_connection().connected:
-        mail_server = get_mail_server(ctx.request, ctx.services)
-        profile, problem = read_view(lambda: mail_server.service_profile.profile(ctx.actor))
-    entries = {} if profile is None else {entry.key: entry for entry in profile.entries}
-    tiles = []
-    for key, label, switch_label, hint in ANTISPAM_SERVICE_SWITCHES:
-        entry = entries.get(key)
-        tiles.append(
-            {
-                "key": key,
-                "label": label,
-                "switch_label": switch_label,
-                "hint": hint,
-                "approved": None if entry is None else entry.control_value,
-                "staged": None if entry is None else entry.staged,
-                "availability": availability.get(key),
-                "editable": entry is not None and entry.access is ServiceAccess.CHANGEABLE,
-                "problem": problem,
-            }
-        )
-    return tiles
-
-
-def _require_changeable_service(ctx: Ctx, key: str) -> str:
-    """The display name of a service switch that may be staged here; any other key is refused."""
-    known = get_mail_server(ctx.request, ctx.services).service_profile.access(key)
-    if known is None:
-        message = "Unknown service."
-        raise ValueError(message)
-    _, access, reason = known
-    name = service_name(key) or key
-    if access is not ServiceAccess.CHANGEABLE:
-        message = f"{name} cannot be changed here: {reason}"
-        raise ValueError(message)
-    return name
-
-
 def _tiles(ctx: Ctx, state: str) -> list[dict[str, Any]]:
     staged = open_items(ctx)
     connected = ctx.services.dms_connection().connected
@@ -111,13 +68,11 @@ def _tiles(ctx: Ctx, state: str) -> list[dict[str, Any]]:
                 "editable": state != "inactive",
             }
         )
-    settings.extend(_service_tiles(ctx, availability))
     for tile in settings:
         status = tile["availability"]
         tile["blocked"] = status is not None and status.status.value == "unsupported"
         if not connected:
             # Without a connection nothing can be staged: keep the tile, disable its control.
-            tile["editable"] = tile["editable"] or tile["key"] in _SERVICE_KEYS
             tile["blocked"] = True
     return settings
 
@@ -163,14 +118,9 @@ def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
 
     def work() -> str:
         require_connected(ctx)
-        if key not in allowed | _SERVICE_KEYS:
+        if key not in allowed:
             message = "Unknown setting."
             raise ValueError(message)
-        if key in _SERVICE_KEYS:
-            wanted = parse_switch(value)
-            name = _require_changeable_service(ctx, key)
-            stage_value(ctx, key, wanted)
-            return f"Service {name} change staged."
         stage_value(ctx, key, value == "true")
         return f"Setting {key} change staged."
 
@@ -192,7 +142,6 @@ def _area_tiles(ctx: Ctx, area: str) -> list[AreaTile]:
                 label=tile["label"],
                 current=selected is True,
                 stageable=tile["editable"] and not tile["blocked"],
-                check=(lambda key=key: _require_changeable_service(ctx, key)) if key in _SERVICE_KEYS else None,
             )
         )
     return tiles

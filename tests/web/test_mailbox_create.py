@@ -47,6 +47,18 @@ def test_page_offers_the_managed_domains_and_is_closed_to_viewers(world: ApiWorl
     assert refused.headers["location"] == "/ui/mailboxes"
 
 
+def test_missing_domain_offers_the_prerequisite_before_mailbox_creation() -> None:
+    browser = Browser(build_world(mailboxes={}))
+    listed = browser.get("/ui/mailboxes").text
+    assert 'href="/ui/domains"' in listed
+    assert "Create a domain first" in listed
+    assert 'data-ui-tab-owner="mailbox-list-tab"' in listed
+    create = browser.get("/ui/mailboxes/new").text
+    assert "Create a new mailbox" in create
+    assert 'id="mailbox-create"' not in create
+    assert "Create a domain first" in create
+
+
 def test_submit_returns_to_the_list_and_submit_and_new_to_an_empty_form(world: ApiWorld) -> None:
     browser = Browser(world)
     again = _create(browser, "new")
