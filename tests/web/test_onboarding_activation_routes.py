@@ -18,6 +18,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.adapters.v17 import MANAGED_FILES
+from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.auth.roles import Role
 from app.container import STARTING_POINT_ATTEMPTS, STARTING_POINT_PAUSE, create_starting_point
 from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
@@ -365,7 +366,7 @@ def test_the_sensitive_setup_routes_need_a_session_and_no_password_confirmation(
 
 
 # --- restart with the postmaster password lost -------------------------------------------------------------------
-DIGEST = "sha256:" + "d" * 64
+DIGEST = SHIPPED_RELEASE.digest
 
 
 def database_bytes(world: ApiWorld, directory: Path) -> bytes:

@@ -26,6 +26,7 @@ from passlib.hash import sha512_crypt
 
 from app.adapters.formats import ACCOUNTS_FORMAT
 from app.adapters.v17.start_set import v17_start_settings
+from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.api.events import EventBus, LiveEvent, StreamTiming, format_frame, stream_frames
 from app.auth.roles import Role
 from app.container import Services
@@ -230,6 +231,40 @@ def test_an_unsafe_target_fails_without_touching_it_and_says_so(rig: Rig, tmp_pa
     assert outside.read_text() == "keep"
     assert rig.activation.status(rig.admin).state is ActivationState.FAILED
     assert audit_results(rig, "onboarding.activation.generate")[-1].startswith("failed")
+
+
+def test_a_matching_declared_release_lets_the_activation_start(rig: Rig) -> None:
+    confirm(rig)
+    service = deep_service(rig, {"now": None}, declared_version=SHIPPED_RELEASE.version)
+    assert service.generate(rig.admin).state is ActivationState.STARTING
+    assert (values_dir(rig) / "OVERRIDE_HOSTNAME").exists()
+
+
+@pytest.mark.parametrize(
+    ("options", "named"),
+    [
+        ({"declared_version": "16.9.9"}, ("16.9.9", SHIPPED_RELEASE.version)),
+        ({"declared_digest": "sha256:" + "d" * 64}, ("d" * 64, SHIPPED_RELEASE.digest)),
+        ({"declared_digest": None}, ("digest none", SHIPPED_RELEASE.digest)),
+    ],
+)
+def test_a_mismatching_declared_release_stops_before_any_start_file_is_written(
+    rig: Rig, options: dict[str, object], named: tuple[str, str]
+) -> None:
+    confirm(rig)
+    service = deep_service(rig, {"now": None}, **options)
+    with pytest.raises(ActivationError) as caught:
+        service.generate(rig.admin)
+    assert caught.value.code is ActivationErrorCode.VERSION_MISMATCH
+    assert all(part in caught.value.cause for part in named)
+    assert not any(values_dir(rig).iterdir())
+    assert not rig.executor.link.setup_marker.exists()
+    assert service.status(rig.admin).state is ActivationState.FAILED
+    failing = service.progress(rig.admin).error
+    assert failing is not None
+    problem = failing.problem
+    assert problem is not None
+    assert all(part in problem.cause for part in named)
 
 
 # --- rights ------------------------------------------------------------------------------------------------------
@@ -556,7 +591,7 @@ def test_staging_a_start_change_needs_the_rights(rig: Rig) -> None:
 
 # --- deployment verification and recovery -------------------------------------------------------------------------
 
-DIGEST = "sha256:" + "c" * 64
+DIGEST = SHIPPED_RELEASE.digest
 
 
 def deep_observation(**changes: object) -> DeploymentObservation:
@@ -656,15 +691,6 @@ def test_a_check_that_cannot_be_observed_keeps_the_activation_unconfirmed(rig: R
     assert status.state is ActivationState.STARTING
     assert {"imap", "image_digest"} <= set(status.unknown)
     assert status.mismatches == ()
-
-
-def test_an_undeclared_digest_keeps_the_activation_unconfirmed(rig: Rig) -> None:
-    confirm(rig)
-    service = deep_service(rig, {"now": deep_observation()}, declared_digest=None)
-    service.generate(rig.admin)
-    status = service.verify(rig.admin)
-    assert status.state is ActivationState.STARTING
-    assert "image_digest" in status.unknown
 
 
 def test_a_probe_that_cannot_reach_the_service_is_unknown_and_audited(rig: Rig) -> None:

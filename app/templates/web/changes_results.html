@@ -84,7 +84,7 @@
         <td>{{ row.change_set.creator }}</td>
         <td class="ui-cell-fill"><div class="ui-cell-clip-row"><span class="ui-cell-clip">{{ row.summary }}</span>{% if row.more %}<span class="ui-cell-more text-muted">+{{ row.more }} more</span>{% endif %}</div></td>
         <td>{{ ui.status_badge(row.change_set.status) }}</td>
-        <td>{{ ui.button("Details", size="compact", icon="expand_more", aria_label="Details for change set #" ~ row.change_set.id, aria_expanded="false", aria_controls=detail_id, data_row_toggle=true) }}</td>
+        <td>{{ ui.button("Details", size="compact", icon="expand_more", icon_only=True, aria_label="Details for change set #" ~ row.change_set.id, aria_expanded="false", aria_controls=detail_id, data_row_toggle=true) }}</td>
       </tr>
       <tr class="ui-row-detail" id="{{ detail_id }}" hidden>
         <td colspan="{{ history_headers|length }}">

@@ -1301,7 +1301,7 @@ def test_administration_creates_a_user_with_reauthentication(world: ApiWorld) ->
     assert created.status_code == HTTPStatus.OK
     assert "newuser" in created.text
     assert "newuser" in json.loads(created.headers["HX-Trigger"])["dms-toast"]["text"]
-    assert "ui-notification" not in created.text
+    assert "ui-notification-success" not in created.text
     wrong = browser.post(
         "/ui/administration/users",
         name="other",

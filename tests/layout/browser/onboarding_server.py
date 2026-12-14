@@ -23,6 +23,7 @@ from pathlib import Path
 import app.container
 import app.main
 from app.__main__ import main
+from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.container import Services, build_services_from_environment
 from app.executor_link import DATA_DIR_ENV, RUN_DIR_ENV
 from app.provisioning.keys import BACKUP_KEY_FILE, SESSION_KEY_FILE, provision_keys
@@ -38,8 +39,8 @@ CONFIG_DIR = "dms-config"
 DATA_DIR = "data"
 MANAGED_DIR = "managed"
 PROBE_FILE = "probe.json"
-DECLARED_VERSION = "17.0.0"
-DECLARED_DIGEST = "sha256:" + "ab" * 32
+DECLARED_VERSION = SHIPPED_RELEASE.version
+DECLARED_DIGEST = SHIPPED_RELEASE.digest
 
 
 def prepare(root: Path) -> None:

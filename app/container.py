@@ -36,7 +36,7 @@ from app.adapters.registry import build_real_adapter
 from app.adapters.simulated import CounterQueryError, CounterSnapshot, SimulatedDmsAdapter
 from app.adapters.tls_trust import optional_path
 from app.adapters.v17.logcursor import SqliteCursorStore
-from app.adapters.version_declaration import SHIPPED_RELEASE
+from app.adapters.version_declaration import SHIPPED_RELEASE, declaration_from_environment
 from app.apply.engine import DEFAULT_HANDLER_END_WAIT, ApplyDependencies, ApplyEngine, ApplyOptions
 from app.apply.verify import LoginVerification
 from app.audit.service import AuditLog, AuditService
@@ -487,6 +487,7 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
                 key_ring=lambda: keyring,
             )
         )
+        declared = declaration_from_environment(environ)
         services.activation = ActivationService(
             database,
             services.auth,
@@ -499,8 +500,8 @@ def build_services_from_environment(environ: Mapping[str, str]) -> Services:
                 dms_state=_dms_state_reader(),
                 not_measured=_NOT_MEASURED,
                 endpoint=environ.get(DMS_HOST_ENV, "").strip() or "the mail server",
-                declared_version=SHIPPED_RELEASE.version,
-                declared_digest=SHIPPED_RELEASE.digest,
+                declared_version=declared.version,
+                declared_digest=declared.image_digest,
                 tls_dir=_optional_path(environ, TLS_DIR_ENV),
                 manager_secrets_dir=_optional_path(environ, SECRETS_DIR_ENV),
                 config_dir=Path(config_dir),

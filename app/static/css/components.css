@@ -910,6 +910,10 @@
 .ui-table.ui-table-compact tr > * {
   vertical-align: middle;
 }
+/* A button cell takes no padding of its own, so the control height does not add to the row. */
+.ui-table.ui-table-compact td:has(> .ui-button) {
+  padding-block: 0;
+}
 
 .ui-table.ui-table-compact :is(th, td):not(.ui-cell-fill) {
   width: 1%;
@@ -941,6 +945,12 @@
   flex: none;
 }
 
+/* On a phone the Staged by column leaves the row; the detail row names the author. */
+@media (width <= 30rem) {
+  #changes-history .ui-table-compact :is(th, td):nth-child(2) {
+    display: none;
+  }
+}
 /* A detail row spans the table, wraps normally and never widens it. */
 .ui-table.ui-table-compact .ui-row-detail > td {
   width: auto;
@@ -1049,6 +1059,8 @@
 
 @media (width <= 48rem) {
   .ui-table { min-width: 40rem; }
+  /* A compact table fits its box instead of scrolling; its detail rows carry what no longer fits. */
+  .ui-table.ui-table-compact { min-width: 0; }
 }
 
 /* Status */

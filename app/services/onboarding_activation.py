@@ -25,7 +25,9 @@ from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from app.adapters.registry import real_adapter_spec
 from app.adapters.v17.start_set import SSL_TYPE_MANUAL, check_consistency, render_start_set, v17_start_settings
+from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.auth.roles import PERMISSION_SETTINGS
 from app.db.sqlite.repositories import AuditEvent, DesiredStateRepository, SettingsRepository, utc_now
 from app.services.dms_start_writer import DmsStartWriter, StartPlan, StartWriteError, WriterDirectories
@@ -86,6 +88,7 @@ class ActivationErrorCode(StrEnum):
     USE_CHANGE_SET = "use_change_set"
     VALIDATION_FAILED = "validation_failed"
     ARTIFACT_UNWRITABLE = "artifact_unwritable"
+    VERSION_MISMATCH = "version_mismatch"
     NOT_GENERATED = "not_generated"
     ALREADY_VERIFIED = "already_verified"
     STAGING_UNAVAILABLE = "staging_unavailable"
@@ -116,6 +119,11 @@ _ERROR_TEXT = {
         "The start files could not be written",
         "managed directory",
         "Check that the configured staging directory exists and is writable by the manager, then retry.",
+    ),
+    ActivationErrorCode.VERSION_MISMATCH: (
+        "The declared DMS release does not match this manager",
+        "DMS version and image digest",
+        "Deploy the DMS image this manager release ships with, then press 'Try again'.",
     ),
     ActivationErrorCode.ALREADY_VERIFIED: (
         "The activation is already verified",
@@ -262,6 +270,7 @@ class ActivationService:
             self._deny(principal, action, ActivationErrorCode.USE_CHANGE_SET)
         self._require_onboarding_owner(principal, action)
         variables = self._validated(principal, action)
+        self._require_declared_release(principal, action)
         record = self._load() or {}
         text = render_start_set(variables)
         plan = self._plan(principal, variables)
@@ -692,6 +701,34 @@ class ActivationService:
             self._staging.stage_change(principal.actor, view.id, key, value)
         self._record(principal, action, "success")
         return self._staging.get_change_set(principal.actor, view.id)
+
+    def _require_declared_release(self, principal: Principal, action: str) -> None:
+        """Stop before any start file is written when the declared release is not the one this manager ships."""
+        options = self._options
+        version, digest = options.declared_version, options.declared_digest
+        if version is None and digest is None:
+            version, digest = SHIPPED_RELEASE.version, SHIPPED_RELEASE.digest
+        version, digest = version or "none", (digest or "none").lower()
+        problem = None
+        if (version, digest) != (SHIPPED_RELEASE.version, SHIPPED_RELEASE.digest):
+            problem = (
+                f"this manager expects DMS {SHIPPED_RELEASE.version} with image digest {SHIPPED_RELEASE.digest}, "
+                f"but DMS {version} with image digest {digest} is declared"
+            )
+        elif real_adapter_spec(version) is None:
+            problem = f"this manager has no adapter for the declared DMS version {version}"
+        if problem is None:
+            return
+        error = ActivationError(ActivationErrorCode.VERSION_MISMATCH, problem[0].upper() + problem[1:])
+        failure = {
+            "state": ActivationState.FAILED.value,
+            "reason": problem,
+            "failed_stage": "configuration_written",
+            "problem": {"cause": error.cause, "correction": error.correction},
+        }
+        self._store({**(self._load() or {}), **failure, "target": error.value})
+        self._record(principal, action, "failed: declared release mismatch")
+        raise error
 
     def _validated(self, principal: Principal, action: str) -> dict[str, str]:
         try:

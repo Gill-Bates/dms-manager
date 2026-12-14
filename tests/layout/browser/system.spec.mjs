@@ -53,6 +53,6 @@ test("without JavaScript the page shows the tab of the URL and the tabs are link
 	await expect(page.locator("#services-running")).toBeVisible();
 	await expect(page.getByText("Versions and compatibility")).toHaveCount(0);
 	await tab(page, "Overview").click();
-	await expect(page).toHaveURL(/\/ui\/system$/);
+	await expect(page).toHaveURL(/\/ui\/system\?tab=overview$/);
 	await expect(page.getByText("Versions and compatibility")).toBeVisible();
 });

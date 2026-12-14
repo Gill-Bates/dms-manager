@@ -28,6 +28,7 @@ DNS_ADVISORY = "The DNS check covers MX, SPF, DKIM, and DMARC; reverse DNS (PTR)
 LOGIN_PROMPT = (
     "The mail server is ready for its final authentication check. Enter the postmaster password once to continue."
 )
+_WRITE_CORRECTION = "Check that the configured staging directory exists and is writable by the manager, then try again."
 _COMPOSE_LOGS = "docker compose logs mailserver"
 _SECONDS_PER_MINUTE = 60
 
@@ -220,10 +221,11 @@ def build_progress(
             (_item(ItemName.CONFIGURATION_WRITTEN, ItemState.PENDING, _PENDING_TEXT),),
         )
     if record.get("failed_stage") == StageName.CONFIGURATION_WRITTEN.value:
+        declared = record.get("problem") or {}
         problem = StageProblem(
-            "The start files could not be written",
+            str(declared.get("cause", "The start files could not be written")),
             str(record.get("target", "the managed directory")),
-            "Check that the configured staging directory exists and is writable by the manager, then try again.",
+            str(declared.get("correction", _WRITE_CORRECTION)),
             (str(record.get("reason", "")),),
         )
         failed = (_item(ItemName.CONFIGURATION_WRITTEN, ItemState.FAILED, "", problem),)
