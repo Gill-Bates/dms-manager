@@ -140,6 +140,23 @@ ERROR_TEXT = {
     "reauth_required": "Confirm this action with your current password.",
     "reauth_failed": "Password confirmation failed.",
     "reauth_unavailable": "This action requires an authenticated user session.",
+    "upload_too_large": "The backup file is larger than the upload limit. Nothing was stored.",
+    "backup_unavailable": "No backup key is configured, so there are no backups.",
+    "backup_not_found": "The backup file does not exist.",
+    "confirmation_required": "Confirm the restore before it can start.",
+    "restore_in_progress": "A backup or restore is already running. Try again when it has finished.",
+    "format_invalid": "The file is not a management backup of this application.",
+    "incompatible": "The backup does not match this application version or database schema. Nothing was replaced.",
+    "checksum_missing": "The checksum file of the backup is missing. Nothing was replaced.",
+    "checksum_mismatch": "The backup does not match its checksum. Nothing was replaced.",
+    "missing_key": "The backup key is not available. Nothing was replaced.",
+    "unknown_key": "The backup was made with a key that is not configured. Nothing was replaced.",
+    "authentication_failed": "The backup could not be authenticated with the configured key. Nothing was replaced.",
+    "integrity_failed": "The backup failed the database integrity checks. Nothing was replaced.",
+    "restore_failed": "The restore failed. Check the restore protocol in the backup directory.",
+    "restore_incomplete": "The restore did not finish. Check the restore protocol in the backup directory.",
+    "backup_failed": "The backup could not be created.",
+    "verification_failed": "The new backup failed its verification and was not kept.",
 }
 
 

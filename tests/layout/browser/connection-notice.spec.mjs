@@ -19,7 +19,7 @@ const PAGES = [
 	["queue", "/ui/queue"],
 	["dashboard", "/ui/dashboard"],
 	["system", "/ui/system"],
-	["services", "/ui/system/services"],
+	["services", "/ui/system?tab=services"],
 	["domains", "/ui/domains"],
 	["mailboxes", "/ui/mailboxes"],
 	["aliases", "/ui/aliases"],

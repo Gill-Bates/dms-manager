@@ -1,0 +1,58 @@
+{% import "components/ui.html" as ui %}
+{% macro restore_dialog(id, upload) %}
+  {% call ui.dialog(id, "Restore management backup", intent="critical", size="compact", close=True) %}
+    <form class="form-panel" id="{{ id }}-form" hx-post="{{ '/ui/system/backup/restore-upload' if upload else '/ui/system/backup/restore' }}"{% if upload %} hx-encoding="multipart/form-data"{% endif %} hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" data-restore-form aria-labelledby="{{ id }}-title">
+      <div class="ui-modal-body">
+        <p id="{{ id }}-consequence">{% if upload %}The uploaded file{% else %}<strong class="u-mono u-keep-words" data-fill-text="file"></strong>{% endif %} replaces the users, settings, change sets, audit history and stored metrics of this application. A safety backup of the current data is taken first and named in the result. All sessions end and everyone signs in again. The mail server data is not touched.</p>
+        {% if upload %}
+        {{ ui.field("Backup file", "file", input_type="file", required=True, id_prefix=id, accept=".dmsbak", data_max_bytes=max_upload_bytes, hint="Only a .dmsbak file of this application, at most " ~ max_upload_mib ~ " MiB. The metrics file is not part of an upload, so the metrics data is not restored.") }}
+        {% else %}
+        <input type="hidden" name="file" value="">
+        {% endif %}
+        {{ ui.password_field("Your password to confirm", "reauth_password", "reauth_password", purpose="current", mark=False, id_prefix=id) }}
+        {{ ui.checkbox("I understand that the current data is replaced.", "confirmed", id_prefix=id, required=True) }}
+      </div>
+      <footer class="ui-modal-footer">
+        {{ ui.button("Cancel", data_dialog_close=True) }}
+        {{ ui.button("Restore management backup", kind="danger", type="submit", disabled=True, data_restore_submit=True) }}
+      </footer>
+    </form>
+  {% endcall %}
+{% endmacro %}
+{% if not access.settings %}
+{{ ui.notice({"kind": "info", "title": "Backups", "text": "Listing, downloading and restoring backups needs the permission to manage settings."}) }}
+{% else %}
+{% call ui.card("Management data backups", "backup-title") %}
+  {% if not backup_configured %}
+  {{ ui.notice({"kind": "warning", "title": "No backup key", "text": "No backup directory and encryption key are configured, so no backup can be created, listed or restored."}) }}
+  {% else %}
+  <p>The encrypted management backup holds the data of this application only, not the mail server data. A backup can be restored only with the key that made it.</p>
+  <div class="button-row">
+    <form hx-post="/ui/system/backup" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find button[type='submit']" aria-label="Create management backup">
+      {{ ui.button("Create management backup", kind="primary", type="submit") }}
+    </form>
+    {{ ui.dialog_open("backup-upload-dialog", "Restore from file", icon="upload_file") }}
+  </div>
+  {% if backup_problem %}{{ ui.notice({"kind": "error", "title": "Backups unavailable", "text": backup_problem}) }}{% endif %}
+  {% call ui.grid(["Name", "Created", "Size", "Actions"], "Management backups", empty=(not backup_entries and not backup_problem), empty_message="No backups yet. Create the first one.") %}
+    {% for item in backup_entries %}
+    <tr>
+      <th scope="row" class="u-mono u-keep-words">{{ item.name|e }}</th>
+      <td>{{ item.created_at|local_time }}</td>
+      <td class="ui-cell-numeric">{{ item.size|e }}</td>
+      <td>
+        <div class="button-row">
+          {{ ui.link_button("Download", "/ui/system/backup/download?file=" ~ (item.name|urlencode), size="compact", icon="download", aria_label="Download " ~ item.name) }}
+          {{ ui.dialog_open("backup-restore-dialog", "Restore", kind="danger", size="compact", icon="restore", data_fill_file=item.name, aria_label="Restore " ~ item.name) }}
+        </div>
+      </td>
+    </tr>
+    {% endfor %}
+  {% endcall %}
+  {% endif %}
+{% endcall %}
+{% if backup_configured %}
+{{ restore_dialog("backup-restore-dialog", False) }}
+{{ restore_dialog("backup-upload-dialog", True) }}
+{% endif %}
+{% endif %}

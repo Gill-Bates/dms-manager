@@ -52,7 +52,7 @@ def test_dashboard_heroes_keep_unknown_states_critical_counts_and_raw_numbers() 
         card(
             "system",
             [line("Service state", "Partially verified"), line("Core checks", None)],
-            "/ui/system/services",
+            "/ui/system?tab=services",
             summary="Core checks: Unknown",
         ),
         card(

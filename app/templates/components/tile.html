@@ -68,7 +68,7 @@
         <ul class="tile-list tile-service-list">
           {% for problem in widget.problems %}
           <li data-service="{{ problem.service }}" data-condition="{{ problem.badge }}">
-            <a href="/ui/system/services#service-{{ problem.service }}">{{ problem.display }}</a> {{ ui.status_badge(problem.badge) }}
+            <a href="/ui/system?tab=services#service-{{ problem.service }}">{{ problem.display }}</a> {{ ui.status_badge(problem.badge) }}
             <span class="tile-caption" data-service-reason>{{ problem.reason|ui_text }}</span>
           </li>
           {% endfor %}

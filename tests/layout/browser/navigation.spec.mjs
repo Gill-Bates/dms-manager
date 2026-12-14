@@ -96,11 +96,12 @@ async function openServiceDetails(page, name) {
 test("the services view lists every switch with its access and the queue page renders", async ({ page, request }) => {
 	// A healthy row has no Details; the disclosures of the other rows are only reachable while their check is stale.
 	await setServiceCheck(request, "fresh");
-	await page.goto("/ui/system/services");
+	await page.goto("/ui/system?tab=services");
 	await expect(serviceRow(page, "rspamd").locator("details")).toHaveCount(0);
 	await setServiceCheck(request, "stale");
-	await page.goto("/ui/system/services");
-	await expect(page.locator("main h1")).toHaveText("System → Services");
+	await page.goto("/ui/system?tab=services");
+	await expect(page.locator("main h1")).toHaveText("System");
+	await expect(page.getByRole("tab", { name: "Services" })).toHaveAttribute("aria-selected", "true");
 	await expect(page.locator("main")).not.toContainText(/Preview|not connected to a real DMS/);
 	await expect(page.locator("main .ui-table thead th")).toHaveText(["Service", "Running", "Last check", "Details"]);
 	const clamav = await openServiceDetails(page, "clamav");
@@ -124,12 +125,12 @@ for (const width of [1280, 375]) {
 	test(`a service row anchor scrolls its row into view on the services page at ${width} px`, async ({ page, request }) => {
 		await setServiceCheck(request, "fresh");
 		await page.setViewportSize({ width, height: 600 });
-		await page.goto("/ui/system/services");
+		await page.goto("/ui/system?tab=services");
 		const heads = page.locator("main tbody th[id^='service-']");
 		await expect(heads.first()).toBeVisible();
 		const lastId = await heads.last().getAttribute("id");
 		await expect(heads.last(), "the last row starts below the first screen").not.toBeInViewport();
-		await page.goto(`/ui/system/services#${lastId}`);
+		await page.goto(`/ui/system?tab=services#${lastId}`);
 		await expect(page.locator(`#${lastId}`)).toBeInViewport();
 		await expect(heads.first()).not.toBeInViewport();
 		expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
@@ -147,7 +148,8 @@ const running = (row) => row.locator("td").first().locator(".ui-status");
 async function recordServiceReloads(page) {
 	const fragments = [];
 	page.on("request", (request) => {
-		if (new URL(request.url()).pathname === "/ui/system/services" && request.headers()["hx-request"] === "true") fragments.push(request.url());
+		const url = new URL(request.url());
+		if (url.pathname === "/ui/system" && url.searchParams.get("tab") === "services" && request.headers()["hx-request"] === "true") fragments.push(request.url());
 	});
 	await page.addInitScript(() => {
 		window.__liveSyncs = 0;
@@ -162,7 +164,7 @@ test.describe("the services table follows the event stream", () => {
 	test("a state change reaches the table without a reload", async ({ page, request }) => {
 		await setServiceCheck(request, "fresh");
 		const fragments = await recordServiceReloads(page);
-		await page.goto("/ui/system/services");
+		await page.goto("/ui/system?tab=services");
 		await page.evaluate(() => { window.__sameDocument = true; });
 		const rspamd = serviceRow(page, "rspamd");
 		await expect(running(rspamd)).toHaveText("Active");
@@ -178,7 +180,7 @@ test.describe("the services table follows the event stream", () => {
 		const fragments = await recordServiceReloads(page);
 		// An ended 200 event stream, as in changes.spec.mjs: engines differ in how they report a refused stream.
 		await page.route("**/ui/events", (route) => route.fulfill({ status: 200, contentType: "text/event-stream", body: "" }));
-		await page.goto("/ui/system/services");
+		await page.goto("/ui/system?tab=services");
 		await expect(page.locator("#live-status")).toHaveAttribute("data-state", "reconnecting");
 		const rspamd = serviceRow(page, "rspamd");
 		await expect(running(rspamd)).toHaveText("Active");
@@ -209,7 +211,7 @@ test.describe("staging a service switch", () => {
 		await expect(page.locator("#services-clamav-enabled-title")).toContainText("Staged");
 		await expect(page.locator("#pending-changes .notification-badge")).toHaveText("1");
 		await setServiceCheck(request, "stale");
-		await page.goto("/ui/system/services");
+		await page.goto("/ui/system?tab=services");
 		await expect(await openServiceDetails(page, "clamav")).toContainText("Staged");
 	});
 });
@@ -269,7 +271,7 @@ test.describe("conflicting service switches", () => {
 		const hint = serviceRow(page, "clamav").getByRole("link", { name: /Overlapping change: open changes disagree/ });
 		await stageClamav(page);
 		await setServiceCheck(request, "stale");
-		await visit(page, "/ui/system/services");
+		await visit(page, "/ui/system?tab=services");
 		await expect(await openServiceDetails(page, "clamav")).toContainText("Staged");
 		await expect(hint).toHaveCount(0);
 		const context = await newContext({ storageState: { cookies: [], origins: [] } });
@@ -278,7 +280,7 @@ test.describe("conflicting service switches", () => {
 		// The form of the second actor already shows the staged "on"; the opposite value is posted as the setting form does.
 		const answer = await operator.request.post("/ui/antispam/settings", { headers: await unsafeHeaders(context), form: { key: "services.clamav.enabled", value: "false" } });
 		expect(answer.ok(), `operator staging: ${answer.status()}`).toBe(true);
-		await visit(page, "/ui/system/services");
+		await visit(page, "/ui/system?tab=services");
 		const clamav = await openServiceDetails(page, "clamav");
 		await expect(hint).toHaveCount(1);
 		await expect(hint).toHaveAttribute("href", "/ui/changes");

@@ -60,6 +60,19 @@
   </ul>
   {% endautoescape %}{%- endmacro %}
 
+{#- A tab strip whose tabs are separate URLs of one route (DMS-TAB-002): links, the server renders the active panel. #}
+{% macro url_tabs(id, label, href, items, active) -%}
+  {% autoescape true %}
+  <ul class="nav nav-pills ju-tabs" id="{{ id|e }}" role="tablist" aria-label="{{ label|e }}" data-ui-url-tabs>
+    {% for tab_id, title, icon in items %}
+    <li class="nav-item" role="presentation">
+      <a class="nav-link{% if tab_id == active %} active{% endif %}" id="{{ tab_id|e }}-tab" href="{{ href|e }}?tab={{ tab_id|e }}" role="tab" aria-selected="{{ 'true' if tab_id == active else 'false' }}"{% if tab_id == active %} aria-controls="{{ tab_id|e }}-pane"{% else %} tabindex="-1"{% endif %}>
+        <span class="material-icons" aria-hidden="true">{{ icon|e }}</span>{{ title|e }}
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+  {% endautoescape %}{%- endmacro %}
 {% macro tab_panel(id, active=False, standalone=False) -%}
   {% autoescape true %}
   <section class="tab-pane ui-tab-panel{% if active %} active show{% endif %}" id="{{ id|e }}-pane"{% if not standalone %} role="tabpanel" aria-labelledby="{{ id|e }}-tab" tabindex="0"{% endif %}>
@@ -392,7 +405,7 @@
   <p>{{ connection.next_step|e }}</p>
   <p>{{ link_button("Start setup", "/ui/setup", kind="primary", icon="play_circle") }}</p>
   {% endif %}
-  {% elif connection.next_step %}<p><a href="/ui/system/services">{{ connection.next_step|e }}</a></p>{% endif %}
+  {% elif connection.next_step %}<p><a href="/ui/system?tab=services">{{ connection.next_step|e }}</a></p>{% endif %}
   {% endif %}
 {%- endmacro %}
 {% macro theme_toggle(extra_class="") -%}

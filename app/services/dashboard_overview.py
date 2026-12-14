@@ -240,7 +240,7 @@ def _count(value: dict[str, Any] | None, key: str) -> int:
 _SETUP = Link("Start setup", "/ui/setup")
 _ACTIVATION = Link("Open activation", "/ui/setup")
 _VERIFY = Link("Verify now", "/ui/setup")
-_SERVICES = Link("Open service status", "/ui/system/services")
+_SERVICES = Link("Open service status", "/ui/system?tab=services")
 
 
 def _noun(count: int, one: str, many: str) -> str:

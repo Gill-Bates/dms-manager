@@ -1,0 +1,45 @@
+{% import "components/ui.html" as ui %}
+{% import "components/pending_refresh.html" as refresh %}
+  <div class="tile-grid">
+    <section class="panel" aria-labelledby="version-title">
+      <h2 id="version-title">Versions and compatibility</h2>
+      {% call ui.grid(["Property", "Value"], "Versions") %}
+        <tr><th scope="row">DMS Manager</th><td>{{ app_version|e }}</td></tr>
+        {% if detection and not connection.connected %}
+        {% for label in ["DMS version", "Compatibility", "Configuration writes"] %}<tr><th scope="row">{{ label }}</th><td>{{ ui.status_badge(connection.badge) }}</td></tr>{% endfor %}
+        {% elif detection %}
+        <tr><th scope="row">DMS version</th><td>{% if detection_pending %}{{ ui.pending_slot() }}{% else %}{{ (detection.version or "unknown")|e }} {% if detection.version_confirmed %}{{ ui.status_badge("verified") }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}{% endif %}</td></tr>
+        <tr><th scope="row">Compatibility</th><td>{% if detection_pending %}{{ ui.pending_slot() }}{% else %}{{ detection.status.value|ui_text|e }}{% endif %}</td></tr>
+        <tr><th scope="row">Configuration writes</th><td>{% if detection_pending %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge("enabled" if detection.writes_enabled else "disabled") }} {{ detection.reason|ui_text|e }}{% endif %}</td></tr>
+        {% endif %}
+      {% endcall %}
+    </section>
+    <section class="panel" aria-labelledby="health-title">
+      <h2 id="health-title">Service health</h2>
+      {% if not connection.connected %}
+      {% call ui.grid(["Service", "State"], "Service status") %}
+        <tr><th scope="row">All services</th><td>{{ ui.status_badge(connection.badge) }}</td></tr>
+      {% endcall %}
+      {% elif problem %}
+        {{ ui.problem_panel("Service health", problem) }}
+      {% else %}
+      <div id="system-service-states"{% if services_pending %} {{ refresh.attrs("/ui/system?tab=overview", services_attempt, also="") }} hx-select="#system-service-states"{% endif %}>
+      {% call ui.grid(["Service", "State"], "Service status", empty=(not service_states)) %}
+        {% for name, state in service_states.items() %}<tr><th scope="row">{{ name|e }}</th><td>{{ ui.service_state(state, name in services_pending) }}</td></tr>{% endfor %}
+      {% endcall %}
+      </div>
+      {% endif %}
+      <p><a href="/ui/system?tab=services">System → Services</a></p>
+    </section>
+    {{ ui.unsupported("Resources", resource_reason, "not_observable") }}
+    <section class="panel" aria-labelledby="coverage-title">
+      <h2 id="coverage-title">Backup coverage</h2>
+      <p>Recovery coverage of the mail server: {% if backup_coverage.recovery_coverage == "partial" %}{{ ui.tag("Partial", "warning") }}{% else %}{{ ui.status_badge("unknown" if backup_coverage.recovery_coverage == "unverified" else backup_coverage.recovery_coverage) }}{% endif %} Only the data below is saved; the rest needs an operator procedure.</p>
+      <h3>Management app (saved)</h3>
+      <p>{{ backup_coverage.app_included | join(", ") }}</p>
+      <h3>DMS configuration (saved by the DMS backup)</h3>
+      <ul>{% for kind, text in backup_coverage.dms_backed_up.items() %}<li>{{ text }}</li>{% endfor %}</ul>
+      <h3>DMS data not saved</h3>
+      <ul>{% for item in backup_coverage.dms_not_backed_up %}<li><strong>{{ item.kind }}</strong>: {{ item.procedure }} ({{ "tested" if item.tested else "not tested" }})</li>{% endfor %}</ul>
+    </section>
+  </div>

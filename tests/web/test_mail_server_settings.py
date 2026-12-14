@@ -104,7 +104,7 @@ def test_the_page_lists_exactly_the_start_settings_of_the_registry_with_separate
     assert {SIZE, MAILBOX} <= expected
     assert set(re.findall(r'data-setting-key="([^"]+)"', page)) == expected
     assert 'href="/ui/system/mail-server"' in page
-    assert 'href="/ui/system/services"' in page
+    assert 'href="/ui/system?tab=services"' in page
     assert state(page, SIZE, "default") == "10240000"
     assert state(page, SIZE, "saved") == "Not set"
     assert state(page, SIZE, "running") == "10240000"
@@ -133,7 +133,7 @@ def test_the_rendered_page_holds_no_dms_representation(world: ApiWorld) -> None:
     assert "file:start" not in page
 
 
-GUI_PAGES = (PAGE, "/ui/changes", "/ui/system/services")
+GUI_PAGES = (PAGE, "/ui/changes", "/ui/system?tab=services")
 
 
 def _gui_contract(world: ApiWorld) -> tuple[list[str], list[tuple[str, object, ChangeItemKind]]]:
@@ -274,7 +274,7 @@ def test_set_to_default_stages_the_default_value_without_resetting_the_setting(w
 def test_services_and_mail_server_pages_share_adoption_labels(world: ApiWorld) -> None:
     apply_value(world, "services.clamav.enabled", True)
     world.refresh()
-    services = Browser(world).get("/ui/system/services").text
+    services = Browser(world).get("/ui/system?tab=services").text
     settings = Browser(world).get(PAGE).text
     assert "Unknown" in services
     assert "Unknown" in settings
@@ -456,7 +456,7 @@ def test_the_page_shows_the_shared_notice_and_no_setting_when_the_dms_is_not_con
         assert notice is not None
         assert f'aria-label="{title}"' in notice.group(0) and f"<span>{badge}</span>" in notice.group(0)
         assert page.count(reason) == 1
-        assert 'href="/ui/system/services"' in page
+        assert 'href="/ui/system?tab=services"' in page
         for word in ("Not supported", "Unsupported", "Stage changes", "data-setting-key", "Not ready to save"):
             assert word not in page
 

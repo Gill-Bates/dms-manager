@@ -26,15 +26,17 @@ from app.container import ServiceParts
 from app.db.sqlite.connection import Database
 from app.db.sqlite.schema import initialize_schema
 from app.metrics.tsdb import MetricStore
+from app.middleware.csrf import CSRF_COOKIE, CSRF_HEADER
 from app.middleware.route_limit import reset_route_limits
 from app.security.crypto import EncryptionKey, KeyRing
-from app.services.backup import BackupConfig, BackupService
+from app.services.backup import MAX_UPLOAD_BYTES, BackupConfig, BackupService
 from app.services.drift import TRIGGER_VIEW, BaselinePreview, DriftError
 from app.services.ports import Actor
 from app.services.readiness import ReadinessFacts, connection
 from app.services.staging import ChangeItemView
 from app.settings.registry import KEY_METRICS_RAW_DAYS
 from app.web.change_text import group_changes, subject_title
+from app.web.multipart import MULTIPART_OVERHEAD_BYTES
 from tests.api.support import LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
 from tests.apply.support import FaultyAdapter
 from tests.conftest import KEY_TEXT
@@ -935,13 +937,13 @@ def test_management_restore_needs_reauthentication_and_takes_a_safety_backup(tmp
     browser = Browser(build_world({ANNA: MIB}, parts=ServiceParts(backup=backup), database=database))
     assert "created and verified" in _toast(browser.post("/ui/system/backup"))["text"]
     file = next(path.name for path in (tmp_path / "backups").glob("*.dmsbak"))
-    page = browser.get("/ui/system").text
-    assert "I confirm that the current management data is replaced." not in page
-    unproven = _toast(browser.post("/ui/system/backup/restore", file=file))
+    page = browser.get("/ui/system?tab=backup").text
+    assert f'data-fill-file="{file}"' in page and f"/ui/system/backup/download?file={file}" in page
+    unproven = _toast(browser.post("/ui/system/backup/restore", file=file, confirmed="1"))
     assert "Confirm this action with your current password." in unproven["text"]
-    padded = _toast(browser.post("/ui/system/backup/restore", file=file, reauth_password=f" {LOGIN} "))
+    padded = _toast(browser.post("/ui/system/backup/restore", file=file, confirmed="1", reauth_password=f" {LOGIN} "))
     assert "restored" not in padded["text"]
-    restored = _toast(browser.post("/ui/system/backup/restore", file=file, reauth_password=LOGIN))
+    restored = _toast(browser.post("/ui/system/backup/restore", file=file, confirmed="1", reauth_password=LOGIN))
     assert "restored" in restored["text"]
     assert len(list((tmp_path / "backups").glob("*.dmsbak"))) == SAFETY_PLUS_ORIGINAL
 
@@ -954,7 +956,7 @@ def test_a_restore_with_a_failed_metric_part_is_shown_as_partial_not_as_restored
     artifact = next((tmp_path / "backups").glob("*.dmsbak"))
     sidecar = artifact.with_name(artifact.name + ".tsdb")
     sidecar.write_bytes(sidecar.read_bytes()[:-5] + b"xxxxx")
-    response = browser.post("/ui/system/backup/restore", file=artifact.name, reauth_password=LOGIN)
+    response = browser.post("/ui/system/backup/restore", file=artifact.name, confirmed="1", reauth_password=LOGIN)
     assert response.status_code == HTTPStatus.OK
     toast = _toast(response)
     assert toast["kind"] == "warning"
@@ -1313,3 +1315,97 @@ def test_another_administrators_waiting_set_shows_neither_check_again_nor_discar
     _wait_for_the_mail_server(world, monkeypatch, "not_connected")
     page = root.get("/ui/changes").text
     assert WAITING in page and "recheck" not in page and ">Discard<" not in page and "Check again" not in page
+
+
+def _backup_browser(tmp_path: Path, name: str = "root") -> tuple[Browser, Path]:
+    database, backup = _backup_stack(tmp_path)
+    world = build_world(
+        {ANNA: MIB}, parts=ServiceParts(backup=backup), database=database, users={"viewer": Role.READ_ONLY}
+    )
+    return Browser(world, name), tmp_path / "backups"
+
+
+def _upload(browser: Browser, content: bytes, **fields: str) -> Any:
+    return browser.client.post(
+        "/ui/system/backup/restore-upload",
+        data=fields,
+        files={"file": ("upload.dmsbak", content, "application/octet-stream")},
+        headers={"Origin": ORIGIN, "HX-Request": "true", CSRF_HEADER: browser.client.cookies.get(CSRF_COOKIE, "")},
+    )
+
+
+def test_the_backup_tab_lists_the_backups_and_offers_download_restore_and_upload(tmp_path: Path) -> None:
+    browser, directory = _backup_browser(tmp_path)
+    empty = browser.get("/ui/system?tab=backup").text
+    assert "No backups yet." in empty and "data-restore-form" in empty
+    assert "Create management backup" in empty
+    browser.post("/ui/system/backup")
+    file = next(path.name for path in directory.glob("*.dmsbak"))
+    page = browser.get("/ui/system?tab=backup").text
+    row = page[page.index(f">{file}</th>") :].split("</tr>", 1)[0]
+    assert "<time" in row and re.search(r"ui-cell-numeric[^>]*>[\d.]+ (B|KiB|MiB)<", row)
+    assert f'href="/ui/system/backup/download?file={file}"' in row
+    assert f'data-fill-file="{file}"' in row
+    upload = page[page.index('id="backup-upload-dialog-file"') :].split(">", 1)[0]
+    assert 'accept=".dmsbak"' in upload and 'data-max-bytes="33554432"' in upload
+    assert "at most 32 MiB" in page
+    assert file not in browser.get("/ui/system").text
+
+
+def test_the_backup_tab_says_when_no_backup_key_is_configured_and_hides_the_list_from_other_roles(
+    tmp_path: Path,
+) -> None:
+    world = build_world({ANNA: MIB}, users={"viewer": Role.READ_ONLY})
+    assert world.services.backup.configured is False
+    page = Browser(world).get("/ui/system?tab=backup").text
+    assert "No backup key" in page and "No backups yet." not in page and "data-restore-form" not in page
+    browser, _ = _backup_browser(tmp_path, "viewer")
+    other = browser.get("/ui/system?tab=backup").text
+    assert "needs the permission to manage settings" in other and "Management backups" not in other
+
+
+def test_a_backup_is_downloaded_through_the_audited_use_case_and_a_refusal_shows_the_tab(tmp_path: Path) -> None:
+    browser, directory = _backup_browser(tmp_path)
+    browser.post("/ui/system/backup")
+    path = next(directory.glob("*.dmsbak"))
+    answer = browser.get(f"/ui/system/backup/download?file={path.name}")
+    assert answer.status_code == HTTPStatus.OK
+    assert answer.content == path.read_bytes()
+    assert answer.headers["content-disposition"].startswith("attachment")
+    assert answer.headers["cache-control"] == "no-store"
+    refused = browser.get("/ui/system/backup/download?file=../state.db")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_CONTENT
+    assert "The backup file does not exist." in refused.text and 'id="backup-title"' in refused.text
+
+
+def test_an_uploaded_backup_goes_through_the_restore_checks_and_the_upload_is_not_kept(tmp_path: Path) -> None:
+    browser, directory = _backup_browser(tmp_path)
+    browser.post("/ui/system/backup")
+    content = next(directory.glob("*.dmsbak")).read_bytes()
+    unconfirmed = _upload(browser, content, reauth_password=LOGIN)
+    assert "Confirm the restore" in _toast(unconfirmed)["text"]
+    refused = _upload(browser, content, confirmed="1", reauth_password=f"{LOGIN}-wrong")
+    assert _toast(refused)["kind"] == "error"
+    restored = _upload(browser, content, confirmed="1", reauth_password=LOGIN)
+    assert restored.status_code == HTTPStatus.OK
+    assert "restored" in _toast(restored)["text"]
+    assert len(list(directory.glob("*.dmsbak"))) == SAFETY_PLUS_ORIGINAL
+    assert not list(directory.glob("*upload*"))
+
+
+def test_an_upload_that_is_no_backup_leaves_the_data_alone_and_an_oversized_body_is_refused(tmp_path: Path) -> None:
+    browser, directory = _backup_browser(tmp_path)
+    rejected = _upload(browser, b"not a backup" * 10, confirmed="1", reauth_password=LOGIN)
+    assert _toast(rejected)["kind"] == "error"
+    assert not list(directory.glob("*.dmsbak"))
+    too_large = browser.client.post(
+        "/ui/system/backup/restore-upload",
+        content=b"x" * (MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES + 1),
+        headers={
+            "Origin": ORIGIN,
+            "content-type": "multipart/form-data; boundary=x",
+            "HX-Request": "true",
+            CSRF_HEADER: browser.client.cookies.get(CSRF_COOKIE, ""),
+        },
+    )
+    assert too_large.status_code == HTTPStatus.CONTENT_TOO_LARGE

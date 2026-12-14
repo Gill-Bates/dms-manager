@@ -38,6 +38,8 @@ from .services.backup import MAX_UPLOAD_BYTES
 from .services.ip_enrichment import IpEnrichment
 from .startup import StartupError, load_session_key
 from .web import install as install_web
+from .web.multipart import MULTIPART_OVERHEAD_BYTES
+from .web.views.system import GUI_RESTORE_UPLOAD_PATH
 
 _LOG = logging.getLogger(__name__)
 _STATIC_DIR = Path(__file__).parent / "static"
@@ -177,7 +179,11 @@ def _add_middleware(app: FastAPI, env: Mapping[str, str], session_key: bytes) ->
     try:
         rules = rules_from_environment(env)
         max_body = _positive_int(env.get(MAX_BODY_ENV, str(DEFAULT_MAX_BODY_BYTES)), MAX_BODY_ENV)
-        limits = {CSP_REPORT_PATH: csp_report.MAX_REPORT_BYTES, RESTORE_UPLOAD_PATH: MAX_UPLOAD_BYTES}
+        limits = {
+            CSP_REPORT_PATH: csp_report.MAX_REPORT_BYTES,
+            RESTORE_UPLOAD_PATH: MAX_UPLOAD_BYTES,
+            GUI_RESTORE_UPLOAD_PATH: MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES,
+        }
         app.add_middleware(
             CsrfMiddleware,
             secret=session_key,

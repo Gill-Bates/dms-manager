@@ -161,7 +161,7 @@ def test_the_partial_first_state_is_verification_pending_with_one_action_and_no_
     )
     assert overview.state is OperatingState.VERIFICATION_PENDING
     assert overview.action is not None
-    assert overview.action.href == "/ui/system/services"
+    assert overview.action.href == "/ui/system?tab=services"
     system = card(overview, "system")
     assert figures(system)["Core checks"] is None
     assert system.quality is DataQuality.UNKNOWN
@@ -213,7 +213,7 @@ def test_a_core_check_that_is_unknown_keeps_the_state_partially_verified_and_not
     overview = overview_of(*core()[:2], missing)
     assert overview.state is OperatingState.PARTIALLY_VERIFIED
     assert system_figures(overview)["Core checks"] == "2 of 3 confirmed"
-    assert overview.action.href == "/ui/system/services"
+    assert overview.action.href == "/ui/system?tab=services"
     assert {gap.code for gap in overview.gaps} >= {"services"}
 
 
@@ -253,7 +253,7 @@ def test_a_disabled_core_service_is_not_required():
 def test_a_fresh_failed_core_check_is_degraded_and_points_to_the_service_status():
     overview = overview_of(*core(submission="inactive"))
     assert overview.state is OperatingState.DEGRADED
-    assert overview.action.href == "/ui/system/services"
+    assert overview.action.href == "/ui/system?tab=services"
     assert system_figures(overview)["Core checks"] == "2 of 3 confirmed (1 failed)"
     assert "Submission (587): Failed" in card(overview, "system").details
 
@@ -516,7 +516,7 @@ def test_a_failed_check_is_never_shown_as_healthy_or_as_nothing_failed():
     issues = card(overview, "open-issues")
     assert figures(issues).get("Failed checks") == "1"
     assert (issues.headline, issues.status) == ("1", "failed")
-    assert issues.link is not None and issues.link.href == "/ui/system/services"
+    assert issues.link is not None and issues.link.href == "/ui/system?tab=services"
     assert overview.state is OperatingState.DEGRADED
     assert "Nothing failed" not in overview.summary
 

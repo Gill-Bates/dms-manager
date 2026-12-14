@@ -393,7 +393,7 @@ for (const { width, theme, zoom } of FOOTER_CASES) {
 }
 // DMS-BTN-005 and DMS-BTN-006: the primary page action is the right end of the header row and leads with the plus icon.
 // Task 33.2: Domains and System at 200 % text keep the page free of sideways scrolling and of layout findings.
-for (const [href, name] of [["/ui/domains", "Domains"], ["/ui/system", "System"]]) {
+for (const [href, name] of [["/ui/domains", "Domains"], ["/ui/system", "System"], ["/ui/system?tab=services", "System services"]]) {
 	for (const width of [375, 1280]) {
 		test(`${name} stays inside the viewport and free of layout findings at ${width} px and 200% text`, async ({ page }) => {
 			await page.setViewportSize({ width, height: HEIGHT });
@@ -550,7 +550,7 @@ test("the services table breaks no word and keeps the Default line of an opened 
 	// Only rows with an Unknown check carry Details; the pinned time keeps a live reload from closing them.
 	expect((await request.post(`${CONTROL_URL}/external/services?checked=stale`)).ok()).toBe(true);
 	await page.setViewportSize({ width: 1280, height: HEIGHT });
-	await page.goto("/ui/system/services");
+	await page.goto("/ui/system?tab=services");
 	const table = page.locator("main .ui-table");
 	await expect(table.locator("tbody tr").first()).toBeVisible();
 	await expect(table.locator("thead th")).toHaveText(["Service", "Running", "Last check", "Details"]);
@@ -601,7 +601,7 @@ test("the services table breaks no word and keeps the Default line of an opened 
 });
 test("the services table scrolls inside its container at 375 px instead of widening the page", async ({ page }) => {
 	await page.setViewportSize({ width: 375, height: HEIGHT });
-	await page.goto("/ui/system/services");
+	await page.goto("/ui/system?tab=services");
 	const table = page.locator("main .ui-table");
 	await expect(table.locator("tbody tr").first()).toBeVisible();
 	const measured = await table.evaluate((element) => ({

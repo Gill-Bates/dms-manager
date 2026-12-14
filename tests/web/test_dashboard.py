@@ -316,7 +316,7 @@ def test_the_services_widget_lists_only_the_affected_services_with_state_text_re
     text = _visible_text(items[0])
     assert "Inactive" in text
     assert "The check found it stopped." in text
-    assert 'href="/ui/system/services#service-imap">Imap</a>' in items[0]
+    assert 'href="/ui/system?tab=services#service-imap">Imap</a>' in items[0]
     assert 'data-condition="inactive"' in items[0]
     assert "1 need attention" in _visible_text(html)
 
@@ -500,7 +500,7 @@ def test_default_dashboard_on_a_partial_state_is_partially_verified_with_one_act
     assert "Core checks" in overview
     assert "Verification pending" not in overview
     assert "Last check:" not in overview
-    assert 'href="/ui/system/services"' in overview
+    assert 'href="/ui/system?tab=services"' in overview
     assert "Available" not in html
     assert not any(marker in overview for marker in GREEN_MARKERS)
     assert "Source:" not in html
@@ -555,7 +555,7 @@ def test_a_healthy_overview_is_the_only_green_state_and_asks_for_no_action() -> 
     assert "Core checks:" in html
     assert "Show services" not in html
     assert 'class="overview-details"' not in html
-    assert 'href="/ui/system/services"' in html
+    assert 'href="/ui/system?tab=services"' in html
     for card in overview.cards:
         rendered = html[html.index(f'id="card-{card.id}"') :].split("</article>", 1)[0]
         assert "ui-metric-value" in rendered
@@ -682,7 +682,7 @@ def test_the_service_pages_show_analyzing_in_a_container_that_refreshes_itself(
     )
     html = Browser(world).get(path).text
     container = _tag(html, f'id="{marker}"')
-    assert f'hx-get="{path}?pending=1"' in container
+    assert f'hx-get="{path}?tab=overview&amp;pending=1"' in container
     assert f'hx-select="#{marker}"' in container
     assert container.count("aria-live") == 1
     assert "Analyzing" in _visible_text(html)

@@ -106,7 +106,7 @@ def command_service_row(arguments: argparse.Namespace) -> int:
         gui.sign_in(browser, Path(arguments.credentials), arguments.admin_password, first=False)
         deadline = time.monotonic() + arguments.timeout
         while time.monotonic() < deadline:
-            _status, body = browser.call("GET", "/ui/system/services")
+            _status, body = browser.call("GET", "/ui/system?tab=services")
             match = row.search(body)
             shown = _plain(match.group(1)) if match else "no row"
             if shown == arguments.expect:

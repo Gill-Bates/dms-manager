@@ -1728,7 +1728,7 @@ def test_the_domains_page_shows_the_shared_notice_in_every_tab_when_the_dms_is_n
         assert f'aria-label="{title}"' in notice
         assert f"<span>{badge}</span>" in notice
         assert html.escape(reason, quote=False) in notice
-        assert 'href="/ui/system/services"' in notice
+        assert 'href="/ui/system?tab=services"' in notice
     assert "example.org" not in page
     for word in _MIXED_WORDS:
         assert word not in page
@@ -1741,7 +1741,7 @@ def test_the_domains_notice_keeps_the_setup_call_to_action_off_the_page(monkeypa
     notice = Browser(world).get("/ui/domains").text.split('id="domains-connection-notice"', 1)[1].split("</div>")[0]
     assert "Start setup" not in notice
     assert signal.next_step not in notice
-    assert "/ui/system/services" not in notice
+    assert "/ui/system?tab=services" not in notice
 
 
 @pytest.mark.parametrize("case", NOT_CONNECTED_CASES)
@@ -1840,7 +1840,7 @@ def test_the_aliases_page_shows_the_shared_notice_and_disables_create_when_the_d
     assert f'aria-label="{title}"' in notice
     assert f"<span>{badge}</span>" in notice
     assert html.escape(reason, quote=False) in notice
-    assert 'href="/ui/system/services"' in notice
+    assert 'href="/ui/system?tab=services"' in notice
     button = _alias_button(page)
     assert "disabled" in button
     assert 'aria-describedby="aliases-connection-notice"' in button

@@ -221,6 +221,25 @@ def test_tabs_are_controlled_panels_named_by_their_tab() -> None:
         assert tab.name_text == name
 
 
+def test_url_tabs_are_links_to_one_route_with_only_the_active_tab_in_the_tab_order() -> None:
+    document = parse(
+        '{{ ui.url_tabs("sections", "Sections", "/ui/system", [("one", "One", "home"), ("two", "Two", "info")], '
+        '"two") }}'
+        '{% call ui.tab_panel("two", active=True) %}b{% endcall %}'
+    )
+    tablist = document.one("ul", role="tablist")
+    assert tablist.has("data-ui-url-tabs") and not tablist.has("data-ui-tabs")
+    tabs = document.find_all("a", role="tab")
+    assert [tab.get("href") for tab in tabs] == ["/ui/system?tab=one", "/ui/system?tab=two"]
+    assert [tab.get("aria-selected") for tab in tabs] == ["false", "true"]
+    assert [tab.get("tabindex") for tab in tabs] == ["-1", None]
+    assert not any(tab.has("data-bs-toggle") for tab in tabs)
+    assert [tab.has("aria-controls") for tab in tabs] == [False, True]
+    panel = document.by_id(tabs[1].get("aria-controls") or "")
+    assert panel is not None and panel.get("aria-labelledby") == tabs[1].get("id")
+    assert panel.get("role") == "tabpanel" and panel.get("tabindex") == "0"
+
+
 def test_card_is_named_by_its_title_only_when_it_has_an_id() -> None:
     document = parse('{% call ui.card("Mails", title_id="mails-title") %}x{% endcall %}')
     card = document.one("section")
@@ -263,16 +282,22 @@ def test_problem_panel_prefixes_an_unsupported_reason_exactly_once() -> None:
 @pytest.mark.parametrize(
     ("state", "target", "badge", "href", "label"),
     [
-        (ConnectionState.NOT_CONNECTED, "services", "Unavailable", "/ui/system/services", "Mail server not connected"),
+        (
+            ConnectionState.NOT_CONNECTED,
+            "services",
+            "Unavailable",
+            "/ui/system?tab=services",
+            "Mail server not connected",
+        ),
         (ConnectionState.VERSION_NOT_CONFIRMED, "setup", "Unknown", "/ui/setup", "Mail server version not confirmed"),
         (
             ConnectionState.VERSION_CHECKING,
             "services",
             "Analyzing",
-            "/ui/system/services",
+            "/ui/system?tab=services",
             "Mail server version not confirmed",
         ),
-        (ConnectionState.PENDING, "services", "Analyzing", "/ui/system/services", "Mail server is being read"),
+        (ConnectionState.PENDING, "services", "Analyzing", "/ui/system?tab=services", "Mail server is being read"),
         (ConnectionState.NO_ADAPTER, "setup", "Failed", "/ui/setup", "No adapter for this mail server"),
     ],
 )

@@ -348,7 +348,7 @@ def test_logs_show_the_shared_notice_and_read_nothing_when_the_dms_is_not_connec
     text = Browser(world).get("/ui/logs?category=imap").text
     notice = text[text.index('id="log-results"') :].split("</main>")[0]
     assert f'aria-label="{title}"' in notice and f"<span>{badge}</span>" in notice
-    assert reason in notice and 'href="/ui/system/services"' in notice
+    assert reason in notice and 'href="/ui/system?tab=services"' in notice
     assert reads == []
     for word in ("Not supported", "not supported", "Unreadable", "No log events", "data-logs-view"):
         assert word not in notice

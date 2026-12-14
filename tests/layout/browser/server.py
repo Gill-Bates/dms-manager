@@ -12,6 +12,7 @@ an external writer would, so the drift view has something to show.
 from __future__ import annotations
 
 import atexit
+import base64
 import copy
 import itertools
 import json
@@ -31,6 +32,7 @@ import uvicorn
 from fastapi import FastAPI
 
 import app.container as container_module
+from app import __version__
 from app.adapters.base import Availability, DmsAdapter, OperationCall, OperationResult
 from app.adapters.contract import OperationStatus
 from app.adapters.simulated import SimulatedDmsAdapter
@@ -42,7 +44,10 @@ from app.middleware.route_limit import reset_route_limits
 from app.prototype import Prototype, build_prototype
 from app.runtime.startup_phase import STARTUP
 from app.schemas.capabilities import Capability
+from app.security.crypto import EncryptionKey, KeyRing
 from app.services.actual_snapshot import ActualSnapshotStore
+from app.services.backup import BackupConfig, BackupService
+from app.services.backup_actions import BackupActions
 from app.services.diagnostics import DnsReport
 from app.services.dkim_keygen import generate_staged_key
 from app.services.dms_views import LOG_CATEGORIES
@@ -526,8 +531,19 @@ def _handler(prototype: Prototype) -> type[BaseHTTPRequestHandler]:
     return Control
 
 
+def _attach_backup(prototype: Prototype) -> None:
+    """A real backup service on a scratch directory, so the System backup tab has something to list."""
+    directory = tempfile.TemporaryDirectory(prefix="dms-e2e-backups-")
+    atexit.register(directory.cleanup)
+    key = EncryptionKey.from_text(base64.b64encode(os.urandom(32)).decode())
+    service = BackupService(prototype.services.database, BackupConfig(Path(directory.name), KeyRing(key), __version__))
+    services = prototype.services
+    services.backup = BackupActions(service, services.auth, services.audit_log)
+
+
 def main() -> None:
     prototype = build_prototype()
+    _attach_backup(prototype)
     # The browser specs assert settled states; the production start-up window would hide a proven failure.
     STARTUP.__init__(duration=0.0)
     control = ThreadingHTTPServer((LOOPBACK, int(os.environ[CONTROL_PORT_ENV])), _handler(prototype))

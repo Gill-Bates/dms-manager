@@ -161,6 +161,26 @@
 		}
 	});
 
+	// URL tabs are links: the arrow keys, Home and End move the focus, Enter and Space follow the link.
+	document.addEventListener("keydown", (event) => {
+		const tab = event.target.closest?.('[data-ui-url-tabs] [role="tab"]');
+		if (!tab || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+		const tabs = [...tab.closest("[data-ui-url-tabs]").querySelectorAll('[role="tab"]')];
+		const index = tabs.indexOf(tab);
+		const target = {
+			ArrowRight: tabs[(index + 1) % tabs.length],
+			ArrowLeft: tabs[(index - 1 + tabs.length) % tabs.length],
+			Home: tabs[0],
+			End: tabs[tabs.length - 1],
+		}[event.key];
+		if (target) {
+			event.preventDefault();
+			target.focus();
+		} else if (event.key === " ") {
+			event.preventDefault();
+			tab.click();
+		}
+	});
 	window.addEventListener("hashchange", () => initialize());
 	initialize();
 })();

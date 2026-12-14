@@ -108,7 +108,7 @@ def test_the_dashboard_notice_links_to_the_setup_while_it_is_offered_and_to_the_
     world: ApiWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     facts = ReadinessFacts(version_confirmed=False, version_lock="check_failed")
-    for offered, href in ((True, "/ui/setup"), (False, "/ui/system/services")):
+    for offered, href in ((True, "/ui/setup"), (False, "/ui/system?tab=services")):
         signal = connection(replace(facts, setup_offered=offered))
         monkeypatch.setattr(world.services, "dms_connection", lambda signal=signal: signal)
         page = Browser(world).get("/ui/dashboard").text
