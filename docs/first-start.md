@@ -36,7 +36,8 @@ come with the released manager and are fixed in the Compose file; you never ente
 
 The wizard has six steps in this order: Administrator (the account you are signed in with), Mail server identity,
 TLS certificate, Recovery package, Summary and Confirmed. The manager and DMS come from one image, so the wizard does
-not ask for or compare a DMS version. The secure minimal mail server configuration is applied without a choice and is
+not ask for a DMS version. The activation still checks the declared DMS version and image digest against this release
+before it writes any start file, and stops with both values named when they differ. The secure minimal mail server configuration is applied without a choice and is
 not a wizard step.
 
 !!! note "DMS runs only after the wizard"
