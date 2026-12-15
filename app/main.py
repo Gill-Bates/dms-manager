@@ -24,6 +24,7 @@ from . import __version__
 from .adapters.v17.executor_start import register_executor_adapter
 from .api import csp_report, events, health
 from .api import v1 as api_v1
+from .api.v1.dms import TRAINING_BODY_BYTES, TRAINING_PATH
 from .api.v1.system import RESTORE_UPLOAD_PATH
 from .container import DATABASE_ENV, Services, build_services_from_environment, check_database_setting
 from .executor_link import run_probe_loop, run_start_hook
@@ -184,6 +185,7 @@ def _add_middleware(app: FastAPI, env: Mapping[str, str], session_key: bytes) ->
         limits = {
             CSP_REPORT_PATH: csp_report.MAX_REPORT_BYTES,
             RESTORE_UPLOAD_PATH: MAX_UPLOAD_BYTES,
+            TRAINING_PATH: TRAINING_BODY_BYTES,
             GUI_RESTORE_UPLOAD_PATH: MAX_UPLOAD_BYTES + MULTIPART_OVERHEAD_BYTES,
         }
         app.add_middleware(

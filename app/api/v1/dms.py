@@ -33,9 +33,12 @@ from app.api.v1.models import (
     TrainBody,
 )
 from app.services.dms_views import MAX_LOG_PAGE, NotSupportedError
-from app.services.spam_rules import normalize_rules, rule_rows
+from app.services.spam_rules import MAX_MESSAGE_BYTES, normalize_rules, rule_rows
 
 router = APIRouter(dependencies=[Depends(mark_simulated)])
+# Worst case JSON escaping: a control character takes six bytes.
+TRAINING_PATH = "/api/v1/spam/training"
+TRAINING_BODY_BYTES = 6 * MAX_MESSAGE_BYTES + 1024
 NOT_SUPPORTED = {501: {"model": ErrorBody, "description": "unsupported: no proven integration path"}}
 
 

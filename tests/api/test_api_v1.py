@@ -33,6 +33,7 @@ from app.db.sqlite.connection import Database
 from app.db.sqlite.schema import initialize_schema
 from app.main import create_app
 from app.metrics.tsdb import MetricStore
+from app.middleware.body_limit import DEFAULT_MAX_BODY_BYTES
 from app.schemas.capabilities import Capability
 from app.security.crypto import EncryptionKey, KeyRing
 from app.services.backup import BackupConfig, BackupService
@@ -610,6 +611,18 @@ def test_a_verified_training_is_accepted_and_the_message_stays_out_of_the_audit_
     assert admin.post("/spam/training", {"message": message, "verdict": "spam"}).status_code == HTTPStatus.NO_CONTENT
     assert world.adapter.state.trained["spam"] == 1
     assert "secret" not in admin.get("/audit").text
+
+
+def test_a_near_limit_multi_line_training_message_passes_the_body_limit(world: ApiWorld, admin: Api) -> None:
+    _verify_spam_functions(world)
+    message = "Subject: x\r\n" + "line\r\n" * ((1024 * 1024 - 20) // 6)
+    assert len(json.dumps(message)) > DEFAULT_MAX_BODY_BYTES
+    assert admin.post("/spam/training", {"message": message, "verdict": "ham"}).status_code == HTTPStatus.NO_CONTENT
+    too_long = message + "x" * 2000
+    assert (
+        admin.post("/spam/training", {"message": too_long, "verdict": "ham"}).status_code
+        == HTTPStatus.UNPROCESSABLE_ENTITY
+    )
 
 
 def test_the_capability_list_names_evidence_and_availability_for_every_capability(admin: Api) -> None:

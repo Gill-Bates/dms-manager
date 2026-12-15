@@ -18,6 +18,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StringConstraints,
+    field_validator,
     model_validator,
 )
 
@@ -25,6 +26,7 @@ from app.adapters.contract import QueueReadingState, QueueUnknownReason, Service
 from app.schemas.domain import Address, Adoption, Alias, DkimStatus, Domain, DomainName, Mailbox, ValueSource
 from app.services.dms_views import CapabilityStatus
 from app.services.setting_status import SettingAvailability
+from app.services.spam_rules import MAX_MESSAGE_BYTES
 from app.services.theme_preference import ThemeChoice
 from app.services.tls_probe import TlsMode
 from app.settings.registry import ApplyClass
@@ -380,8 +382,16 @@ class RestoreBackupResponse(BaseModel):
 
 
 class TrainBody(Body):
-    message: Annotated[str, Field(min_length=1, max_length=1048576)]
+    message: Annotated[str, Field(min_length=1, max_length=MAX_MESSAGE_BYTES)]
     verdict: Literal["spam", "ham"]
+
+    @field_validator("message")
+    @classmethod
+    def _within_the_byte_limit(cls, value: str) -> str:
+        if len(value.encode("utf-8", "surrogatepass")) > MAX_MESSAGE_BYTES:
+            message = f"the message is at most {MAX_MESSAGE_BYTES} bytes"
+            raise ValueError(message)
+        return value
 
 
 class SpamEntryBody(Body):
