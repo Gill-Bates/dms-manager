@@ -1591,7 +1591,7 @@ class Executor:
         try:
             rspamd = self._open_root_directory(directory, "rspamd", "the managed Rspamd directory")
         except RefusedError:
-            return {"lists_hash": None, "expected_symbols": [], "symbols": None, "rspamd_running": False}
+            return {"rules": None, "lists_hash": None, "expected_symbols": [], "symbols": None, "rspamd_running": False}
         finally:
             os.close(directory)
         try:
@@ -1603,7 +1603,12 @@ class Executor:
         running = programs.get("mailserver") in _BUSY_STATES and programs.get("rspamd") == "RUNNING"
         dump = self.read_configdump("multimap") if running else None
         shown = None if dump is None else sorted(set(_SPAM_SYMBOL.findall(dump)))
+        try:
+            document = None if lists is None else json.loads(lists)
+        except ValueError:
+            document = None
         return {
+            "rules": document,
             "lists_hash": None if lists is None else hashlib.sha256(lists).hexdigest(),
             "expected_symbols": expected,
             "symbols": shown,

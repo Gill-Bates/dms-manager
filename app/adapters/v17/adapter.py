@@ -166,6 +166,7 @@ _FILE_CAPABILITIES = (
 _UNPROVEN_CAPABILITIES = (
     Capability.QUOTA_USAGE,
     Capability.SPAM_TRAINING,
+    Capability.SPAM_RULES,
     Capability.MAIL_QUEUE_WRITE,
     Capability.RSPAMD,
     Capability.SPAM_STATISTICS,

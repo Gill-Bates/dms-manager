@@ -43,6 +43,7 @@
           "rspamd",
           "spam_statistics",
           "spam_training",
+          "spam_rules",
           "mail_queue_read",
           "mail_queue_write",
           "log_access",

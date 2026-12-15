@@ -457,7 +457,7 @@ def test_no_answer_contains_a_password_or_a_hash(admin: Api) -> None:
     ("method", "path", "body"),
     [
         ("GET", "/quotas/anna@example.org/usage", None),
-        ("POST", "/spam/training", {"address": ANNA, "verdict": "spam"}),
+        ("POST", "/spam/training", {"message": "Subject: x", "verdict": "spam"}),
         ("GET", "/filter-rules", None),
     ],
 )

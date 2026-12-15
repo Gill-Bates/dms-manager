@@ -189,8 +189,43 @@ class QueueEntriesParams(Params):
 
 
 class TrainParams(Params):
-    address: Address
+    message: str = Field(min_length=1, max_length=1048576)
     verdict: str = Field(pattern=r"^(spam|ham)$")
+
+
+class SpamEntry(Params):
+    kind: Literal["sender", "domain", "ip"]
+    value: str = Field(min_length=1, max_length=320)
+
+
+class SpamList(Params):
+    score: float = Field(ge=-50, le=50)
+    entries: list[SpamEntry] = Field(max_length=1000)
+
+
+class SetSpamRulesParams(Params):
+    """Full replacement of both lists; the score of a list applies to all of its entries."""
+
+    allow: SpamList
+    block: SpamList
+
+
+class SpamRulesReading(BaseModel):
+    """The lists the executor holds and the symbols Rspamd's configuration shows for them (None: not observable)."""
+
+    allow: SpamList
+    block: SpamList
+    expected_symbols: list[str]
+    loaded_symbols: list[str] | None
+
+
+class SpamRulesResult(BaseModel):
+    """`applied` only when the running Rspamd configuration shows every expected symbol."""
+
+    applied: bool
+    reloaded: bool
+    entries: int
+    reason: str | None = None
 
 
 class ResetMarker(Params):
@@ -753,11 +788,42 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         ],
         timeout_seconds=10,
     ),
-    _unsupported_action(
+    _read(
+        name="read-spam-rules",
+        semantics="Read the allow and block lists of the manager with their scores and the symbols "
+        "Rspamd loaded for them.",
+        parameters=NoParams,
+        result=SpamRulesReading,
+        capabilities=[Capability.SPAM_RULES],
+        timeout_seconds=30,
+    ),
+    _change(
+        name="set-spam-rules",
+        semantics="Replace the allow and block lists of the manager (sender, domain, IP or CIDR entries, one score "
+        "per list, at most 1000 entries). The result is applied only when Rspamd's configuration shows the symbols.",
+        parameters=SetSpamRulesParams,
+        result=SpamRulesResult,
+        capabilities=[Capability.SPAM_RULES],
+        functional_errors=["invalid_entry", "too_many_entries", "score_out_of_range"],
+        security=[
+            *_WRITE_SECURITY,
+            "the entries are validated again by the executor; the manager never writes the map or config files",
+        ],
+        idempotent=True,
+    ),
+    OperationDefinition(
         name="train-spam",
-        semantics="Train the spam filter with a mailbox message as spam or ham.",
+        classification=Classification.OPERATIONAL_ACTION,
+        semantics="Teach the spam filter one RFC 822 message (at most 1 MiB) as spam or ham. The learning database "
+        "is global; the manager never reads a mailbox.",
         parameters=TrainParams,
+        result=Acknowledged,
         capabilities=[Capability.SPAM_TRAINING],
+        required_role=Role.OPERATOR,
+        security=[*_ACTION_SECURITY, "the message is staged for the executor and is never logged or audited"],
+        timeout_seconds=90,
+        apply_class=ApplyClass.OPERATIONAL_ACTION,
+        idempotent=False,
     ),
     _unsupported_action(
         name="delete-queue-entries",

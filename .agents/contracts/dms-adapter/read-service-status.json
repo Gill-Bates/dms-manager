@@ -1,0 +1,131 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "service_status"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation",
+      "version_unconfirmed"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-service-status",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "ServiceObservation": {
+        "enum": [
+          "checked",
+          "unavailable",
+          "disabled",
+          "not_observable"
+        ],
+        "title": "ServiceObservation",
+        "type": "string"
+      },
+      "ServiceRole": {
+        "enum": [
+          "core",
+          "monitored",
+          "other"
+        ],
+        "title": "ServiceRole",
+        "type": "string"
+      },
+      "ServiceState": {
+        "properties": {
+          "checked_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "When the check finished; None when never",
+            "title": "Checked At"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "maxLength": 200,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Detail"
+          },
+          "observation": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ServiceObservation"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "checked: a check gave a reliable answer; unavailable: a check is intended but gave none; disabled: the service profile disables it; not_observable: the adapter has no check for it"
+          },
+          "role": {
+            "$ref": "#/$defs/ServiceRole",
+            "default": "other",
+            "description": "core: required for the overall status; monitored: shown separately; other: informational"
+          },
+          "service": {
+            "title": "Service",
+            "type": "string"
+          },
+          "state": {
+            "pattern": "^(active|inactive|unknown)$",
+            "title": "State",
+            "type": "string"
+          }
+        },
+        "required": [
+          "service",
+          "state"
+        ],
+        "title": "ServiceState",
+        "type": "object"
+      }
+    },
+    "items": {
+      "$ref": "#/$defs/ServiceState"
+    },
+    "type": "array"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Report the operational state of each managed service; a service without a reliable check is unknown and says why.",
+  "timeout_seconds": 15
+}

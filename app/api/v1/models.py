@@ -380,7 +380,7 @@ class RestoreBackupResponse(BaseModel):
 
 
 class TrainBody(Body):
-    address: Address
+    message: Annotated[str, Field(min_length=1, max_length=1048576)]
     verdict: Literal["spam", "ham"]
 
 

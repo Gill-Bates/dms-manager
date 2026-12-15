@@ -1,0 +1,134 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "spam_rules"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation",
+      "version_unconfirmed"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-spam-rules",
+  "parameters": {
+    "additionalProperties": false,
+    "properties": {},
+    "title": "NoParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "SpamEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "sender",
+              "domain",
+              "ip"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "title": "SpamEntry",
+        "type": "object"
+      },
+      "SpamList": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/$defs/SpamEntry"
+            },
+            "maxItems": 1000,
+            "title": "Entries",
+            "type": "array"
+          },
+          "score": {
+            "maximum": 50,
+            "minimum": -50,
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "score",
+          "entries"
+        ],
+        "title": "SpamList",
+        "type": "object"
+      }
+    },
+    "description": "The lists the executor holds and the symbols Rspamd's configuration shows for them (None: not observable).",
+    "properties": {
+      "allow": {
+        "$ref": "#/$defs/SpamList"
+      },
+      "block": {
+        "$ref": "#/$defs/SpamList"
+      },
+      "expected_symbols": {
+        "items": {
+          "type": "string"
+        },
+        "title": "Expected Symbols",
+        "type": "array"
+      },
+      "loaded_symbols": {
+        "anyOf": [
+          {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "title": "Loaded Symbols"
+      }
+    },
+    "required": [
+      "allow",
+      "block",
+      "expected_symbols",
+      "loaded_symbols"
+    ],
+    "title": "SpamRulesReading",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Read the allow and block lists of the manager with their scores and the symbols Rspamd loaded for them.",
+  "timeout_seconds": 30
+}

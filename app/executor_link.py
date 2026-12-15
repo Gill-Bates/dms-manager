@@ -35,6 +35,7 @@ _PROBE_TIMEOUT = 5.0  # nobody waits for the background read
 PROBE_INTERVAL_SECONDS = 3.0
 _PROBE_REUSE = 30.0
 _SERVICES_TIMEOUT = 5.0
+_SPAM_TIMEOUT = 90.0
 
 
 class ExecutorError(RuntimeError):
@@ -76,6 +77,10 @@ class ExecutorLink:
     @property
     def managed_staging_dir(self) -> Path:
         return self.data_dir / "executor-staging" / "managed"  # must equal the executor's managed staging path
+
+    @property
+    def spam_staging_dir(self) -> Path:
+        return self.data_dir / "executor-staging" / "spam"  # must equal the executor's anti-spam staging path
 
     @property
     def setup_marker(self) -> Path:
@@ -199,6 +204,38 @@ def install_dkim_key(link: ExecutorLink, domain: str, selector: str) -> dict[str
 def set_dkim_selector(link: ExecutorLink, domain: str, selector: str) -> dict[str, Any]:
     """`set-dkim-selector` of the executor: the selector map entry of the domain names the selector afterwards."""
     return _dict_answer(link.call("set-dkim-selector", {"domain": domain, "selector": selector}), "set-dkim-selector")
+
+
+def stage_spam_file(link: ExecutorLink, name: str, data: bytes) -> None:
+    """Put the anti-spam rules or one training message into its staging directory (atomic, 0600)."""
+    target = link.spam_staging_dir / name
+    temporary = target.with_name(f".{name}.{secrets.token_hex(8)}.tmp")
+    try:
+        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fsync(stream.fileno())
+        temporary.replace(target)
+    except OSError:
+        with contextlib.suppress(OSError):
+            temporary.unlink()
+        raise
+
+
+def set_spam_rules(link: ExecutorLink) -> dict[str, Any]:
+    """`set-spam-rules` of the executor for the lists staged by `stage_spam_file`."""
+    return _dict_answer(link.call("set-spam-rules", timeout=_SPAM_TIMEOUT), "set-spam-rules")
+
+
+def train_spam(link: ExecutorLink, verdict: str) -> dict[str, Any]:
+    """`train-spam` of the executor for the message staged by `stage_spam_file`."""
+    return _dict_answer(link.call("train-spam", {"verdict": verdict}, timeout=_SPAM_TIMEOUT), "train-spam")
+
+
+def read_spam_lists(link: ExecutorLink) -> dict[str, Any]:
+    """`read-state spam_lists` of the executor: the lists, their expected symbols and those Rspamd shows."""
+    return _dict_answer(link.call("read-state", {"area": "spam_lists"}), "read-state spam_lists")
 
 
 def _dict_answer(result: Any, operation: str) -> dict[str, Any]:

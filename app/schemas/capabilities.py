@@ -27,6 +27,7 @@ class Capability(StrEnum):
     RSPAMD = "rspamd"
     SPAM_STATISTICS = "spam_statistics"
     SPAM_TRAINING = "spam_training"
+    SPAM_RULES = "spam_rules"
     MAIL_QUEUE_READ = "mail_queue_read"
     MAIL_QUEUE_WRITE = "mail_queue_write"
     LOG_ACCESS = "log_access"

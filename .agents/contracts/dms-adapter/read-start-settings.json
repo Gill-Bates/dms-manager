@@ -1,0 +1,146 @@
+{
+  "apply_class": "operational_action",
+  "capabilities": [
+    "start_settings"
+  ],
+  "classification": "read",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation",
+      "version_unconfirmed"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "read-start-settings",
+  "parameters": {
+    "additionalProperties": false,
+    "description": "Logical_Keys of start settings.",
+    "properties": {
+      "keys": {
+        "description": "Logical_Keys",
+        "items": {
+          "type": "string"
+        },
+        "maxItems": 500,
+        "minItems": 1,
+        "title": "Keys",
+        "type": "array"
+      }
+    },
+    "required": [
+      "keys"
+    ],
+    "title": "StartKeysParams",
+    "type": "object"
+  },
+  "required_role": "read_only",
+  "result": {
+    "$defs": {
+      "StartSettingReading": {
+        "description": "The stored value of one start setting; ``value`` is null while nothing is stored (never set).",
+        "properties": {
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Why the stored value is unknown",
+            "title": "Error"
+          },
+          "key": {
+            "title": "Key",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "known",
+              "unknown"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "integer"
+              },
+              {
+                "type": "string"
+              },
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Value"
+          },
+          "value_source": {
+            "anyOf": [
+              {
+                "$ref": "#/$defs/ValueSource"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          }
+        },
+        "required": [
+          "key",
+          "state"
+        ],
+        "title": "StartSettingReading",
+        "type": "object"
+      },
+      "ValueSource": {
+        "description": "Where the value of a Start_Setting comes from, derived from its value file.",
+        "enum": [
+          "never_set",
+          "explicit_default",
+          "user_override",
+          "profile_fixed"
+        ],
+        "title": "ValueSource",
+        "type": "string"
+      }
+    },
+    "items": {
+      "$ref": "#/$defs/StartSettingReading"
+    },
+    "type": "array"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution"
+  ],
+  "semantics": "Read the stored value and its source of start settings; an invalid stored value is unknown.",
+  "timeout_seconds": 30
+}

@@ -69,8 +69,13 @@ from app.adapters.contract import (
     SetAliasParams,
     SetPasswordParams,
     SetQuotaParams,
+    SetSpamRulesParams,
+    SpamList,
+    SpamRulesReading,
+    SpamRulesResult,
     SpamStatistics,
     StartKeysParams,
+    TrainParams,
     VersionResult,
     WriteStartSettingsParams,
 )
@@ -142,6 +147,7 @@ _DEFAULT_AVAILABLE = (
 _DEFAULT_UNAVAILABLE = (
     Capability.QUOTA_USAGE,
     Capability.SPAM_TRAINING,
+    Capability.SPAM_RULES,
     Capability.MAIL_QUEUE_WRITE,
 )
 
@@ -185,6 +191,15 @@ class SimulatedState:
     queue: tuple[int, int, int, int] | None = (0, 0, 0, 0)
     # Age of the simulated queue measurement; the browser suite uses it to show an outdated reading.
     queue_age_seconds: int = 0
+    # The simulated anti-spam lists and the number of messages learned per verdict.
+    spam_rules: dict[str, Any] = field(
+        default_factory=lambda: {
+            "allow": SpamList(score=-10, entries=[]),
+            "block": SpamList(score=10, entries=[]),
+            "used": set(),
+        }
+    )
+    trained: dict[str, int] = field(default_factory=lambda: {"spam": 0, "ham": 0})
     # Set while the demo seed runs; only this marker lets a later seed discard what an interrupted one left.
     seed_in_progress: bool = False
 
@@ -482,6 +497,9 @@ class SimulatedDmsAdapter:
             "read-logs": bind(ReadLogsParams, self._read_logs),
             "read-log-tail": bind(ReadLogTailParams, self._read_log_tail),
             "list-queue": bind(NoParams, self._list_queue),
+            "read-spam-rules": bind(NoParams, self._read_spam_rules),
+            "set-spam-rules": bind(SetSpamRulesParams, self._set_spam_rules),
+            "train-spam": bind(TrainParams, self._train_spam),
             "read-deployment-state": bind(NoParams, self._read_deployment_state),
             "create-mailbox": bind(CreateMailboxParams, self._create_mailbox),
             "set-mailbox-password": bind(SetPasswordParams, self._set_password),
@@ -494,6 +512,27 @@ class SimulatedDmsAdapter:
             "read-start-settings": bind(StartKeysParams, lambda p: self.start.read(p.keys)),
             "read-running-settings": bind(StartKeysParams, lambda p: self.start.running(p.keys)),
         }
+
+    def _read_spam_rules(self, _params: NoParams) -> SpamRulesReading:
+        with self._lock:
+            rules = self.state.spam_rules
+        symbols = sorted(f"MANAGER_{name.upper()}_{kind.upper()}" for name, kind in rules["used"])
+        return SpamRulesReading(
+            allow=rules["allow"], block=rules["block"], expected_symbols=symbols, loaded_symbols=symbols
+        )
+
+    def _set_spam_rules(self, params: SetSpamRulesParams) -> SpamRulesResult:
+        used = {(name, entry.kind) for name in ("allow", "block") for entry in getattr(params, name).entries}
+        with self._lock:
+            self.state.spam_rules = {"allow": params.allow, "block": params.block, "used": used}
+        return SpamRulesResult(
+            applied=True, reloaded=True, entries=len(params.allow.entries) + len(params.block.entries)
+        )
+
+    def _train_spam(self, params: TrainParams) -> Acknowledged:
+        with self._lock:
+            self.state.trained[params.verdict] += 1
+        return Acknowledged(applied=True)
 
     def _list_queue(self, _params: NoParams) -> QueueReading:
         with self._lock:

@@ -52,7 +52,7 @@ def test_configuration_operations_need_the_administrator_and_a_runtime_or_recrea
 
 def test_channels_without_proof_are_unsupported() -> None:
     unsupported = {op.name for op in OPERATIONS if op.apply_class is ApplyClass.UNSUPPORTED}
-    assert unsupported == {"read-quota-usage", "train-spam", "delete-queue-entries"}
+    assert unsupported == {"read-quota-usage", "delete-queue-entries"}
 
 
 def test_compensating_actions_refer_to_existing_operations_and_are_marked() -> None:

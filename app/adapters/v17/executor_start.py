@@ -13,6 +13,7 @@ active file, and the running state of two keys comes from `read-state`.
 
 from __future__ import annotations
 
+import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -20,18 +21,33 @@ from typing import Any
 
 from app.adapters import registry
 from app.adapters.base import FunctionalError, TechnicalError
+from app.adapters.binding import bind
 from app.adapters.contract import (
+    Acknowledged,
+    NoParams,
     RestoreStartSettingsParams,
     RunningSettingReading,
+    SetSpamRulesParams,
+    SpamRulesReading,
+    SpamRulesResult,
     StartWriteResult,
     StartWriteState,
+    TrainParams,
     WriteStartSettingsParams,
 )
 from app.adapters.v17.adapter import DmsAdapterV17
 from app.adapters.v17.start_operations import APPLY_CHANGE_SET, StartSettingsOperations, _Target, start_variable
 from app.adapters.v17.start_set import START_VARIABLE_BY_KEY
 from app.config.volume import LockTimeoutError
-from app.executor_link import ExecutorError, ExecutorLink, stage_value
+from app.executor_link import (
+    ExecutorError,
+    ExecutorLink,
+    read_spam_lists,
+    set_spam_rules,
+    stage_spam_file,
+    stage_value,
+    train_spam,
+)
 from app.settings.registry import (
     KEY_LOGROTATE_COUNT,
     KEY_LOGROTATE_INTERVAL,
@@ -348,9 +364,57 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
 
 
 class ExecutorAdapterV17(DmsAdapterV17):
-    """The v17 adapter with the executor's start-settings operations; everything else is the original."""
+    """The v17 adapter with the executor's start-settings and anti-spam operations; the rest is the original."""
+
+    def _handlers(self) -> dict[str, Any]:
+        return {
+            **super()._handlers(),
+            "read-spam-rules": bind(NoParams, self._read_spam_rules),
+            "set-spam-rules": bind(SetSpamRulesParams, self._set_spam_rules),
+            "train-spam": bind(TrainParams, self._train_spam),
+        }
+
+    def _spam_link(self) -> ExecutorLink:
+        return self._link if self._link is not None else ExecutorLink.from_environment()
+
+    def _executor_call(self, call: Any) -> Any:
+        try:
+            return call(self._spam_link())
+        except ExecutorError as error:
+            raise TechnicalError("interface_unreachable", str(error)[:300]) from error
+
+    def _read_spam_rules(self, _params: NoParams) -> SpamRulesReading:
+        state = self._executor_call(read_spam_lists)
+        rules = state.get("rules")
+        if not isinstance(rules, dict):
+            rules = {name: {"score": score, "entries": []} for name, score in (("allow", -10), ("block", 10))}
+        symbols = state.get("symbols")
+        return SpamRulesReading(
+            allow=rules["allow"] | {"entries": [{"kind": k, "value": v} for k, v in rules["allow"]["entries"]]},
+            block=rules["block"] | {"entries": [{"kind": k, "value": v} for k, v in rules["block"]["entries"]]},
+            expected_symbols=state.get("expected_symbols", []),
+            loaded_symbols=symbols if isinstance(symbols, list) else None,
+        )
+
+    def _set_spam_rules(self, params: SetSpamRulesParams) -> SpamRulesResult:
+        document = {name: getattr(params, name).model_dump(mode="json") for name in ("allow", "block")}
+        stage_spam_file(self._spam_link(), "rules.json", json.dumps(document).encode())
+        answer = self._executor_call(set_spam_rules)
+        expected, shown = answer.get("expected_symbols", []), answer.get("symbols")
+        observed = isinstance(shown, list) and set(expected) <= set(shown)
+        reason = None if observed else "Rspamd's configuration does not show the symbols yet; the effect is unknown."
+        entries = sum(answer.get("entries", {}).values())
+        return SpamRulesResult(
+            applied=observed, reloaded=answer.get("reloaded") is True, entries=entries, reason=reason
+        )
+
+    def _train_spam(self, params: TrainParams) -> Acknowledged:
+        stage_spam_file(self._spam_link(), "message.eml", params.message.encode())
+        self._executor_call(lambda link: train_spam(link, params.verdict))
+        return Acknowledged(applied=True)
 
     def __init__(self, volume: Any, *, link: ExecutorLink | None = None, **kwargs: Any) -> None:
+        self._link = link
         super().__init__(volume, **kwargs)
         sources = kwargs.get("sources")
         self._start = ExecutorStartSettingsOperations(

@@ -104,7 +104,16 @@ VALID_PARAMETERS: dict[str, st.SearchStrategy[dict[str, Any]]] = {
     "read-running-settings": st.just({"keys": ["mail.message_size_limit"]}),
     "read-quota-usage": st.fixed_dictionaries({"address": addresses}),
     "list-queue": st.just({}),
-    "train-spam": st.fixed_dictionaries({"address": addresses, "verdict": st.sampled_from(["spam", "ham"])}),
+    "read-spam-rules": st.just({}),
+    "set-spam-rules": st.just(
+        {
+            "allow": {"score": -10, "entries": [{"kind": "domain", "value": "example.org"}]},
+            "block": {"score": 10, "entries": []},
+        }
+    ),
+    "train-spam": st.fixed_dictionaries(
+        {"message": st.just("Subject: x\r\n\r\nbody"), "verdict": st.sampled_from(["spam", "ham"])}
+    ),
     "delete-queue-entries": st.fixed_dictionaries(
         {"entry_ids": st.lists(st.from_regex(r"[A-Za-z0-9]{1,32}", fullmatch=True), min_size=1, max_size=5)}
     ),
@@ -250,7 +259,7 @@ def test_operations_without_a_proven_channel_answer_unsupported_without_executio
     executor, spy = spy_executor()
     fixed = {
         "read-quota-usage": {"address": "a@example.org"},
-        "train-spam": {"address": "a@example.org", "verdict": "spam"},
+        "train-spam": {"message": "Subject: x\r\n\r\nbody", "verdict": "spam"},
         "delete-queue-entries": {"entry_ids": ["ABC123"]},
     }
     for definition in OPERATIONS:

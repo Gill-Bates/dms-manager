@@ -35,7 +35,7 @@ UNSUPPORTED_OPERATIONS: dict[str, dict[str, Any]] = {
     "read-spam-statistics": {},
     "read-quota-usage": {"address": ADDRESS},
     "list-queue": {},
-    "train-spam": {"address": ADDRESS, "verdict": "spam"},
+    "train-spam": {"message": "Subject: x\r\n\r\nbody", "verdict": "spam"},
     "delete-queue-entries": {"entry_ids": ["ABC123"]},
 }
 

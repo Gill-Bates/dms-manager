@@ -61,7 +61,7 @@ def spam_statistics(services: ServicesDep, actor: ActorDep, simulated: Simulated
 )
 def train(body: TrainBody, services: ServicesDep, actor: ActorDep) -> None:
     """Not supported while no training channel is proven: refused with 501 and without execution."""
-    services.views.train(actor, body.address, body.verdict)
+    services.views.train(actor, body.message, body.verdict)
 
 
 @router.get("/filter-rules", tags=["filter-rules"], summary="Filter rules", responses=NOT_SUPPORTED)

@@ -1,0 +1,149 @@
+{
+  "apply_class": "runtime_change",
+  "capabilities": [
+    "spam_rules"
+  ],
+  "classification": "configuration",
+  "compensating_actions": [],
+  "errors": {
+    "functional": [
+      "invalid_entry",
+      "too_many_entries",
+      "score_out_of_range"
+    ],
+    "technical": [
+      "interface_unreachable",
+      "timeout",
+      "unexpected_response",
+      "unsupported_operation",
+      "version_unconfirmed"
+    ]
+  },
+  "idempotent": true,
+  "min_dms_version": "17",
+  "name": "set-spam-rules",
+  "parameters": {
+    "$defs": {
+      "SpamEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "sender",
+              "domain",
+              "ip"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "title": "SpamEntry",
+        "type": "object"
+      },
+      "SpamList": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/$defs/SpamEntry"
+            },
+            "maxItems": 1000,
+            "title": "Entries",
+            "type": "array"
+          },
+          "score": {
+            "maximum": 50,
+            "minimum": -50,
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "score",
+          "entries"
+        ],
+        "title": "SpamList",
+        "type": "object"
+      }
+    },
+    "additionalProperties": false,
+    "description": "Full replacement of both lists; the score of a list applies to all of its entries.",
+    "properties": {
+      "allow": {
+        "$ref": "#/$defs/SpamList"
+      },
+      "block": {
+        "$ref": "#/$defs/SpamList"
+      }
+    },
+    "required": [
+      "allow",
+      "block"
+    ],
+    "title": "SetSpamRulesParams",
+    "type": "object"
+  },
+  "required_role": "administrator",
+  "result": {
+    "description": "`applied` only when the running Rspamd configuration shows every expected symbol.",
+    "properties": {
+      "applied": {
+        "title": "Applied",
+        "type": "boolean"
+      },
+      "entries": {
+        "title": "Entries",
+        "type": "integer"
+      },
+      "reason": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null,
+        "title": "Reason"
+      },
+      "reloaded": {
+        "title": "Reloaded",
+        "type": "boolean"
+      }
+    },
+    "required": [
+      "applied",
+      "reloaded",
+      "entries"
+    ],
+    "title": "SpamRulesResult",
+    "type": "object"
+  },
+  "result_status": [
+    "succeeded",
+    "failed",
+    "unsupported",
+    "timed_out"
+  ],
+  "schema_version": 1,
+  "security": [
+    "fixed argument list without shell interpretation",
+    "parameters validated before execution",
+    "runs only on behalf of the Apply_Engine inside a confirmed apply",
+    "secrets and target hashes never appear in results, errors or logs",
+    "the entries are validated again by the executor; the manager never writes the map or config files"
+  ],
+  "semantics": "Replace the allow and block lists of the manager (sender, domain, IP or CIDR entries, one score per list, at most 1000 entries). The result is applied only when Rspamd's configuration shows the symbols.",
+  "timeout_seconds": 30
+}

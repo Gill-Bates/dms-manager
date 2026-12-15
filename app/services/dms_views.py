@@ -43,7 +43,7 @@ from app.adapters.contract import (
     operation,
 )
 from app.adapters.version_declaration import LockState
-from app.auth.roles import PERMISSION_OPERATIONAL_ACTION
+from app.auth.roles import PERMISSION_OPERATIONAL_ACTION, PERMISSION_SETTINGS
 from app.schemas.capabilities import Capability
 from app.services.ports import Actor, PermissionChecker
 from app.services.read_state import BADGE_KEY_PENDING
@@ -498,18 +498,38 @@ class DmsViewService:
             simulated=self.simulated,
         )
 
-    def train(self, actor: Actor, address: str, verdict: str) -> View:
-        """Spam or ham training is an Operational_Action; without a proven channel it is refused unexecuted."""
-        return self._action(actor, "train-spam", {"address": address, "verdict": verdict}, Capability.SPAM_TRAINING)
+    def train(self, actor: Actor, message: str, verdict: str) -> View:
+        """Spam or ham training is an Operational_Action; refused unexecuted while its capability is unverified."""
+        return self._action(actor, "train-spam", {"message": message, "verdict": verdict}, Capability.SPAM_TRAINING)
+
+    def spam_rules(self, actor: Actor) -> View:
+        """The allow and block lists with their scores and the symbols Rspamd loaded for them."""
+        return self._read(actor, "read-spam-rules", Capability.SPAM_RULES)
+
+    def set_spam_rules(self, actor: Actor, rules: dict[str, Any]) -> View:
+        """Replace both lists; needs the settings permission and a verified capability, else refused unexecuted."""
+        self._permissions.require(actor, PERMISSION_SETTINGS)
+        result = self._adapter.run_operation(
+            OperationCall(operation="set-spam-rules", parameters=rules, role=self._adapter_role(actor))
+        )
+        status = self.capability_status(Capability.SPAM_RULES)
+        if result.status is OperationStatus.UNSUPPORTED:
+            raise self._refusal(Capability.SPAM_RULES, status, result.message)
+        if result.status is OperationStatus.SUCCEEDED:
+            return View(status, result.data)
+        raise DmsUnavailableError(
+            result.technical_error or result.functional_error or "unexpected_response",
+            result.message,
+            result.technical_detail,
+        )
 
     def delete_queue_entries(self, actor: Actor, entry_ids: list[str]) -> View:
         """Deleting queue entries is an Operational_Action; without a proven channel it is refused unexecuted."""
         return self._action(actor, "delete-queue-entries", {"entry_ids": entry_ids}, Capability.MAIL_QUEUE_WRITE)
 
     def filter_rules(self, actor: Actor) -> View:
-        """No operation and no capability exists for filter rules (Requirement 19.4)."""
-        self._permissions.require(actor, PERMISSION_VIEW)
-        raise NotSupportedError(None, f"Filter rules: {_REASON_NO_PATH}")
+        """The active filter rules are the entries of the manager lists; no Sieve or regexp rules exist."""
+        return self.spam_rules(actor)
 
     def logs(
         self, actor: Actor, category: str, *, page: int = 1, page_size: int = 100, contains: str | None = None

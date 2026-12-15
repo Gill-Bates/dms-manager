@@ -90,6 +90,7 @@ from app.services.ports import Actor, PermissionDeniedError
 from app.services.quota_usage import QuotaUsageSource
 from app.services.readiness import DmsConnection
 from app.services.setting_status import SettingStatus, setting_statuses
+from app.services.spam_rules import SpamRules
 from app.services.staging import StagingDependencies, StagingOptions, StagingService
 from app.services.theme_preference import ThemePreferenceService
 from app.services.timeseries import TimeseriesService
@@ -179,6 +180,9 @@ class Services:
         """The selectors with a key on this server and the one the selector map names."""
         install = self._dkim_install()
         return install.selectors(domain), install.selected(domain)
+
+    def spam_rules(self) -> SpamRules:
+        return SpamRules(self.views, self.audit_log)
 
     def _dkim_install(self) -> DkimInstall:
         return DkimInstall(self.auth, self.audit_log, self.dkim_managed_dir, self.dkim_config_dir)

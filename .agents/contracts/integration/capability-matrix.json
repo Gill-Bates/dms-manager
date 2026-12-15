@@ -373,19 +373,44 @@
       "operations": [
         "train-spam"
       ],
-      "backend_interface": "Dovecot administration tool or Rspamd controller",
+      "backend_interface": "rspamc learn_spam and learn_ham against the loopback Rspamd controller, run by the executor",
       "apply_class": "operational_action",
       "variables": [],
       "tested_versions": [],
       "evidence": "unverified",
       "scope": null,
-      "unverified_parts": [],
-      "restrictions": [
-        "the route via doveadm is not feasible (gate, channel assessment); the controller route was not tested"
+      "unverified_parts": [
+        "rspamc learn_spam and learn_ham through the executor change the Rspamd learn counters on the real image",
+        "SECURITY: the privileged controller credential stays unused and the manager cannot train through the executor boundary"
       ],
-      "gate_operations": [
-        "channels"
-      ]
+      "restrictions": [
+        "the route via doveadm is not feasible (gate, channel assessment)",
+        "the learning database is global, not per mailbox"
+      ],
+      "gate_operations": []
+    },
+    {
+      "id": "spam_rules",
+      "function": "Anti-spam allow and block lists with scores",
+      "operations": [
+        "read-spam-rules",
+        "set-spam-rules"
+      ],
+      "backend_interface": "Rspamd multimap config and map files written by the executor, loaded through a SIGHUP reload",
+      "apply_class": "runtime_change",
+      "variables": [],
+      "tested_versions": [],
+      "evidence": "unverified",
+      "scope": null,
+      "unverified_parts": [
+        "a map file plus the multimap config loads, a list entry takes effect and the reload is observed on the real image",
+        "SECURITY: the manager (UID 10001) cannot write the map and config files"
+      ],
+      "restrictions": [
+        "global action thresholds are not changed",
+        "entries are sender, domain or IP/CIDR; no regular expressions"
+      ],
+      "gate_operations": []
     },
     {
       "id": "mail_queue_read",
