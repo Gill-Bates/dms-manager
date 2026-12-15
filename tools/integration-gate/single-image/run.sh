@@ -17,6 +17,7 @@ MANAGER_REVISION="${IMAGE_GATE_MANAGER_REVISION:-HEAD}"
 IMAGE_PATHS=(app pyproject.toml uv.lock .dockerignore .agents/contracts docker/Dockerfile docker/image)
 ALLOWED_PATHS='^tools/integration-gate/single-image/'
 POLL_ATTEMPTS=120
+ABORT_SHOW_WAIT_SECONDS=10
 EXPECTED_ZERO_CAPS=0000000000000000
 RUN_ID="$(date -u +%Y%m%dT%H%M%SZ)-$$"
 WORK_DIR="/tmp/single-image/${RUN_ID}"
@@ -698,6 +699,10 @@ function failure_written() {
 function running_dms_programs() {
     docker exec "$1" supervisorctl status | awk '$2 == "RUNNING" || $2 == "STARTING" {print $1}' | grep -Ev '^(image-init|dms-executor|dms-manager)$' || true
 }
+function abort_shown() {
+    ABORT_SHOW_TRIES=$((ABORT_SHOW_TRIES + 1))
+    ABORT_SHOW=$(driver show --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}")
+}
 # Requirements 3.6 and 3.7 after an abort: isolation, no partial service, failure state, display in the manager.
 function abort_checks() {
     local id="$1" started_before="$2" expect_text="$3" container="${S_CONTAINER}" failure message others started restarts show problems=""
@@ -717,8 +722,11 @@ function abort_checks() {
         || problems+="executor or manager not running; "
     manager_healthy "${S_PORT}" || problems+="manager not reachable; "
     [[ "${message}" == *"${expect_text}"* ]] || problems+="message lacks '${expect_text}'; "
-    if ! show=$(driver show --base "http://127.0.0.1:${S_PORT}" --credentials "${S_CRED}" --admin-password "${S_ADMIN_PW}"); then
-        problems+="manager shows no failure (${show}); "
+    # The abort display follows the executor by up to PROBE_INTERVAL_SECONDS + _PROBE_TIMEOUT (app/executor_link.py).
+    SECONDS=0 ABORT_SHOW_TRIES=0
+    if ! POLL_ATTEMPTS="${ABORT_SHOW_WAIT_SECONDS}" poll abort_shown; then
+        show="${ABORT_SHOW}"
+        problems+="manager shows no failure after ${ABORT_SHOW_TRIES} attempts in ${SECONDS}s (${show}); "
         {
             echo "--- read-state dms as manager uid"; executor_call "${container}" read-state '{"area":"dms"}' 2>&1
             echo "--- supervisorctl status"; docker exec "${container}" supervisorctl status 2>&1
@@ -726,8 +734,9 @@ function abort_checks() {
         } >"${WORK_DIR}/show-diagnostics-${id}.txt" 2>&1
         mkdir -p "${EVIDENCE_DIR}/logs-${RUN_ID}" && cp "${WORK_DIR}/show-diagnostics-${id}.txt" "${EVIDENCE_DIR}/logs-${RUN_ID}/"
     fi
+    [[ -n "${show:-}" ]] || show="${ABORT_SHOW}"
     if [[ -z "${problems}" ]]; then
-        record "LIFECYCLE.${id}" passed "message: ${message}; no DMS program running; executor and manager running; container not restarted; shown: ${show}"
+        record "LIFECYCLE.${id}" passed "message: ${message}; no DMS program running; executor and manager running; container not restarted; shown: ${show} (${ABORT_SHOW_TRIES} attempts, ${SECONDS}s)"
     else
         record "LIFECYCLE.${id}" failed "${problems}message: ${message}"
     fi

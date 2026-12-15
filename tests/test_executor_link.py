@@ -17,6 +17,8 @@ import pytest
 
 from app import executor_link
 from app.executor_link import (
+    _PROBE_TIMEOUT,
+    PROBE_INTERVAL_SECONDS,
     RUN_DIR_ENV,
     ExecutorError,
     ExecutorUnavailableError,
@@ -154,7 +156,7 @@ def test_an_abort_the_executor_reported_replaces_the_stored_no_failure_answer(sc
     scripted.answers = [HEALTHY, ABORTED]
     refresh_probe()
     assert probe_failure() == (True, None)
-    scripted.now += 3
+    scripted.now += PROBE_INTERVAL_SECONDS + _PROBE_TIMEOUT
     refresh_probe()
     assert probe_failure() == (True, "DMS aborted: boom")
 

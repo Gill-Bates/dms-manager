@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from app.adapters.version_declaration import REVIEWED_RELEASES
+from app.executor_link import _PROBE_TIMEOUT, PROBE_INTERVAL_SECONDS
 
 _ROOT = Path(__file__).parents[2]
 _GATE = _ROOT / "tools" / "integration-gate" / "single-image"
@@ -335,6 +336,11 @@ def test_the_antispam_rows_the_gate_demands_are_in_the_probe_inventory():
     text = (_GATE / "run.sh").read_text(encoding="utf-8")
     rows = set(re.search(r'^SEC_SPAM_ROWS="([^"]+)"', text, re.MULTILINE).group(1).split(","))
     assert rows <= _probe_inventory_names()
+
+
+def test_the_gate_waits_for_the_abort_display_at_least_one_probe_interval_plus_the_probe_read():
+    wait = int(re.search(r"^ABORT_SHOW_WAIT_SECONDS=(\d+)$", (_GATE / "run.sh").read_text("utf-8"), re.MULTILINE)[1])
+    assert wait >= PROBE_INTERVAL_SECONDS + _PROBE_TIMEOUT
 
 
 @pytest.mark.parametrize(
