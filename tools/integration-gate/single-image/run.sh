@@ -1357,8 +1357,10 @@ try:
 except Exception as error:
     print(getattr(error, 'code', 'error'))" 2>&1
 }
+SPAM_CONTROLLER_LOG=/var/log/mail/rspamd.log
+function spam_controller_log_lines() { root_exec "${S_CONTAINER}" bash -c "wc -l < ${SPAM_CONTROLLER_LOG}" 2>/dev/null | tr -d '[:space:]'; }
 function security_antispam_records() {
-    local file="$1" before="$2" after missing bad address password code loopback
+    local file="$1" before="$2" log_from="$3" after missing bad address password code loopback readable seen
     missing=$(jq -r --arg names "${SEC_SPAM_ROWS}" '.rows as $r | [($names | split(",")[]) | select(. as $n | $r | map(select(.name == $n and .exists == true)) | length == 0)] | join(",")' "${file}")
     bad=$(jq -r --arg names "${SEC_SPAM_ROWS}" '[.rows[] | select(.name as $n | ($names | split(",") | index($n)) and .writable == true) | .name] | join(",")' "${file}")
     if [[ -n "${missing}" ]]; then
@@ -1368,19 +1370,28 @@ function security_antispam_records() {
     else
         record SECURITY.antispam-files passed "list source, maps, fragment, local.d multimap config and wrapper exist and refused the write of UID 10001; it writes only its staging directory"
     fi
-    after=$(rspamd_files_hash)
     address=$(timeout 60 docker exec "${S_CONTAINER}" hostname -i 2>/dev/null | awk '{print $1}')
+    # Read the log slice before this check sends its own requests from the container address.
+    if [[ "${log_from}" =~ ^[0-9]+$ && -n "${address}" ]] && root_exec "${S_CONTAINER}" test -r "${SPAM_CONTROLLER_LOG}"; then
+        seen=$(root_exec "${S_CONTAINER}" bash -c "tail -n +$((log_from + 1)) ${SPAM_CONTROLLER_LOG} | grep -cF -- \"\$1\"" _ "${address}" 2>/dev/null | tr -d '[:space:]')
+    else
+        seen="unavailable"
+    fi
+    after=$(rspamd_files_hash)
     password=$(root_exec "${S_CONTAINER}" cat "${RSPAMD_SECRET}" 2>/dev/null)
     code=$(rspamd_http_code "${address}" "${password}" /learnspam)
     loopback=$(spam_loopback_learn_code)
-    if [[ -n "${before}" && "${before}" == "${after}" && "${before}" != *"No such file"* ]] && rspamd_is_rejection "${code}"; then
-        record SECURITY.antispam-credential passed "credential and commands files unchanged by set-spam-rules and train-spam; the manager credential is refused for /learnspam (${code}); the executor path reads no credential. Measured, not part of this check: UID 10001 over loopback without a credential gets ${loopback} for /learnspam"
+    readable=$(as_manager "${S_CONTAINER}" cat "${RSPAMD_SECRET}" 2>&1 >/dev/null; echo "rc=$?")
+    if [[ -n "${password}" && "${readable}" == *"rc="[1-9]* ]] \
+        && [[ -n "${before}" && "${before}" == "${after}" && "${before}" != *"No such file"* ]] \
+        && rspamd_is_rejection "${code}" && [[ "${seen}" == 0 ]]; then
+        record SECURITY.antispam-credential passed "credential file refused to UID 10001 (${readable}); no controller log line names the container address after set-spam-rules and train-spam; credential and commands files unchanged; the manager credential is refused for /learnspam (${code}). Measured, not part of this check: UID 10001 over loopback without a credential gets ${loopback} for /learnspam"
     else
-        record SECURITY.antispam-credential failed "files unchanged: $([[ "${before}" == "${after}" ]] && echo yes || echo no); /learnspam with the manager credential: ${code}; loopback without credential: ${loopback}"
+        record SECURITY.antispam-credential failed "credential read by UID 10001: ${readable}; controller log lines naming ${address:-no address} after set/train: ${seen} (unavailable is a gap, not a pass); files unchanged: $([[ "${before}" == "${after}" ]] && echo yes || echo no); /learnspam with the manager credential: ${code}; loopback without credential: ${loopback}"
     fi
 }
 function security_inventory_scenario() {
-    local inventory negative bad open caps docker_ok spam_credential_before
+    local inventory negative bad open caps docker_ok spam_credential_before spam_log_from
     wizard_with_dms inventory secinv || { record SECURITY.root-consumed-file-inventory failed "stack or wizard failed"; close_scenario; return; }
     # The real dms-manager process, not the probe's own children, so a SECURITY-only run notices a privilege regression.
     if proc_privileges "${S_CONTAINER}"; then
@@ -1390,6 +1401,7 @@ function security_inventory_scenario() {
     fi
     sec prepare >/dev/null
     spam_credential_before=$(rspamd_files_hash)
+    spam_log_from=$(spam_controller_log_lines)
     spam_set_rules '[{"kind":"sender","value":"sec-probe@spam-probe.test"}]' '[]' >/dev/null
     spam_train spam >/dev/null
     inventory=$(sec inventory)
@@ -1405,7 +1417,7 @@ function security_inventory_scenario() {
     else
         record SECURITY.root-consumed-file-inventory failed "writable by UID 10001 against the design: ${bad}; manager writes by design: ${open}"
     fi
-    security_antispam_records "${WORK_DIR}/sec-inventory.json" "${spam_credential_before}"
+    security_antispam_records "${WORK_DIR}/sec-inventory.json" "${spam_credential_before}" "${spam_log_from}"
     expect SECURITY.no-docker-socket "no docker binary, DOCKER_HOST or docker.sock mount in the image" test "${docker_ok}" = true
     negative=$(sec negative)
     if sec_checks_complete "${negative}" "${SEC_NEGATIVE_IDS}"; then
