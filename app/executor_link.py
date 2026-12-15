@@ -209,6 +209,9 @@ def set_dkim_selector(link: ExecutorLink, domain: str, selector: str) -> dict[st
 def stage_spam_file(link: ExecutorLink, name: str, data: bytes) -> None:
     """Put the anti-spam rules or one training message into its staging directory (atomic, 0600)."""
     target = link.spam_staging_dir / name
+    if not link.spam_staging_dir.is_dir() or link.spam_staging_dir.is_symlink():
+        message = "the anti-spam staging directory is missing; the image bootstrap has not created it"
+        raise ExecutorError(message)
     temporary = target.with_name(f".{name}.{secrets.token_hex(8)}.tmp")
     try:
         descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)

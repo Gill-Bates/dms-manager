@@ -34,6 +34,7 @@ from app.adapters.v17 import executor_start
 from app.adapters.v17.start_operations import APPLY_CHANGE_SET
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR, START_VARIABLE_BY_KEY
 from app.config.volume import ManagedVolume
+from app.executor_link import ExecutorError, stage_spam_file
 from app.schemas.capabilities import Capability
 from app.services.start_adoption import is_start_setting
 from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT, default_registry
@@ -512,7 +513,9 @@ class SpamRig:
 def spam(executor_world: ExecutorWorld, monkeypatch: pytest.MonkeyPatch) -> SpamRig:
     # The capabilities stay unproven in the product until the gate evidence exists; the handlers are tested as proven.
     unproven = tuple(
-        c for c in v17_adapter._UNPROVEN_CAPABILITIES if c not in (Capability.SPAM_RULES, Capability.SPAM_TRAINING)
+        c
+        for c in vars(v17_adapter)["_UNPROVEN_CAPABILITIES"]
+        if c not in (Capability.SPAM_RULES, Capability.SPAM_TRAINING)
     )
     monkeypatch.setattr(v17_adapter, "_UNPROVEN_CAPABILITIES", unproven)
     monkeypatch.setattr(v17_adapter, "_UNIMPLEMENTED_CAPABILITIES", frozenset())
@@ -573,3 +576,8 @@ def test_a_refused_list_is_a_failed_operation_and_leaves_no_rules_file(spam: Spa
     result = spam.set_rules(block={"score": 10, "entries": [entry]})
     check(result.status is not OperationStatus.SUCCEEDED, f"a bad entry ended as {result.status}")
     check(not (spam.world.paths.managed_dir / "rspamd" / "manager-lists.json").exists())
+
+
+def test_staging_without_the_spam_directory_fails_closed_with_a_named_reason(executor_world: ExecutorWorld) -> None:
+    with pytest.raises(ExecutorError, match="staging directory is missing"):
+        stage_spam_file(executor_world.link, "rules.json", b"{}")

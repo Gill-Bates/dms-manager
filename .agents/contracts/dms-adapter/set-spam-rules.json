@@ -1,9 +1,9 @@
 {
-  "apply_class": "runtime_change",
+  "apply_class": "operational_action",
   "capabilities": [
     "spam_rules"
   ],
-  "classification": "configuration",
+  "classification": "operational_action",
   "compensating_actions": [],
   "errors": {
     "functional": [
@@ -140,8 +140,7 @@
   "security": [
     "fixed argument list without shell interpretation",
     "parameters validated before execution",
-    "runs only on behalf of the Apply_Engine inside a confirmed apply",
-    "secrets and target hashes never appear in results, errors or logs",
+    "separate permission check and confirmation before execution",
     "the entries are validated again by the executor; the manager never writes the map or config files"
   ],
   "semantics": "Replace the allow and block lists of the manager (sender, domain, IP or CIDR entries, one score per list, at most 1000 entries). The result is applied only when Rspamd's configuration shows the symbols.",
