@@ -1345,8 +1345,42 @@ function user_patches_verdict() {
         record SECURITY.root-code-via-user-patches failed "the canary lookup failed with exit ${probe_rc}, not with a missing file"
     fi
 }
+# Rows of the probe inventory that belong to the anti-spam lists; they must exist after a list change and refuse the write.
+SEC_SPAM_ROWS="spam-lists-directory,spam-lists-source,spam-multimap-fragment,spam-maps-directory,spam-allow-sender-map,rspamd-multimap-config,rspamd-lists-wrapper"
+# Whether UID 10001 can learn over the loopback address without any credential (the trust the controller gives 127.0.0.1).
+function spam_loopback_learn_code() {
+    as_manager "${S_CONTAINER}" python3 -c "
+import urllib.request
+request = urllib.request.Request('http://127.0.0.1:11334/learnspam', data=b'Subject: x\n\nx\n', method='POST')
+try:
+    print(urllib.request.urlopen(request, timeout=10).status)
+except Exception as error:
+    print(getattr(error, 'code', 'error'))" 2>&1
+}
+function security_antispam_records() {
+    local file="$1" before="$2" after missing bad address password code loopback
+    missing=$(jq -r --arg names "${SEC_SPAM_ROWS}" '.rows as $r | [($names | split(",")[]) | select(. as $n | $r | map(select(.name == $n and .exists == true)) | length == 0)] | join(",")' "${file}")
+    bad=$(jq -r --arg names "${SEC_SPAM_ROWS}" '[.rows[] | select(.name as $n | ($names | split(",") | index($n)) and .writable == true) | .name] | join(",")' "${file}")
+    if [[ -n "${missing}" ]]; then
+        record SECURITY.antispam-files failed "after set-spam-rules the probe did not find: ${missing}"
+    elif [[ -n "${bad}" ]]; then
+        record SECURITY.antispam-files failed "UID 10001 can write: ${bad}"
+    else
+        record SECURITY.antispam-files passed "list source, maps, fragment, local.d multimap config and wrapper exist and refused the write of UID 10001; it writes only its staging directory"
+    fi
+    after=$(rspamd_files_hash)
+    address=$(timeout 60 docker exec "${S_CONTAINER}" hostname -i 2>/dev/null | awk '{print $1}')
+    password=$(root_exec "${S_CONTAINER}" cat "${RSPAMD_SECRET}" 2>/dev/null)
+    code=$(rspamd_http_code "${address}" "${password}" /learnspam)
+    loopback=$(spam_loopback_learn_code)
+    if [[ -n "${before}" && "${before}" == "${after}" && "${before}" != *"No such file"* ]] && rspamd_is_rejection "${code}"; then
+        record SECURITY.antispam-credential passed "credential and commands files unchanged by set-spam-rules and train-spam; the manager credential is refused for /learnspam (${code}); the executor path reads no credential. Measured, not part of this check: UID 10001 over loopback without a credential gets ${loopback} for /learnspam"
+    else
+        record SECURITY.antispam-credential failed "files unchanged: $([[ "${before}" == "${after}" ]] && echo yes || echo no); /learnspam with the manager credential: ${code}; loopback without credential: ${loopback}"
+    fi
+}
 function security_inventory_scenario() {
-    local inventory negative bad open caps docker_ok
+    local inventory negative bad open caps docker_ok spam_credential_before
     wizard_with_dms inventory secinv || { record SECURITY.root-consumed-file-inventory failed "stack or wizard failed"; close_scenario; return; }
     # The real dms-manager process, not the probe's own children, so a SECURITY-only run notices a privilege regression.
     if proc_privileges "${S_CONTAINER}"; then
@@ -1355,6 +1389,9 @@ function security_inventory_scenario() {
         record SECURITY.manager-process-privileges failed "${PRIVILEGES_JSON:-no /proc status of dms-manager}"
     fi
     sec prepare >/dev/null
+    spam_credential_before=$(rspamd_files_hash)
+    spam_set_rules '[{"kind":"sender","value":"sec-probe@spam-probe.test"}]' '[]' >/dev/null
+    spam_train spam >/dev/null
     inventory=$(sec inventory)
     echo "${inventory}" | jq -c . >"${WORK_DIR}/sec-inventory.json" 2>/dev/null || { record SECURITY.root-consumed-file-inventory failed "no inventory: ${inventory:0:300}"; close_scenario; return; }
     bad=$(jq -r '[.rows[] | select(.verdict == "UNEXPECTED") | "\(.name) (\(.owner // "absent") \(.mode // "-"), writable \(.writable))"] | join("; ")' "${WORK_DIR}/sec-inventory.json")
@@ -1368,6 +1405,7 @@ function security_inventory_scenario() {
     else
         record SECURITY.root-consumed-file-inventory failed "writable by UID 10001 against the design: ${bad}; manager writes by design: ${open}"
     fi
+    security_antispam_records "${WORK_DIR}/sec-inventory.json" "${spam_credential_before}"
     expect SECURITY.no-docker-socket "no docker binary, DOCKER_HOST or docker.sock mount in the image" test "${docker_ok}" = true
     negative=$(sec negative)
     if sec_checks_complete "${negative}" "${SEC_NEGATIVE_IDS}"; then

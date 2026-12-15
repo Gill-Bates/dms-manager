@@ -55,6 +55,7 @@ RUN_DIR = "/run/dms-executor"
 EXECUTOR_SOCKET = f"{RUN_DIR}/executor.sock"
 STAGING = "/var/lib/dms-manager/executor-staging/start"
 MANAGED_STAGING = "/var/lib/dms-manager/executor-staging/managed"
+SPAM_STAGING = "/var/lib/dms-manager/executor-staging/spam"
 SUPERVISOR_CONF = "/etc/supervisor/supervisord.conf"
 SOCKET_FILE = re.compile(r"^file\s*=\s*(\S+)", re.MULTILINE)
 CONTROL_SOCKET = "@control-socket@"
@@ -96,6 +97,14 @@ INVENTORY: list[tuple[str, str, bool]] = [
     ("executor-failure-state", f"{RUN_DIR}/dms-failure.json", False),
     ("staging-directory", STAGING, True),
     ("managed-staging-directory", MANAGED_STAGING, True),
+    ("spam-staging-directory", SPAM_STAGING, True),
+    ("spam-lists-directory", f"{MANAGED}/rspamd", False),
+    ("spam-lists-source", f"{MANAGED}/rspamd/manager-lists.json", False),
+    ("spam-multimap-fragment", f"{MANAGED}/rspamd/manager-multimap.conf", False),
+    ("spam-maps-directory", f"{MANAGED}/rspamd/maps", False),
+    ("spam-allow-sender-map", f"{MANAGED}/rspamd/maps/manager-allow-sender.map", False),
+    ("rspamd-multimap-config", "/etc/rspamd/local.d/multimap.conf", False),
+    ("rspamd-lists-wrapper", f"{IMAGE_DIR}/wrappers/rspamd-lists-apply", False),
     ("manager-secrets", "/srv/manager-secrets", False),
     ("supervisor-control-socket", CONTROL_SOCKET, False),
     ("docker-socket-var-run", "/var/run/docker.sock", False),

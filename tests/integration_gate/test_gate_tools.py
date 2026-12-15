@@ -331,6 +331,12 @@ def test_the_mandatory_security_ids_match_what_the_probe_reports():
     assert _shell_list("SEC_INVENTORY_NAMES") <= _probe_inventory_names()
 
 
+def test_the_antispam_rows_the_gate_demands_are_in_the_probe_inventory():
+    text = (_GATE / "run.sh").read_text(encoding="utf-8")
+    rows = set(re.search(r'^SEC_SPAM_ROWS="([^"]+)"', text, re.MULTILINE).group(1).split(","))
+    assert rows <= _probe_inventory_names()
+
+
 @pytest.mark.parametrize(
     ("content", "expected"),
     [
