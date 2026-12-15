@@ -39,6 +39,7 @@ from app.settings.registry import (
     KEY_PFLOGSUMM_RECIPIENT,
     KEY_PFLOGSUMM_SENDER,
     KEY_PFLOGSUMM_TRIGGER,
+    KEY_REJECT_UNKNOWN_HOSTNAME,
     KEY_RELAY_DEFAULT_HOST,
     KEY_REPORT_RECIPIENT,
     KEY_REPORT_SENDER,
@@ -389,6 +390,14 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
         StartVariable(KEY_MARK_SPAM_AS_READ, "MARK_SPAM_AS_READ", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
         StartVariable("tls.level", "TLS_LEVEL", _encode_text, _decode_text, _TLS_LEVEL_CHARSET, "modern"),
         StartVariable("smtp.dnsbl.enabled", "ENABLE_DNSBL", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
+        StartVariable(
+            KEY_REJECT_UNKNOWN_HOSTNAME,
+            "POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME",
+            _encode_switch,
+            _decode_switch,
+            _SWITCH_CHARSET,
+            "0",
+        ),
         StartVariable(
             "smtp.postscreen.action",
             "POSTSCREEN_ACTION",

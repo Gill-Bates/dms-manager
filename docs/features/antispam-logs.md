@@ -15,6 +15,7 @@ On the *Filtering*, *Learning* and *Postscreen* tabs the settings are tiles in t
 | `spam.mark_as_read.enabled` | On *Filtering*. Mail the spam filter marks as spam arrives already read, so it does not show in unread counts and is easier to overlook. Off by default. |
 | `spam.check_authenticated.enabled` | On *Filtering*. Also checks mail from authenticated senders, which can mark mail from your own users as spam. Off by default. |
 | `smtp.dnsbl.enabled` | On *Postscreen*. Connecting servers are checked against DNS block lists and listed ones are rejected. Off by default. |
+| `smtp.reject_unknown_client_hostname.enabled` | On *Postscreen*. Mail from a server whose IP address has no valid reverse DNS name is deferred, so its sender has to retry later. Applies at the Postfix sender check, independent of Rspamd. Off by default; the *Host name check* on *Filtering* is the softer alternative. |
 | `smtp.postscreen.action` | On *Postscreen*. What the SMTP pre-screen does with a client that fails its tests: `enforce` rejects the mail, `drop` ends the connection at once, `ignore` only logs the failure and lets the mail through. Default `enforce`. |
 
 With `ignore`, block lists have no effect: the pre-screen does not act on them, so `smtp.dnsbl.enabled` changes nothing.

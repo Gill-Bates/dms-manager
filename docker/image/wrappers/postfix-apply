@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# Purpose: converge Postfix and Dovecot to the seven H3 values of the active value files; no arguments, root only.
+# Purpose: converge Postfix and Dovecot to the eight H3 values of the active value files; no arguments, root only.
 # Output: log lines on stderr, `postfix.<parameter>=<value>` observations on stdout; exit 0 only when every observed value matches.
 # Exit codes: 1 step failed, 2 invalid value or usage, 3 precondition missing, 4 observation differs from the wanted value.
 
 DMS_WRAPPER="postfix-apply wrapper"
 PFX_PRISTINE_DIR=${PFX_PRISTINE_DIR:-/usr/local/lib/dms-image/pristine/postfix}
 PFX_QUOTA_CONF=/etc/dovecot/conf.d/90-quota.conf
+PFX_REJECT_TOKEN=reject_unknown_client_hostname
 
 # shellcheck source=./dms-common.sh
 source "${BASH_SOURCE[0]%/*}/dms-common.sh" || exit 1
@@ -23,7 +24,7 @@ function pfx_pristine() {
 # Every value reaches postconf, sed and root-run DMS code, so the executor's allow list is checked again here.
 function pfx_validate() {
   local NAME
-  for NAME in SPOOF_PROTECTION ENABLE_DNSBL; do
+  for NAME in SPOOF_PROTECTION ENABLE_DNSBL POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME; do
     [[ ${!NAME:-} =~ ^[01]$ ]] || dms_fail "${NAME} must be 0 or 1" 2
   done
   [[ ${TLS_LEVEL:-} =~ ^(modern|intermediate)$ ]] || dms_fail "TLS_LEVEL must be modern or intermediate" 2
@@ -71,6 +72,17 @@ function pfx_apply_sizes() {
   fi
 }
 
+# Reproduces the sed line of _setup_postfix_early in DMS v17.0.0 and keeps what _setup_postfix_late added to the parameter.
+function pfx_apply_reject_unknown_hostname() {
+  local CURRENT
+  CURRENT=$(dms_timeout postconf -h dms_smtpd_sender_restrictions) || dms_fail "cannot read dms_smtpd_sender_restrictions"
+  CURRENT=${CURRENT//", ${PFX_REJECT_TOKEN}"/}
+  if [[ ${POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME} == 1 ]]; then
+    CURRENT+=", ${PFX_REJECT_TOKEN}"
+  fi
+  dms_timeout postconf "dms_smtpd_sender_restrictions=${CURRENT}" || dms_fail "cannot write dms_smtpd_sender_restrictions"
+}
+
 function pfx_expect() {
   local NAME=${1} WANT=${2} GOT
   GOT=$(dms_timeout postconf -h "${NAME}") || dms_fail "cannot read ${NAME}"
@@ -96,6 +108,12 @@ function pfx_observe() {
     [[ -n $(dms_timeout postconf -h smtpd_sender_login_maps) ]] || dms_fail "smtpd_sender_login_maps is empty" 4
   fi
   echo "postfix.mua_sender_restrictions=$(dms_timeout postconf -h mua_sender_restrictions)"
+  local RESTRICTIONS HAS_REJECT=0
+  RESTRICTIONS=$(dms_timeout postconf -h dms_smtpd_sender_restrictions) || dms_fail "cannot read dms_smtpd_sender_restrictions"
+  [[ ${RESTRICTIONS} != *"${PFX_REJECT_TOKEN}"* ]] || HAS_REJECT=1
+  echo "postfix.reject_unknown_client_hostname=${HAS_REJECT}"
+  [[ ${HAS_REJECT} == "${POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME}" ]] \
+    || dms_fail "dms_smtpd_sender_restrictions does not match POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME=${POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME}" 4
 }
 
 function main() {
@@ -112,6 +130,7 @@ function main() {
     _setup_relayhost || dms_fail "_setup_relayhost failed"
   fi
   pfx_apply_sizes
+  pfx_apply_reject_unknown_hostname
   # Without a running DMS only the files change; the first reload happens with the next DMS start.
   if dms_dms_running; then
     dms_reload_mail

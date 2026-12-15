@@ -1492,6 +1492,15 @@ def test_the_postscreen_area_stages_dnsbl_and_the_action(world: ApiWorld) -> Non
     assert json.loads(refused.headers["HX-Trigger"])["dms-toast"]["kind"] == "error"
 
 
+def test_the_postscreen_area_stages_the_reverse_dns_check_without_rspamd(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "inactive"
+    browser = Browser(world)
+    page = browser.get("/ui/antispam").text
+    assert re.search(r'name="smtp.reject_unknown_client_hostname.enabled" value="true"', page)
+    browser.post("/ui/antispam/postscreen", **{"smtp.reject_unknown_client_hostname.enabled": "true"})
+    assert _staged_items(world) == [("smtp.reject_unknown_client_hostname.enabled", True)]
+
+
 def test_the_postscreen_note_about_ignore_shows_only_for_ignore(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     browser = Browser(world)

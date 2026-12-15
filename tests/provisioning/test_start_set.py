@@ -63,6 +63,7 @@ SWITCH_KEYS = (
     "spam.mark_as_read.enabled",
     "security.sender_spoof_protection.enabled",
     "smtp.dnsbl.enabled",
+    "smtp.reject_unknown_client_hostname.enabled",
     "forwarding.srs.enabled",
 )
 SRS_CLASSES = ("envelope_sender", "header_sender", "envelope_sender,header_sender")

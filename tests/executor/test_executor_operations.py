@@ -481,6 +481,8 @@ def test_apply_takes_only_names_of_the_start_set(env: Environment, params: dict[
         ("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", "6; id"),
         ("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", ""),
         ("RSPAMD_HFILTER", "2"),
+        ("POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME", "2"),
+        ("POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME", "1; id"),
         ("MARK_SPAM_AS_READ", "$(id)"),
         ("OVERRIDE_HOSTNAME", "mail.example.org`id`"),
         ("OVERRIDE_HOSTNAME", "a b"),
@@ -1745,6 +1747,7 @@ PFX_NEUTRAL = {
     "mailbox_size_limit": "0",
     "virtual_mailbox_limit": "0",
     "relayhost": "",
+    "dms_smtpd_sender_restrictions": "check_sender_access hash:/etc/postfix/sender_access, reject_unauth_pipelining",
 }
 
 
@@ -1798,6 +1801,7 @@ def test_changing_the_postfix_keys_runs_the_convergent_wrapper_once_and_each_key
         mailbox_size_limit="5000000000",
         virtual_mailbox_limit="5000000000",
         relayhost="[relay.example.test]:587",
+        dms_smtpd_sender_restrictions=f"{PFX_NEUTRAL['dms_smtpd_sender_restrictions']}, reject_unknown_client_hostname",
     )
     for name, text in (
         ("SPOOF_PROTECTION", "1"),
@@ -1806,6 +1810,7 @@ def test_changing_the_postfix_keys_runs_the_convergent_wrapper_once_and_each_key
         ("POSTSCREEN_ACTION", "drop"),
         ("POSTFIX_MAILBOX_SIZE_LIMIT", "5000000000"),
         ("DEFAULT_RELAY_HOST", "[relay.example.test]:587"),
+        ("POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME", "1"),
     ):
         env.stage(name, text)
     answer = env.apply(
@@ -1815,6 +1820,7 @@ def test_changing_the_postfix_keys_runs_the_convergent_wrapper_once_and_each_key
         "POSTSCREEN_ACTION",
         "POSTFIX_MAILBOX_SIZE_LIMIT",
         "DEFAULT_RELAY_HOST",
+        "POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME",
     )
     check(answer["ok"] is True, str(answer))
     check_equal(env.wrappers.calls, ["postfix-apply"])
@@ -1825,13 +1831,15 @@ def test_changing_the_postfix_keys_runs_the_convergent_wrapper_once_and_each_key
         (True, "intermediate", True, "drop"),
     )
     check_equal((state["mailbox_size_limit"], state["relay_default_host"]), (5_000_000_000, "[relay.example.test]:587"))
+    check_equal(state["reject_unknown_hostname"], True)
 
 
 def test_values_equal_to_the_dms_defaults_of_absent_files_run_no_postfix_wrapper(env: Environment) -> None:
     _prepare_postfix(env)
     env.stage("TLS_LEVEL", "modern")
     env.stage("POSTSCREEN_ACTION", "enforce")
-    answer = env.apply("TLS_LEVEL", "POSTSCREEN_ACTION")
+    env.stage("POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME", "0")
+    answer = env.apply("TLS_LEVEL", "POSTSCREEN_ACTION", "POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME")
     check(answer["ok"] is True, str(answer))
     check_equal(env.wrappers.calls, [])
 
@@ -1882,6 +1890,18 @@ def test_a_change_outside_the_postfix_allow_list_fails_the_apply(env: Environmen
         ({"postscreen_bare_newline_action": "drop"}, "postscreen_action", None),
         ({"virtual_mailbox_limit": "1"}, "mailbox_size_limit", None),
         ({"relayhost": ""}, "relay_default_host", ""),
+        ({"dms_smtpd_sender_restrictions": "permit, reject_unknown_client_hostname"}, "reject_unknown_hostname", True),
+        (
+            {"dms_smtpd_sender_restrictions": "permit,reject_unknown_client_hostname , reject"},
+            "reject_unknown_hostname",
+            True,
+        ),
+        (
+            {"dms_smtpd_sender_restrictions": "permit, reject_unknown_client_hostname_x"},
+            "reject_unknown_hostname",
+            False,
+        ),
+        ({"dms_smtpd_sender_restrictions": ""}, "reject_unknown_hostname", False),
         ({"postscreen_dnsbl_sites": "zen.spamhaus.org*3", "postscreen_dnsbl_action": "enforce"}, "dnsbl", True),
         ({"postscreen_dnsbl_sites": "zen.spamhaus.org*3", "postscreen_dnsbl_action": "ignore"}, "dnsbl", False),
     ],
@@ -1904,19 +1924,21 @@ def test_the_postfix_observation_gives_a_value_only_when_its_checks_agree(
             {"smtpd_sender_login_maps": "texthash:/etc/postfix/virtual"},
             "SPOOF_PROTECTION is 1",
         ),
+        ("POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME", "1", {}, "POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME is 1"),
     ],
 )
-def test_a_postfix_wrapper_that_exits_zero_but_leaves_the_tls_level_or_spoof_protection_off_fails_the_apply(
+def test_a_postfix_wrapper_that_exits_zero_but_leaves_a_postfix_key_unapplied_fails_the_apply(
     env: Environment, variable: str, text: str, changes: dict[str, str], message: str
 ) -> None:
     _prepare_postfix(env)
-    env.active(variable).write_text({"TLS_LEVEL": "modern", "SPOOF_PROTECTION": "0"}[variable])
+    previous = {"TLS_LEVEL": "modern", "SPOOF_PROTECTION": "0", "POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME": "0"}
+    env.active(variable).write_text(previous[variable])
     env.wrappers.effects["postfix-apply"] = _postfix_effects(env, **changes)
     env.stage(variable, text)
     answer = env.apply(variable)
     check(answer["ok"] is False)
     check(any(message in item for item in answer["data"]["steps"][0]["deviations"]), str(answer["data"]))
-    check_equal(env.active(variable).read_text(), {"TLS_LEVEL": "modern", "SPOOF_PROTECTION": "0"}[variable])
+    check_equal(env.active(variable).read_text(), previous[variable])
 
 
 def test_the_postfix_observation_is_unknown_without_a_running_postfix_or_dms(env: Environment) -> None:

@@ -17,8 +17,8 @@ ANTISPAM_SETTINGS: tuple[tuple[str, str, str], ...] = (
     ),
     (
         "spam.hfilter.enabled",
-        "Host name check of senders",
-        "Add spam score to mail from servers whose host name cannot be resolved or looks forged.",
+        "Host name check",
+        "Score mail from servers with an unresolvable host name.",
     ),
     (
         "spam.hfilter.hostname_unknown_score",
@@ -46,6 +46,11 @@ POSTSCREEN_SETTINGS: tuple[tuple[str, str, str], ...] = (
         "smtp.dnsbl.enabled",
         "DNS block list check",
         "Check connecting servers against DNS block lists and reject listed ones.",
+    ),
+    (
+        "smtp.reject_unknown_client_hostname.enabled",
+        "Reverse DNS check",
+        "Mail from servers without valid reverse DNS is deferred; their senders must retry.",
     ),
     (
         "smtp.postscreen.action",

@@ -99,7 +99,12 @@ def apply_value(world: ApiWorld, key: str, value: object) -> None:
     assert api.post(f"/change-sets/{change_set}/apply", json=confirmation).json()["status"] == "succeeded"
 
 
-MOVED_KEYS = {"smtp.dnsbl.enabled", "smtp.postscreen.action", "forwarding.srs.enabled"}
+MOVED_KEYS = {
+    "smtp.dnsbl.enabled",
+    "smtp.reject_unknown_client_hostname.enabled",
+    "smtp.postscreen.action",
+    "forwarding.srs.enabled",
+}
 
 
 def _moved(definition: Any) -> bool:

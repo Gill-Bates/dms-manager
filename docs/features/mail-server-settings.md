@@ -104,6 +104,13 @@ sets that score as a whole number from 0 to 20 (default 6; negative values are n
 other Rspamd settings. They count as effective only when the executor reads the configuration file or the compiled Sieve
 script back with the service running; that is a configuration reading, not a scored or filed message.
 
+### Reverse DNS check of senders
+
+`smtp.reject_unknown_client_hostname.enabled` (default off) is edited on *Anti-Spam → Postscreen* and is not listed on this page.
+When on, Postfix defers mail from servers whose IP address has no valid reverse DNS name. It works without Rspamd. Applying it
+changes one Postfix parameter and reloads Postfix and Dovecot, with no service restart. It counts as effective only when the
+executor reads `dms_smtpd_sender_restrictions` back from the running Postfix; that is a configuration reading, not a refused message.
+
 ## What the page shows
 
 Each setting shows its states separately. Nothing is derived from another state.

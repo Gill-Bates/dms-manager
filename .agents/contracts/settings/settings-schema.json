@@ -572,6 +572,23 @@
       "type": "boolean"
     },
     {
+      "apply_class": "mail_server_restart",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": false,
+      "dependencies": [],
+      "description": "Refuse mail from servers whose IP address has no valid reverse DNS name; the sending server is told to try again later. Off by default.",
+      "group": "delivery",
+      "key": "smtp.reject_unknown_client_hostname.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
       "allowed_values": [
         "enforce",
         "drop",

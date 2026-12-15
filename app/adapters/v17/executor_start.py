@@ -63,6 +63,7 @@ from app.settings.registry import (
     KEY_PFLOGSUMM_RECIPIENT,
     KEY_PFLOGSUMM_SENDER,
     KEY_PFLOGSUMM_TRIGGER,
+    KEY_REJECT_UNKNOWN_HOSTNAME,
     KEY_RELAY_DEFAULT_HOST,
     KEY_REPORT_RECIPIENT,
     KEY_REPORT_SENDER,
@@ -133,6 +134,10 @@ COVERS = {
     ),
     KEY_DNSBL: (
         "Whether `postscreen_dnsbl_sites` is set, as `postconf -h` shows it, with a running Postfix; not a DNSBL lookup"
+    ),
+    KEY_REJECT_UNKNOWN_HOSTNAME: (
+        "Whether `reject_unknown_client_hostname` is part of `dms_smtpd_sender_restrictions` as `postconf -h` shows it "
+        "with a running Postfix; not the refusal of a message"
     ),
     KEY_POSTSCREEN_ACTION: (
         "The Postfix parameters `postscreen_greet_action` and `postscreen_bare_newline_action` as `postconf -h` shows "
@@ -208,6 +213,7 @@ POSTFIX_FIELDS = {
     KEY_TLS_LEVEL: "tls_level",
     KEY_DNSBL: "dnsbl",
     KEY_POSTSCREEN_ACTION: "postscreen_action",
+    KEY_REJECT_UNKNOWN_HOSTNAME: "reject_unknown_hostname",
     KEY_MAILBOX_SIZE_LIMIT: "mailbox_size_limit",
     KEY_RELAY_DEFAULT_HOST: "relay_default_host",
 }

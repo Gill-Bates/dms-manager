@@ -61,6 +61,7 @@ KEY_LOGROTATE_COUNT = "logs.rotation.count"
 KEY_HFILTER = "spam.hfilter.enabled"
 KEY_HFILTER_SCORE = "spam.hfilter.hostname_unknown_score"
 KEY_MARK_SPAM_AS_READ = "spam.mark_as_read.enabled"
+KEY_REJECT_UNKNOWN_HOSTNAME = "smtp.reject_unknown_client_hostname.enabled"
 # DMS 17.0.0 names two report recipients "address(es)" (lists here) and REPORT_RECIPIENT singular.
 REPORT_RECIPIENT_LIST_KEYS = frozenset({KEY_PFLOGSUMM_RECIPIENT, KEY_LOGWATCH_RECIPIENT})
 REPORT_ADDRESS_KEYS = frozenset({KEY_PFLOGSUMM_SENDER, KEY_LOGWATCH_SENDER, KEY_REPORT_RECIPIENT, KEY_REPORT_SENDER})
@@ -718,6 +719,19 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
         key="smtp.dnsbl.enabled",
         type=SettingType.BOOLEAN,
         description="Check connecting servers against DNS block lists and reject listed ones.",
+        default=False,
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="delivery",
+    ),
+    SettingDefinition(
+        key=KEY_REJECT_UNKNOWN_HOSTNAME,
+        type=SettingType.BOOLEAN,
+        description=(
+            "Refuse mail from servers whose IP address has no valid reverse DNS name; the sending server is told to "
+            "try again later. Off by default."
+        ),
         default=False,
         capabilities=[Capability.START_SETTINGS],
         apply_class=ApplyClass.MAIL_SERVER_RESTART,

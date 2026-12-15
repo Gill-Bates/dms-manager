@@ -108,6 +108,7 @@ Handler H3 (`postfix-apply`, task 49.6, wrapper `docker/image/wrappers/postfix-a
 | DMS functions called as they are: the `setup.d/security/misc.sh` Postfix functions sourced by the wrapper | 0 copied | 1 | medium: private functions without a stability promise, one-shot or destructive, so the owned parameters return to pristine first |
 | New file `postfix-apply` (convergent wrapper) in `/opt/dms-image/wrappers/` | 1 file, 123 lines | 1 | low |
 | Reproduced: size limits of `postfix.sh` and `dovecot.sh` of DMS v17.0.0 without their appending parts (`message_size_limit`, `mailbox_size_limit`, `virtual_mailbox_limit`, the Dovecot `quota_*_size` sed and the whole-MB unit) | about 20 lines | 3 | medium: re-check the parameter names and the unit rule after every DMS update |
+| Reproduced: the `sedfile` line of `_setup_postfix_early` (`setup.d/postfix.sh`) that appends `, reject_unknown_client_hostname` to `dms_smtpd_sender_restrictions` for `POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME=1`. `pfx_apply_reject_unknown_hostname` reads the parameter with `postconf -h`, removes the token and appends it again when wanted, so it is idempotent and keeps the `check_sender_access` entry `_setup_postfix_late` may prepend; the parameter is never reset to pristine | about 8 lines | 3 | medium: re-check the parameter name and the token text after every DMS update |
 Handler H4 (`srs-apply`, task 49.6, wrapper `docker/image/wrappers/srs-apply`):
 | Item | Lines | Depth | DMS-update effort (not verified) |
 |---|---|---|---|

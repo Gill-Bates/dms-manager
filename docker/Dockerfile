@@ -83,6 +83,7 @@ ENV DEFAULT_RELAY_HOST__FILE=/tmp/docker-mailserver/managed/start/DEFAULT_RELAY_
     PFLOGSUMM_TRIGGER__FILE=/tmp/docker-mailserver/managed/start/PFLOGSUMM_TRIGGER \
     POSTFIX_MAILBOX_SIZE_LIMIT__FILE=/tmp/docker-mailserver/managed/start/POSTFIX_MAILBOX_SIZE_LIMIT \
     POSTFIX_MESSAGE_SIZE_LIMIT__FILE=/tmp/docker-mailserver/managed/start/POSTFIX_MESSAGE_SIZE_LIMIT \
+    POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME__FILE=/tmp/docker-mailserver/managed/start/POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME \
     POSTMASTER_ADDRESS__FILE=/tmp/docker-mailserver/managed/start/POSTMASTER_ADDRESS \
     POSTSCREEN_ACTION__FILE=/tmp/docker-mailserver/managed/start/POSTSCREEN_ACTION \
     REPORT_RECIPIENT__FILE=/tmp/docker-mailserver/managed/start/REPORT_RECIPIENT \

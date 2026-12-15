@@ -66,6 +66,7 @@ def test_stage_three_settings_are_start_settings_with_the_dms_defaults() -> None
         "tls.level": "modern",
         "smtp.dnsbl.enabled": False,
         "smtp.postscreen.action": "enforce",
+        "smtp.reject_unknown_client_hostname.enabled": False,
         "spam.move_to_junk.enabled": True,
         "spam.check_authenticated.enabled": False,
         "spam.hfilter.enabled": True,
@@ -88,6 +89,9 @@ def test_stage_three_settings_are_start_settings_with_the_dms_defaults() -> None
         ("spam.check_authenticated.enabled", "services.rspamd.enabled")
     ]
     assert REGISTRY.check_dependencies({"smtp.dnsbl.enabled": True, "services.rspamd.enabled": False}) == []
+    reject = {"smtp.reject_unknown_client_hostname.enabled": True, "services.rspamd.enabled": False}
+    assert REGISTRY.check_dependencies(reject) == []
+    assert REGISTRY.lookup("smtp.reject_unknown_client_hostname.enabled")[0].group == "delivery"
 
 
 def test_relay_default_host_is_an_optional_start_setting_and_credentials_are_no_setting() -> None:

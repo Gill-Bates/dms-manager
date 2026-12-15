@@ -404,12 +404,15 @@ def test_the_postfix_group_readings_come_from_one_observation_and_an_empty_relay
         "mailbox_size_limit": "0",
         "virtual_mailbox_limit": "0",
         "relayhost": "",
+        "dms_smtpd_sender_restrictions": "check_sender_access hash:/etc/postfix/x, reject_unknown_client_hostname",
     }
-    keys = ["relay.default_host", "smtp.postscreen.action", "tls.level"]
+    keys = ["relay.default_host", "smtp.postscreen.action", "tls.level", "smtp.reject_unknown_client_hostname.enabled"]
     readings = {reading.key: reading for reading in rig.operations.running(keys)}
     check_equal((readings[keys[0]].state, readings[keys[0]].value), ("unknown", None))
     check_equal((readings[keys[1]].state, readings[keys[1]].value), ("known", "enforce"))
     check_equal(readings[keys[2]].state, "unknown")
+    check_equal((readings[keys[3]].state, readings[keys[3]].value), ("known", True))
+    check("not the refusal of a message" in readings[keys[3]].covers)
 
 
 def test_an_empty_relay_host_and_an_empty_exclusion_list_are_written_as_empty_files(rig: Rig) -> None:

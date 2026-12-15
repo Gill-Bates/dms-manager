@@ -244,6 +244,10 @@
       "covers": null,
       "observation": "none"
     },
+    "smtp.reject_unknown_client_hostname.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
     "spam.check_authenticated.enabled": {
       "covers": null,
       "observation": "none"

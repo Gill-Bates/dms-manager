@@ -22,7 +22,13 @@ from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.schemas.capabilities import Capability
 from app.services.spam_rules import KINDS, LISTS, SCORE_LIMIT, normalize_entry, normalize_rules, rule_rows
 from app.services.start_adoption import StateKind
-from app.settings.registry import KEY_HFILTER, KEY_HFILTER_SCORE, KEY_MARK_SPAM_AS_READ, SettingType
+from app.settings.registry import (
+    KEY_HFILTER,
+    KEY_HFILTER_SCORE,
+    KEY_MARK_SPAM_AS_READ,
+    KEY_REJECT_UNKNOWN_HOSTNAME,
+    SettingType,
+)
 from app.web.setting_labels import ANTISPAM_SETTINGS, POSTSCREEN_SETTINGS
 from app.web.settings_area import AreaTile, parse_switch, stage_area
 from app.web.support import (
@@ -54,7 +60,7 @@ AREAS = {
         "spam.check_authenticated.enabled",
     ),
     "learning": ("spam.learning.auto.enabled",),
-    "postscreen": ("smtp.dnsbl.enabled", "smtp.postscreen.action"),
+    "postscreen": ("smtp.dnsbl.enabled", KEY_REJECT_UNKNOWN_HOSTNAME, "smtp.postscreen.action"),
 }
 # These keys are start settings: the shown value is the written one, else the DMS default.
 START_VALUED = frozenset(

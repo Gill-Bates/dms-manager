@@ -242,6 +242,7 @@ CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
             "POSTFIX_MESSAGE_SIZE_LIMIT": "10240000",
             "POSTFIX_MAILBOX_SIZE_LIMIT": "0",
             "DEFAULT_RELAY_HOST": "",
+            "POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME": "0",
         },
         "postfix",
     ),
@@ -287,6 +288,7 @@ _HFILTER_SCORE = re.compile(r"^\s*score\s*=\s*([0-9]{1,2})\s*;", re.MULTILINE)
 _HFILTER_SCORE_MAX = 20
 _AUTHENTICATED_SETTING = re.compile(r'^\s*"?authenticated"?\s*[=:]?\s*\{', re.MULTILINE)
 POSTFIX_QUOTA_CONF = "/etc/dovecot/conf.d/90-quota.conf"
+REJECT_UNKNOWN_HOSTNAME_TOKEN = "reject_unknown_client_hostname"
 # Read-only `postconf -h` list of the Postfix observation; the answer has one line per name, in this order.
 POSTFIX_PARAMETERS = (
     "smtpd_sender_login_maps",
@@ -299,6 +301,7 @@ POSTFIX_PARAMETERS = (
     "mailbox_size_limit",
     "virtual_mailbox_limit",
     "relayhost",
+    "dms_smtpd_sender_restrictions",
 )
 # The cipher lists `_setup_tls_level` of DMS v17.0.0 writes; a changed list makes the level readout unknown.
 TLS_CIPHER_LISTS = {
@@ -414,7 +417,7 @@ EXPECTED_CHANGES = {
     ),
     # The edits of /etc/default/postgrey and the state link are kept after OFF, so a repeated switch stays idempotent.
     "postgrey-off": POSTGREY_COMMON_CHANGES,
-    # All seven keys share main.cf, so it is allowed as a file; the observation checks each parameter.
+    # All eight keys share main.cf, so it is allowed as a file; the observation checks each parameter.
     POSTFIX_WRAPPER: (
         "/etc/dms-settings",
         "/root/.bashrc",
@@ -1035,7 +1038,15 @@ class Executor:
         running = (programs.get("postfix") == "RUNNING",) * 2
         quota = _read_text(self.monitor.real(POSTFIX_QUOTA_CONF))
         fields: dict[str, Any] = dict.fromkeys(
-            ("spoof_protection", "tls_level", "dnsbl", "postscreen_action", "mailbox_size_limit", "relay_default_host")
+            (
+                "spoof_protection",
+                "tls_level",
+                "dnsbl",
+                "postscreen_action",
+                "mailbox_size_limit",
+                "relay_default_host",
+                "reject_unknown_hostname",
+            )
         )
         if values is not None and running[0]:
             login_maps = values["smtpd_sender_login_maps"]
@@ -1054,6 +1065,7 @@ class Executor:
             limit, virtual = values["mailbox_size_limit"], values["virtual_mailbox_limit"]
             fields["mailbox_size_limit"] = int(limit) if limit == virtual and limit.isdecimal() else None
             fields["relay_default_host"] = values["relayhost"]
+            fields["reject_unknown_hostname"] = _has_reject_unknown_hostname(values)
             if quota is not None:
                 wanted = _quota_text(fields["mailbox_size_limit"])
                 match = re.search(r"^\s*quota_storage_size\s*=\s*(\S+)\s*$", quota, re.MULTILINE)
@@ -2181,6 +2193,10 @@ class Executor:
             not wanted and (values["smtpd_sender_login_maps"] or checked)
         ):
             found.append(f"SPOOF_PROTECTION is {int(wanted)} but the running sender restrictions differ")
+        name = "POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME"
+        reject = (self._active_value(name) or defaults[name]) == "1"
+        if reject != _has_reject_unknown_hostname(values):
+            found.append(f"{name} is {int(reject)} but the running sender restrictions differ")
         return found
 
     def _active_value(self, name: str) -> str | None:
@@ -2235,6 +2251,11 @@ def _agreed(checks: Mapping[str, tuple[bool | None, bool | None]]) -> bool | Non
     return None
 
 
+def _has_reject_unknown_hostname(values: Mapping[str, str]) -> bool:
+    tokens = (token.strip() for token in values["dms_smtpd_sender_restrictions"].split(","))
+    return REJECT_UNKNOWN_HOSTNAME_TOKEN in tokens
+
+
 def _postfix_restrictions() -> str | None:
     """`postconf -h smtpd_recipient_restrictions` of the Postfix configuration; None when it cannot be read."""
     try:
@@ -2276,6 +2297,7 @@ def postconf_values() -> dict[str, str] | None:
                 "mailbox_size_limit",
                 "virtual_mailbox_limit",
                 "relayhost",
+                "dms_smtpd_sender_restrictions",
             ],
             capture_output=True,
             text=True,
