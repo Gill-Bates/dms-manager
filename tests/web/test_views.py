@@ -534,7 +534,7 @@ def test_antispam_lists_unsupported_functions_with_reason(world: ApiWorld) -> No
     assert 'aria-label="Allow lists, block lists and scores"' in panel
     assert 'aria-label="Filter rules"' in panel
     assert "Not supported by the current DMS Manager adapter." in panel
-    assert "Filter rules: no integration path has been verified" in panel
+    assert "Capability spam_rules is unavailable" in panel
     assert panel.count("ui-status-neutral") == EXPECTED_UNSUPPORTED_RULE_PANELS
     assert "Not supported" in panel
     assert "unsupported-panel" not in page.replace(panel, "")

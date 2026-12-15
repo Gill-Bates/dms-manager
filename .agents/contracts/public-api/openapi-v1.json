@@ -882,6 +882,7 @@
           "rspamd",
           "spam_statistics",
           "spam_training",
+          "spam_rules",
           "mail_queue_read",
           "mail_queue_write",
           "log_access",
@@ -4917,10 +4918,10 @@
       "TrainBody": {
         "additionalProperties": false,
         "properties": {
-          "address": {
-            "maxLength": 254,
-            "pattern": "^[a-z0-9._%+\\-]{1,64}@([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+([a-z]{2,63}|xn--[a-z0-9]([a-z0-9-]{0,57}[a-z0-9])?)$",
-            "title": "Address",
+          "message": {
+            "maxLength": 1048576,
+            "minLength": 1,
+            "title": "Message",
             "type": "string"
           },
           "verdict": {
@@ -4933,7 +4934,7 @@
           }
         },
         "required": [
-          "address",
+          "message",
           "verdict"
         ],
         "title": "TrainBody",
@@ -5167,7 +5168,7 @@
   "info": {
     "description": "Management_API of the DMS Manager. While the simulated adapter answers, every answer that comes from or acts on DMS is marked simulated (field `simulated` and header `X-DMS-Simulated`); answers of a real adapter carry no such mark. Functions without a proven integration path answer 501.",
     "title": "DMS Manager",
-    "version": "0.5.0"
+    "version": "0.6.0"
   },
   "openapi": "3.1.0",
   "paths": {

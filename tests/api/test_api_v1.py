@@ -540,7 +540,7 @@ def test_training_needs_the_operational_action_permission(world: ApiWorld) -> No
     viewer = world.signed_in("viewer")
 
     assert_unified(
-        viewer.post("/spam/training", {"address": ANNA, "verdict": "ham"}), HTTPStatus.FORBIDDEN, "forbidden"
+        viewer.post("/spam/training", {"message": "Subject: x", "verdict": "ham"}), HTTPStatus.FORBIDDEN, "forbidden"
     )
 
 
