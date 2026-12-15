@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# Purpose: converge the Rspamd multimap config of the manager allow and block lists to the file the executor generated.
+# Input: no arguments, root only. Output: log lines on stderr, one result line on stdout; exit 0 only when every step succeeded.
+
+DMS_WRAPPER="rspamd lists wrapper"
+GENERATED=/tmp/docker-mailserver/managed/rspamd/manager-multimap.conf
+TARGET=/etc/rspamd/local.d/multimap.conf
+
+# shellcheck source=./dms-common.sh
+source "${BASH_SOURCE[0]%/*}/dms-common.sh" || exit 1
+
+function lists_converge() {
+  if [[ -f ${GENERATED} && ! -L ${GENERATED} && -s ${GENERATED} ]]; then
+    cmp -s "${GENERATED}" "${TARGET}" 2>/dev/null ||
+      install -m 0644 -o root -g root "${GENERATED}" "${TARGET}" || dms_fail "cannot install ${TARGET}"
+  else
+    rm -f "${TARGET}" || dms_fail "cannot remove ${TARGET}"
+  fi
+}
+
+function main() {
+  [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
+  lists_converge
+  # The config is read at a start; only a running Rspamd needs the reload, and it is bounded.
+  if [[ $(dms_program_state rspamd) == RUNNING ]]; then
+    dms_timeout "${DMS_SUPERVISORCTL[@]}" signal SIGHUP rspamd >/dev/null || dms_fail "reloading rspamd failed"
+    echo "rspamd-lists-apply: reloaded"
+  else
+    echo "rspamd-lists-apply: not-running"
+  fi
+}
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi

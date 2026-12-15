@@ -655,6 +655,8 @@ def test_catalog_and_dispatch_cover_the_same_operations(env: Environment) -> Non
             "install-managed",
             "install-dkim-key",
             "set-dkim-selector",
+            "set-spam-rules",
+            "train-spam",
         },
     )
     for entry in executor_module.OPERATION_CATALOG.values():
@@ -2766,3 +2768,171 @@ def test_set_dkim_selector_follows_only_the_provisioned_link_into_the_managed_di
     link.symlink_to("/etc/passwd")
     check(dkim.call("set-dkim-selector")["ok"] is False)
     check_equal(managed_map.read_text(), "example.org mail2026\n")
+
+
+# --- anti-spam lists and training ----------------------------------------------------------------------------
+class SpamWorld:
+    def __init__(self, env: Environment) -> None:
+        env.paths.managed_dir.chmod(0o755)
+        self.paths = env.paths
+        self.staging = env.paths.spam_staging
+        self.staging.mkdir(parents=True, mode=0o700)
+        self.wrapper_runs: list[str] = []
+        self.wrapper_exit = 0
+        self.learned = [3, 4]
+        self.learns: list[tuple[str, bytes]] = []
+        self.dump = ""
+        self.executor = executor_module.Executor(
+            env.paths,
+            allowed_uids=frozenset({ME}),
+            staging_owner=ME,
+            active_owner=ME,
+            supervisor=env.supervisor,
+            read_configdump=lambda _section: self.dump,
+            run_lists_wrapper=self._wrapper,
+            read_learned=lambda: (self.learned[0], self.learned[1]),
+            learn=self._learn,
+        )
+
+    def _wrapper(self) -> Any:
+        self.wrapper_runs.append("run")
+        output = "rspamd-lists-apply: reloaded" if self.wrapper_exit == 0 else "boom"
+        return executor_module.WrapperRun(self.wrapper_exit, output)
+
+    def _learn(self, verdict: str, data: bytes) -> bool:
+        self.learns.append((verdict, data))
+        self.learned[0 if verdict == "spam" else 1] += 1
+        return True
+
+    def rules(
+        self, allow: list[dict[str, str]] | None = None, block: list[dict[str, str]] | None = None
+    ) -> dict[str, Any]:
+        document = {
+            "allow": {"score": -10, "entries": allow or []},
+            "block": {"score": 10, "entries": block or []},
+        }
+        path = self.staging / "rules.json"
+        path.write_text(json.dumps(document))
+        path.chmod(0o600)
+        return self.executor.handle(ME, {"operation": "set-spam-rules", "params": {}})
+
+    def train(self, message: bytes, verdict: str = "spam") -> dict[str, Any]:
+        path = self.staging / "message.eml"
+        path.write_bytes(message)
+        path.chmod(0o600)
+        return self.executor.handle(ME, {"operation": "train-spam", "params": {"verdict": verdict}})
+
+    @property
+    def rspamd(self) -> Path:
+        return self.paths.managed_dir / "rspamd"
+
+
+@pytest.fixture
+def spam(env: Environment) -> SpamWorld:
+    return SpamWorld(env)
+
+
+def test_set_spam_rules_writes_maps_and_one_multimap_section_per_used_kind_then_runs_the_wrapper(
+    spam: SpamWorld,
+) -> None:
+    answer = spam.rules(
+        allow=[{"kind": "sender", "value": "Anna@Example.org"}, {"kind": "domain", "value": "example.net"}],
+        block=[{"kind": "ip", "value": "192.0.2.0/24"}],
+    )
+    check_equal(answer["result"]["entries"], {"allow": 2, "block": 1})
+    check_equal(answer["result"]["reloaded"], True)
+    maps = spam.rspamd / "maps"
+    check_equal((maps / "manager-allow-sender.map").read_text(), "anna@example.org\n")
+    check_equal((maps / "manager-block-ip.map").read_text(), "192.0.2.0/24\n")
+    check_equal((maps / "manager-block-domain.map").read_text(), "")
+    fragment = (spam.rspamd / "manager-multimap.conf").read_text()
+    check_equal(
+        sorted(re.findall(r"^(MANAGER_\w+) \{", fragment, re.MULTILINE)),
+        ["MANAGER_ALLOW_DOMAIN", "MANAGER_ALLOW_SENDER", "MANAGER_BLOCK_IP"],
+    )
+    check("score = -10;" in fragment and "score = 10;" in fragment)
+    check_equal((spam.rspamd / "manager-lists.json").stat().st_mode & 0o777, 0o640)
+    check_equal((spam.wrapper_runs, (spam.staging / "rules.json").exists()), (["run"], False))
+
+
+def test_set_spam_rules_with_empty_lists_leaves_an_empty_fragment_so_the_wrapper_removes_the_config(
+    spam: SpamWorld,
+) -> None:
+    check(spam.rules(allow=[{"kind": "domain", "value": "example.net"}])["ok"] is True)
+    check(spam.rules()["ok"] is True)
+    check_equal(((spam.rspamd / "manager-multimap.conf").read_bytes(), spam.wrapper_runs), (b"", ["run", "run"]))
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"kind": "ip", "value": "192.0.2.1/24"},
+        {"kind": "ip", "value": "not-an-ip"},
+        {"kind": "domain", "value": "bad domain"},
+        {"kind": "domain", "value": "../x"},
+        {"kind": "sender", "value": "no-at-sign"},
+        {"kind": "sender", "value": "a@b\nc"},
+        {"kind": "regexp", "value": "x"},
+        {"kind": "domain"},
+    ],
+)
+def test_set_spam_rules_refuses_an_invalid_entry_and_changes_nothing(spam: SpamWorld, entry: dict[str, str]) -> None:
+    check(spam.rules(allow=[entry])["ok"] is False)
+    check_equal((spam.wrapper_runs, spam.rspamd.exists() and any((spam.rspamd / "maps").iterdir())), ([], False))
+
+
+def test_set_spam_rules_refuses_duplicates_too_many_entries_and_a_score_out_of_range(spam: SpamWorld) -> None:
+    twice = [{"kind": "domain", "value": "example.net"}, {"kind": "domain", "value": "EXAMPLE.net"}]
+    check(spam.rules(allow=twice)["ok"] is False)
+    many = [{"kind": "sender", "value": f"u{index}@example.net"} for index in range(1001)]
+    check(spam.rules(allow=many)["ok"] is False)
+    (spam.staging / "rules.json").write_text(
+        json.dumps({"allow": {"score": 51, "entries": []}, "block": {"score": 10, "entries": []}})
+    )
+    check(spam.executor.handle(ME, {"operation": "set-spam-rules", "params": {}})["ok"] is False)
+    check_equal(spam.wrapper_runs, [])
+
+
+def test_set_spam_rules_restores_the_previous_files_when_the_wrapper_fails_and_reports_it(spam: SpamWorld) -> None:
+    check(spam.rules(allow=[{"kind": "domain", "value": "example.net"}])["ok"] is True)
+    before = (spam.rspamd / "maps" / "manager-allow-domain.map").read_text()
+    spam.wrapper_exit = 1
+    answer = spam.rules(allow=[{"kind": "domain", "value": "example.org"}])
+    check(answer["ok"] is False and "restored" in answer["error"])
+    check_equal((spam.rspamd / "maps" / "manager-allow-domain.map").read_text(), before)
+
+
+def test_set_spam_rules_never_follows_a_link_in_the_staging_directory(spam: SpamWorld, tmp_path: Path) -> None:
+    target = tmp_path / "elsewhere.json"
+    target.write_text("{}")
+    (spam.staging / "rules.json").symlink_to(target)
+    check(spam.executor.handle(ME, {"operation": "set-spam-rules", "params": {}})["ok"] is False)
+    check_equal(spam.wrapper_runs, [])
+
+
+def test_read_state_spam_lists_names_the_expected_symbols_and_those_rspamd_shows(
+    spam: SpamWorld, env: Environment
+) -> None:
+    spam.rules(allow=[{"kind": "domain", "value": "example.net"}])
+    spam.dump = "symbol = MANAGER_ALLOW_DOMAIN;"
+    env.supervisor.state = "RUNNING"
+    state = spam.executor.handle(ME, {"operation": "read-state", "params": {"area": "spam_lists"}})["result"]
+    check_equal(state["expected_symbols"], ["MANAGER_ALLOW_DOMAIN"])
+    check(state["lists_hash"] is not None)
+
+
+def test_train_spam_teaches_the_staged_message_and_answers_the_counters_before_and_after(spam: SpamWorld) -> None:
+    answer = spam.train(b"Subject: x\r\n\r\nbody\r\n", "ham")
+    check_equal(answer["result"], {"verdict": "ham", "before": {"spam": 3, "ham": 4}, "after": {"spam": 3, "ham": 5}})
+    check_equal(
+        (spam.learns, (spam.staging / "message.eml").exists()), ([("ham", b"Subject: x\r\n\r\nbody\r\n")], False)
+    )
+
+
+def test_train_spam_refuses_an_empty_oversized_binary_or_unknown_input(spam: SpamWorld) -> None:
+    check(spam.train(b"")["ok"] is False)
+    check(spam.train(b"x" * (executor_module.MAX_TRAIN_BYTES + 1))["ok"] is False)
+    check(spam.train(b"\xff\xfe")["ok"] is False)
+    check(spam.train(b"a\x00b")["ok"] is False)
+    check(spam.train(b"Subject: x\r\n\r\n", "maybe")["ok"] is False)
+    check_equal(spam.learns, [])

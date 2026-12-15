@@ -17,8 +17,10 @@ import contextlib
 import errno
 import fnmatch
 import hashlib
+import ipaddress
 import json
 import logging
+import math
 import os
 import pwd
 import re
@@ -101,7 +103,18 @@ _BUSY_STATES = frozenset({"RUNNING", "STARTING", "BACKOFF", "STOPPING"})
 _STATUS_LINE = re.compile(r"^(\S+)\s+([A-Z]+)\b")
 # The closed set of states `supervisorctl status` prints; anything else is not passed on.
 SUPERVISOR_STATES = frozenset({"STOPPED", "STARTING", "RUNNING", "BACKOFF", "STOPPING", "EXITED", "FATAL", "UNKNOWN"})
-READ_STATE_AREAS = ("dms", "clamav", "message_size", "services", "rspamd", "postfix", "srs", "reports", "tls")
+READ_STATE_AREAS = (
+    "dms",
+    "clamav",
+    "message_size",
+    "services",
+    "rspamd",
+    "spam_lists",
+    "postfix",
+    "srs",
+    "reports",
+    "tls",
+)
 # Per operation: what this code itself starts and opens (enforced); effects of DMS functions are measured elsewhere.
 OPERATION_CATALOG: dict[str, dict[str, Any]] = {
     "start-dms": {
@@ -169,6 +182,19 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "<dms-config>/rspamd/dkim/<domain>-<selector>.private (lstat)",
             "<dms-config>/rspamd/dkim_selectors.map or its link target <managed>/rspamd/dkim_selectors.map (replace)",
         ],
+    },
+    "set-spam-rules": {
+        "programs": ["/opt/dms-image/wrappers/rspamd-lists-apply", "rspamadm configdump multimap"],
+        "opens_paths": [
+            "<data>/executor-staging/spam/rules.json (read)",
+            "<managed>/rspamd/manager-lists.json, manager-multimap.conf (replace)",
+            "<managed>/rspamd/maps/manager-<list>-<kind>.map (replace)",
+            "/etc/rspamd/local.d/multimap.conf (replaced by the wrapper)",
+        ],
+    },
+    "train-spam": {
+        "programs": ["rspamc stat", "rspamc learn_spam", "rspamc learn_ham"],
+        "opens_paths": ["<data>/executor-staging/spam/message.eml (read)", "tcp 127.0.0.1:11334 (rspamc)"],
     },
     "install-managed": {
         "programs": [],
@@ -427,6 +453,22 @@ DKIM_STAGING_DIR = "dkim-staging"
 DKIM_SELECTOR_MAP = "dkim_selectors.map"
 DKIM_MAP_LINK_TARGET = f"../managed/rspamd/{DKIM_SELECTOR_MAP}"
 MAX_DKIM_KEY_BYTES = 8192
+SPAM_STAGING_DIR = "spam"
+SPAM_RULES_STAGED = "rules.json"
+SPAM_MESSAGE_STAGED = "message.eml"
+SPAM_LISTS_FILE = "manager-lists.json"
+SPAM_FRAGMENT_FILE = "manager-multimap.conf"
+SPAM_MAPS_DIR = "maps"
+MAX_SPAM_RULES_BYTES = 262144
+MAX_SPAM_ENTRIES = 1000
+MAX_TRAIN_BYTES = 1048576
+SPAM_SCORE_LIMIT = 50
+SPAM_LISTS = ("allow", "block")
+SPAM_KINDS = ("sender", "domain", "ip")
+SPAM_DEFAULT_SCORES = {"allow": -10, "block": 10}
+RSPAMC_TIMEOUT = 60
+_SPAM_SENDER = re.compile(r"[a-z0-9._%+'-]{1,64}@[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
+_SPAM_SYMBOL = re.compile(r"\bMANAGER_(?:ALLOW|BLOCK)_(?:SENDER|DOMAIN|IP)\b")
 DKIM_KEY_BITS = range(1024, 4097)
 RELOAD_RSPAMD_TIMEOUT = 30
 _DKIM_DOMAIN = re.compile(r"[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?")
@@ -484,6 +526,10 @@ class Paths:
     @property
     def managed_staging(self) -> Path:
         return self.data_dir / "executor-staging" / "managed"
+
+    @property
+    def spam_staging(self) -> Path:
+        return self.data_dir / "executor-staging" / SPAM_STAGING_DIR
 
     @property
     def active(self) -> Path:
@@ -696,6 +742,10 @@ class Executor:
     # DKIM seams: the `_rspamd` account and the Rspamd configuration reload; tests replace them.
     rspamd_ids: Callable[[], tuple[int, int]] = field(default_factory=lambda: _rspamd_ids)
     reload_rspamd: Callable[[], bool] = field(default_factory=lambda: _reload_rspamd)
+    # Anti-spam seams: the lists wrapper, the Rspamd controller counters and the training call; tests replace them.
+    run_lists_wrapper: Callable[[], WrapperRun] = field(default_factory=lambda: _run_lists_wrapper)
+    read_learned: Callable[[], tuple[int, int] | None] = field(default_factory=lambda: _rspamc_learned)
+    learn: Callable[[str, bytes], bool] = field(default_factory=lambda: _rspamc_learn)
     # Test seam: called after the staged text was read and before it is written, to model a swap in that window.
     after_read: Callable[[], None] | None = None
     # Set when the quota file recovery failed; start-dms and quota writes refuse until it is proven again.
@@ -729,6 +779,8 @@ class Executor:
             "install-managed": self._install_managed,
             "install-dkim-key": self._install_dkim_key,
             "set-dkim-selector": self._set_dkim_selector,
+            "set-spam-rules": self._set_spam_rules,
+            "train-spam": self._train_spam,
         }
         if operation in with_params:
             return with_params[operation](params)
@@ -764,6 +816,7 @@ class Executor:
         # A failure state of an earlier abort must not be shown for the new start.
         with contextlib.suppress(FileNotFoundError):
             self.paths.failure_state.unlink()
+        self._converge_spam_lists()
         exit_code = self.supervisor.start_mailserver()
         programs = parse_status(self.supervisor.status())
         if exit_code != 0 or programs.get("mailserver") != "RUNNING":
@@ -803,6 +856,7 @@ class Executor:
             "message_size": self._observe_message_size,
             "services": self._observe_postgrey,
             "rspamd": self._observe_rspamd,
+            "spam_lists": self._observe_spam_lists,
             "postfix": self._observe_postfix,
             "srs": self._observe_srs,
             "reports": self._observe_reports,
@@ -1429,6 +1483,157 @@ class Executor:
                 os.close(directory)
             os.close(rspamd)
         return {"domain": domain, "selector": selector, "reloaded": self.reload_rspamd()}
+
+    # --- anti-spam lists and training -----------------------------------------------------------------------
+    def _converge_spam_lists(self) -> None:
+        """A recreated container has no `local.d/multimap.conf`; the generated file in `managed/` restores it."""
+        try:
+            done = self.run_lists_wrapper()
+        except OSError, subprocess.SubprocessError:
+            log.exception("the anti-spam lists wrapper could not run")
+            return
+        if done.exit_code != 0:
+            log.warning("the anti-spam lists wrapper exited with %s: %s", done.exit_code, done.output[-300:])
+
+    def _open_spam_staging(self) -> int:
+        try:
+            handle = os.open(self.paths.spam_staging, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            message = f"the anti-spam staging directory cannot be opened ({error.strerror})"
+            raise RefusedError(message) from error
+        if os.fstat(handle).st_uid != self.staging_owner:
+            os.close(handle)
+            message = "the anti-spam staging directory does not belong to the manager"
+            raise RefusedError(message)
+        return handle
+
+    def _open_spam_directories(self) -> tuple[int, int]:
+        """`<managed>/rspamd` and its `maps` directory, both root-owned and created 0755 when missing."""
+        managed = self._open_root_directory(self.paths.managed_dir, None, "the managed directory")
+        try:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir("rspamd", 0o755, dir_fd=managed)
+            rspamd = self._open_root_directory(managed, "rspamd", "the managed Rspamd directory")
+        finally:
+            os.close(managed)
+        try:
+            with contextlib.suppress(FileExistsError):
+                os.mkdir(SPAM_MAPS_DIR, 0o755, dir_fd=rspamd)
+            maps = self._open_root_directory(rspamd, SPAM_MAPS_DIR, "the manager map directory")
+        except BaseException:
+            os.close(rspamd)
+            raise
+        return rspamd, maps
+
+    def _spam_write(self, rspamd: int, maps: int, files: dict[str, bytes | None]) -> None:
+        for name, data in files.items():
+            directory, leaf = (maps, name.removeprefix(f"{SPAM_MAPS_DIR}/")) if "/" in name else (rspamd, name)
+            if data is None:
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(leaf, dir_fd=directory)
+                continue
+            access = (0o640, self.paths.managed_group, None) if name == SPAM_LISTS_FILE else (0o644, None, None)
+            _write_at(directory, leaf, data, self.rename_entry, access)
+
+    def _set_spam_rules(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Install the staged lists as maps plus a multimap config, converge `local.d` and reload; undo on failure."""
+        _no_params(params)
+        staging = self._open_spam_staging()
+        try:
+            rules = _validated_spam_rules(self._read_staged_bytes(staging, SPAM_RULES_STAGED, MAX_SPAM_RULES_BYTES))
+            rspamd, maps = self._open_spam_directories()
+            try:
+                files = _spam_files(rules, self.paths.managed_dir)
+                previous = {
+                    name: _read_at(maps if "/" in name else rspamd, name.rpartition("/")[2], MAX_SPAM_RULES_BYTES)
+                    for name in files
+                }
+                try:
+                    self._spam_write(rspamd, maps, files)
+                except OSError as error:
+                    self._spam_write(rspamd, maps, previous)
+                    message = f"the lists could not be written ({error.strerror or 'unknown error'}); nothing changed"
+                    raise RefusedError(message) from error
+                done = self._run_lists_wrapper_checked()
+                if done.exit_code != 0:
+                    self._spam_write(rspamd, maps, previous)
+                    self._converge_spam_lists()
+                    message = (
+                        f"the lists wrapper failed ({done.output[-200:].strip()}); the previous lists were restored"
+                    )
+                    raise RefusedError(message)
+            finally:
+                os.close(maps)
+                os.close(rspamd)
+            with contextlib.suppress(OSError):
+                os.unlink(SPAM_RULES_STAGED, dir_fd=staging)
+        finally:
+            os.close(staging)
+        observation = self._observe_spam_lists()
+        counts = {name: len(rules[name]["entries"]) for name in SPAM_LISTS}
+        return {
+            "entries": counts,
+            "reloaded": "reloaded" in done.output,
+            "symbols": observation["symbols"],
+            "expected_symbols": observation["expected_symbols"],
+        }
+
+    def _run_lists_wrapper_checked(self) -> WrapperRun:
+        try:
+            return self.run_lists_wrapper()
+        except (OSError, subprocess.SubprocessError) as error:
+            return WrapperRun(1, f"the wrapper could not run: {error}")
+
+    def _observe_spam_lists(self) -> dict[str, Any]:
+        """The manager symbols the generated config names and those Rspamd's configuration dump shows."""
+        programs = parse_status(self.supervisor.status())
+        directory = self._open_root_directory(self.paths.managed_dir, None, "the managed directory")
+        try:
+            rspamd = self._open_root_directory(directory, "rspamd", "the managed Rspamd directory")
+        except RefusedError:
+            return {"lists_hash": None, "expected_symbols": [], "symbols": None, "rspamd_running": False}
+        finally:
+            os.close(directory)
+        try:
+            lists = _read_at(rspamd, SPAM_LISTS_FILE, MAX_SPAM_RULES_BYTES)
+            fragment = _read_at(rspamd, SPAM_FRAGMENT_FILE, MAX_SPAM_RULES_BYTES) or b""
+        finally:
+            os.close(rspamd)
+        expected = sorted(set(_SPAM_SYMBOL.findall(fragment.decode("utf-8", "replace"))))
+        running = programs.get("mailserver") in _BUSY_STATES and programs.get("rspamd") == "RUNNING"
+        dump = self.read_configdump("multimap") if running else None
+        shown = None if dump is None else sorted(set(_SPAM_SYMBOL.findall(dump)))
+        return {
+            "lists_hash": None if lists is None else hashlib.sha256(lists).hexdigest(),
+            "expected_symbols": expected,
+            "symbols": shown,
+            "rspamd_running": running,
+        }
+
+    def _train_spam(self, params: dict[str, Any]) -> dict[str, Any]:
+        """Teach the Rspamd controller one staged message as spam or ham; answers the counters before and after."""
+        verdict = params.get("verdict")
+        if set(params) != {"verdict"} or verdict not in {"spam", "ham"}:
+            message = "train-spam takes exactly a verdict of spam or ham"
+            raise RefusedError(message)
+        staging = self._open_spam_staging()
+        try:
+            data = self._read_staged_bytes(staging, SPAM_MESSAGE_STAGED, MAX_TRAIN_BYTES)
+            _validated_training_message(data)
+            before = self.read_learned()
+            if not self.learn(verdict, data):
+                message = "Rspamd did not accept the message for learning"
+                raise RefusedError(message)
+            after = self.read_learned()
+            with contextlib.suppress(OSError):
+                os.unlink(SPAM_MESSAGE_STAGED, dir_fd=staging)
+        finally:
+            os.close(staging)
+        answer: dict[str, Any] = {"verdict": verdict, "before": None, "after": None}
+        for key, value in (("before", before), ("after", after)):
+            if value is not None:
+                answer[key] = {"spam": value[0], "ham": value[1]}
+        return answer
 
     # --- install-managed -------------------------------------------------------------------------------------
 
@@ -2391,6 +2596,169 @@ def _exists_at(directory: int, name: str) -> bool:
     except FileNotFoundError:
         return False
     return True
+
+
+def _spam_value(kind: str, value: object) -> str:
+    """One list entry in its canonical lowercase form, or a refusal."""
+    if not isinstance(value, str) or not value.isascii() or CONTROL_CHARACTERS.search(value):
+        message = f"a {kind} entry is not plain ASCII text"
+        raise RefusedError(message)
+    text = value.strip().lower()
+    try:
+        if kind == "ip":
+            return str(ipaddress.ip_network(text, strict=True))
+        valid = _SPAM_SENDER.fullmatch(text) if kind == "sender" else _DKIM_DOMAIN.fullmatch(text)
+    except ValueError as error:
+        message = f"{text[:64]!r} is not an IP address or CIDR network"
+        raise RefusedError(message) from error
+    if not valid:
+        message = f"{text[:64]!r} is not a valid {kind} entry"
+        raise RefusedError(message)
+    return text
+
+
+def _validated_spam_rules(data: bytes) -> dict[str, dict[str, Any]]:
+    """The staged lists as `{list: {"score": number, "entries": [[kind, value], ...]}}`; every entry is validated."""
+    try:
+        document = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as error:
+        message = "the staged lists are not valid JSON"
+        raise RefusedError(message) from error
+    if not isinstance(document, dict) or set(document) != set(SPAM_LISTS):
+        message = "the staged lists must hold exactly the lists allow and block"
+        raise RefusedError(message)
+    rules: dict[str, dict[str, Any]] = {}
+    total = 0
+    for name in SPAM_LISTS:
+        block = document[name]
+        if not isinstance(block, dict) or set(block) != {"score", "entries"} or not isinstance(block["entries"], list):
+            message = f"the list {name} must hold exactly a score and entries"
+            raise RefusedError(message)
+        score = block["score"]
+        if isinstance(score, bool) or not isinstance(score, int | float) or not math.isfinite(score):
+            message = f"the score of the list {name} is not a number"
+            raise RefusedError(message)
+        if abs(score) > SPAM_SCORE_LIMIT:
+            message = f"the score of the list {name} is outside -{SPAM_SCORE_LIMIT} to {SPAM_SCORE_LIMIT}"
+            raise RefusedError(message)
+        seen: set[tuple[str, str]] = set()
+        for entry in block["entries"]:
+            if not isinstance(entry, dict) or set(entry) != {"kind", "value"} or entry["kind"] not in SPAM_KINDS:
+                message = f"an entry of the list {name} must hold exactly a kind of {', '.join(SPAM_KINDS)} and a value"
+                raise RefusedError(message)
+            pair = (entry["kind"], _spam_value(entry["kind"], entry["value"]))
+            if pair in seen:
+                message = f"the list {name} holds {pair[1]!r} twice"
+                raise RefusedError(message)
+            seen.add(pair)
+        total += len(seen)
+        rules[name] = {"score": score, "entries": sorted(seen)}
+    if total > MAX_SPAM_ENTRIES:
+        message = f"the lists hold {total} entries, at most {MAX_SPAM_ENTRIES} are allowed"
+        raise RefusedError(message)
+    return rules
+
+
+def _spam_files(rules: dict[str, dict[str, Any]], managed_dir: Path) -> dict[str, bytes]:
+    """File name below `<managed>/rspamd` to content: the source of truth, six maps and the multimap fragment."""
+    maps_path = managed_dir / "rspamd" / SPAM_MAPS_DIR
+    files: dict[str, bytes] = {}
+    sections: list[str] = []
+    for name in SPAM_LISTS:
+        score = rules[name]["score"]
+        for kind in SPAM_KINDS:
+            values = [value for entry_kind, value in rules[name]["entries"] if entry_kind == kind]
+            leaf = f"manager-{name}-{kind}.map"
+            files[f"{SPAM_MAPS_DIR}/{leaf}"] = "".join(f"{value}\n" for value in values).encode()
+            if not values:
+                continue
+            symbol = f"MANAGER_{name.upper()}_{kind.upper()}"
+            match_type, match_filter = {
+                "sender": ('"from"', 'filter = "email:addr";\n  '),
+                "domain": ('"from"', 'filter = "email:domain";\n  '),
+                "ip": ('"ip"', ""),
+            }[kind]
+            sections.append(
+                f'{symbol} {{\n  type = {match_type};\n  {match_filter}map = "{maps_path / leaf}";\n'
+                f'  symbol = "{symbol}";\n  score = {score:g};\n  description = "Manager {name} list ({kind})";\n}}\n'
+            )
+    document = {name: {"score": rules[name]["score"], "entries": rules[name]["entries"]} for name in SPAM_LISTS}
+    files[SPAM_LISTS_FILE] = (json.dumps(document, indent=1, sort_keys=True) + "\n").encode()
+    header = "# Generated by the DMS manager through the executor; changes are overwritten.\n"
+    files[SPAM_FRAGMENT_FILE] = (header + "\n".join(sections)).encode() if sections else b""
+    return files
+
+
+def _validated_training_message(data: bytes) -> None:
+    if not data or len(data) > MAX_TRAIN_BYTES:
+        message = f"the staged message is empty or larger than {MAX_TRAIN_BYTES} bytes"
+        raise RefusedError(message)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as error:
+        message = "the staged message is not valid UTF-8"
+        raise RefusedError(message) from error
+    if "\x00" in text:
+        message = "the staged message contains a NUL character"
+        raise RefusedError(message)
+
+
+def _run_lists_wrapper() -> WrapperRun:
+    try:
+        done = subprocess.run(
+            ["/opt/dms-image/wrappers/rspamd-lists-apply"],
+            check=False,
+            capture_output=True,
+            text=True,
+            timeout=WRAPPER_TIMEOUT,
+            cwd="/",
+            stdin=subprocess.DEVNULL,
+        )
+    except subprocess.TimeoutExpired:
+        return WrapperRun(124, f"the lists wrapper timed out after {WRAPPER_TIMEOUT} s")
+    return WrapperRun(done.returncode, (done.stdout + done.stderr)[-WRAPPER_OUTPUT_LIMIT:])
+
+
+def _rspamc(action: str, data: bytes | None = None) -> subprocess.CompletedProcess[bytes] | None:
+    """One fixed `rspamc` call against the loopback controller; the action selects the literal argument list."""
+    options: dict[str, Any] = {"input": data, "capture_output": True, "timeout": RSPAMC_TIMEOUT}
+    try:
+        match action:
+            case "learn_spam":
+                return subprocess.run(
+                    ["/usr/bin/rspamc", "-h", "127.0.0.1:11334", "learn_spam"], check=False, **options
+                )
+            case "learn_ham":
+                return subprocess.run(["/usr/bin/rspamc", "-h", "127.0.0.1:11334", "learn_ham"], check=False, **options)
+            case "stat":
+                return subprocess.run(
+                    ["/usr/bin/rspamc", "-h", "127.0.0.1:11334", "-j", "stat"], check=False, **options
+                )
+    except OSError, subprocess.TimeoutExpired:
+        return None
+    return None
+
+
+def _rspamc_learn(verdict: str, data: bytes) -> bool:
+    """`rspamc learn_spam|learn_ham` from stdin over the loopback controller; True when Rspamd accepted it."""
+    done = _rspamc(f"learn_{verdict}", data)
+    return done is not None and done.returncode == 0
+
+
+def _rspamc_learned() -> tuple[int, int] | None:
+    """The learn counters of the BAYES_SPAM and BAYES_HAM statfiles from `rspamc -j stat`, or None when unreadable."""
+    done = _rspamc("stat")
+    if done is None or done.returncode != 0:
+        return None
+    try:
+        files = json.loads(done.stdout)["statfiles"]
+        counters = {entry["symbol"]: entry["learns"] for entry in files}
+        spam, ham = counters["BAYES_SPAM"], counters["BAYES_HAM"]
+    except ValueError, KeyError, TypeError:
+        return None
+    if all(isinstance(value, int) and not isinstance(value, bool) for value in (spam, ham)):
+        return spam, ham
+    return None
 
 
 def _rspamd_ids() -> tuple[int, int]:
