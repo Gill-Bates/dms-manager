@@ -23,7 +23,42 @@ effective only when the running mail server confirms it. See
 The spam settings on *Filtering* and *Learning* that depend on Rspamd (greylisting, learning, checking authenticated senders) are refused while it is disabled. The *Postscreen* tab runs in Postfix and stays available without Rspamd. The service switches are on *System → Services*; the
 DKIM signing engine are not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
-The *Rules* tab shows *Allow lists, block lists and scores* and *Filter rules* with the status *Not supported*; it has no controls. Training a message as spam or ham and filter rules are not supported: the API answers HTTP 501 `not_supported`.
+## Rules: allow lists, block lists and training
+
+The *Rules* tab holds two lists, the allow list and the block list, and the manual training. Both functions stay
+*Not supported* until they are verified on the running mail server. While they are not, the tab shows that status with
+the reason, has no controls, and the API answers HTTP 501 `not_supported` without running anything.
+
+Each list has entries of three types and one score:
+
+- *sender*: one address such as `user@example.org`.
+- *domain*: one domain such as `example.org`.
+- *ip*: one IP address or a CIDR network without host bits, such as `192.0.2.7` or `192.0.2.0/24`.
+
+The score of a list is added to every message that matches one of its entries. It is a number from -50 to 50. Use a
+negative score on the allow list and a positive score on the block list. The default scores are -10 and 10. The
+thresholds of the spam actions (reject, add header and so on) are not changed here. Entries are stored in lowercase, an
+entry cannot appear twice in a list, and the two lists hold at most 1000 entries together. Regular expressions are not
+supported.
+
+The table *Active filter entries* is the list of filter rules: one row per entry with its list, type, score and
+whether Rspamd's running configuration shows the entry's symbol (*Yes*, *No*, or *Unknown* when that cannot be
+observed). Only an administrator sees the forms to save the scores, add an entry and remove selected entries. Each
+change replaces both lists in one step. The change is applied by the privileged executor, which validates the entries
+again, writes the map files and reloads Rspamd; the manager never writes them. The change counts as applied only when
+Rspamd shows the symbols afterwards. Otherwise the notice says that the effect is unknown.
+
+*Manual training* teaches the spam filter one message as spam or as ham (not spam). Paste the complete message with
+its headers, at most 256 KiB in the form (1 MiB through the API), and choose the verdict. An operator or an
+administrator can train. The learning database is shared by all mailboxes of the server, so a wrong verdict affects
+everyone. The manager does not read a mailbox, does not keep the message and records only the verdict in the audit log,
+never the message or an entry of a list.
+
+The API offers the same functions: `GET /spam/rules` and `PUT /spam/rules` read and replace the lists,
+`GET /filter-rules` returns the active entries, and `POST /spam/training` with a `message` and a `verdict` of `spam` or
+`ham` trains one message. An invalid entry answers HTTP 422 `invalid_parameter`. See the interactive API description for
+the schemas.
+
 ## Logs
 The *Logs* page shows the DMS log events in the categories SMTP, IMAP, Spam and Security, newest first. It reads the
 log directory described in [Mail log access](dashboard-metrics.md#mail-log-access). The manager checks at runtime

@@ -213,7 +213,7 @@ test.describe("Operator overview", () => {
 			expect((await fit(page)).noHorizontal).toBe(true);
 			expect(await page.locator(".overview-card").evaluateAll((items) => items.filter((item) => item.scrollWidth > item.clientWidth + 1).length)).toBe(0);
 			await card.locator('a[href="/ui/system?tab=services"]').first().click();
-			await expect(page).toHaveURL(/\/ui\/system\/services$/);
+			await expect(page).toHaveURL(/\/ui\/system\?tab=services$/);
 			await expect(page.getByRole("heading", { level: 1 })).toBeVisible();
 		}
 	});
@@ -661,7 +661,7 @@ test.describe("Services widget", () => {
 		await setSources(request, "core-failed");
 		await page.goto("/ui/dashboard");
 		await page.locator(`${TILE} li[data-service="submission"] a`).click();
-		await expect(page).toHaveURL(/\/ui\/system\/services#service-submission$/);
+		await expect(page).toHaveURL(/\/ui\/system\?tab=services#service-submission$/);
 		await expect(page.locator("#service-submission")).toBeVisible();
 	});
 });

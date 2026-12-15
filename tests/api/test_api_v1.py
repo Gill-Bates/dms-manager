@@ -80,6 +80,13 @@ EDITED_QUOTA = 20
 BASELINE_AND_APPLY = 2
 SAMPLER_WAIT_SECONDS = 10.0
 LOG_TOTAL = 603
+SPAM_RULES = {
+    "allow": {"score": -10, "entries": [{"kind": "sender", "value": "Friend@Example.org"}]},
+    "block": {
+        "score": 8.5,
+        "entries": [{"kind": "ip", "value": "192.0.2.0/24"}, {"kind": "domain", "value": "x.test"}],
+    },
+}
 
 
 @pytest.fixture
@@ -459,6 +466,8 @@ def test_no_answer_contains_a_password_or_a_hash(admin: Api) -> None:
         ("GET", "/quotas/anna@example.org/usage", None),
         ("POST", "/spam/training", {"message": "Subject: x", "verdict": "spam"}),
         ("GET", "/filter-rules", None),
+        ("GET", "/spam/rules", None),
+        ("PUT", "/spam/rules", SPAM_RULES),
     ],
 )
 def test_functions_without_an_integration_path_answer_501_not_supported_without_execution(
@@ -542,6 +551,65 @@ def test_training_needs_the_operational_action_permission(world: ApiWorld) -> No
     assert_unified(
         viewer.post("/spam/training", {"message": "Subject: x", "verdict": "ham"}), HTTPStatus.FORBIDDEN, "forbidden"
     )
+
+
+def _verify_spam_functions(world: ApiWorld) -> None:
+    for capability in (Capability.SPAM_RULES, Capability.SPAM_TRAINING):
+        world.adapter.set_capability(capability, Availability.AVAILABLE)
+
+
+def test_the_lists_are_replaced_normalized_and_read_back_as_filter_rules(world: ApiWorld, admin: Api) -> None:
+    _verify_spam_functions(world)
+    applied = admin.put("/spam/rules", SPAM_RULES)
+    assert applied.status_code == HTTPStatus.OK, applied.text
+    assert applied.json()["applied"] is True
+    assert applied.json()["entries"] == len(SPAM_RULES["allow"]["entries"]) + len(SPAM_RULES["block"]["entries"])
+    rules = admin.get("/spam/rules").json()
+    assert rules["allow"] == {"score": -10.0, "entries": [{"kind": "sender", "value": "friend@example.org"}]}
+    assert rules["loaded_symbols"] == rules["expected_symbols"]
+    rows = admin.get("/filter-rules").json()["items"]
+    assert {(row["list"], row["kind"], row["value"], row["score"], row["loaded"]) for row in rows} == {
+        ("allow", "sender", "friend@example.org", -10.0, True),
+        ("block", "ip", "192.0.2.0/24", 8.5, True),
+        ("block", "domain", "x.test", 8.5, True),
+    }
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda rules: rules["allow"]["entries"].append({"kind": "ip", "value": "192.0.2.5/24"}),
+        lambda rules: rules["allow"]["entries"].append({"kind": "sender", "value": "not an address"}),
+        lambda rules: rules["allow"]["entries"].extend([rules["allow"]["entries"][0]] * 1),
+        lambda rules: rules["block"].update(entries=[{"kind": "domain", "value": f"d{n}.test"} for n in range(1001)]),
+        lambda rules: rules["allow"].update(score=51),
+    ],
+    ids=["host bits", "bad sender", "duplicate", "too many entries", "score out of range"],
+)
+def test_a_refused_list_change_is_422_and_changes_nothing(world: ApiWorld, admin: Api, mutate: Any) -> None:
+    _verify_spam_functions(world)
+    rules = json.loads(json.dumps(SPAM_RULES))
+    mutate(rules)
+    executed = list(world.adapter.executed)
+    assert admin.put("/spam/rules", rules).status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert world.adapter.executed == executed
+
+
+def test_changing_the_lists_needs_the_settings_permission_and_reading_needs_view(world: ApiWorld) -> None:
+    _verify_spam_functions(world)
+    clerk = world.signed_in("clerk")
+    assert_unified(clerk.put("/spam/rules", SPAM_RULES), HTTPStatus.FORBIDDEN, "forbidden")
+    assert clerk.get("/spam/rules").status_code == HTTPStatus.OK
+
+
+def test_a_verified_training_is_accepted_and_the_message_stays_out_of_the_audit_log(
+    world: ApiWorld, admin: Api
+) -> None:
+    _verify_spam_functions(world)
+    message = "From: secret@example.org\n\nsecret-body\n"
+    assert admin.post("/spam/training", {"message": message, "verdict": "spam"}).status_code == HTTPStatus.NO_CONTENT
+    assert world.adapter.state.trained["spam"] == 1
+    assert "secret" not in admin.get("/audit").text
 
 
 def test_the_capability_list_names_evidence_and_availability_for_every_capability(admin: Api) -> None:

@@ -384,6 +384,50 @@ class TrainBody(Body):
     verdict: Literal["spam", "ham"]
 
 
+class SpamEntryBody(Body):
+    kind: Literal["sender", "domain", "ip"]
+    value: Annotated[str, Field(min_length=1, max_length=320)]
+
+
+class SpamListBody(Body):
+    score: Annotated[float, Field(ge=-50, le=50)]
+    entries: Annotated[list[SpamEntryBody], Field(max_length=1000)]
+
+
+class SpamRulesBody(Body):
+    """Full replacement of both lists; the score of a list applies to all of its entries."""
+
+    allow: SpamListBody
+    block: SpamListBody
+
+
+class SpamRulesResponse(DmsResponse):
+    allow: SpamListBody
+    block: SpamListBody
+    expected_symbols: list[str]
+    loaded_symbols: list[str] | None = Field(description="Symbols Rspamd's configuration shows; null: not observable")
+
+
+class SpamRulesApplied(DmsResponse):
+    applied: bool = Field(description="True only when Rspamd's configuration shows every expected symbol")
+    reloaded: bool
+    entries: int
+    reason: str | None = None
+
+
+class FilterRule(BaseModel):
+    list: Literal["allow", "block"]
+    kind: Literal["sender", "domain", "ip"]
+    value: str
+    score: float
+    symbol: str
+    loaded: bool | None = Field(description="Whether Rspamd shows the symbol; null: not observable")
+
+
+class FilterRuleList(DmsResponse):
+    items: list[FilterRule]
+
+
 class SettingStatusView(BaseModel):
     """Availability of one setting; a start setting adds group, Value_Source and adoption state (Requirement 4.2)."""
 

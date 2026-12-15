@@ -29,8 +29,14 @@ TAGS: list[dict[str, str]] = [
     {"name": "dkim", "description": "DKIM state of a domain."},
     {"name": "dns-diagnostics", "description": "DNS and TLS checks as Operational_Actions."},
     {"name": "rspamd", "description": "Spam filter statistics."},
-    {"name": "spam-learning", "description": "Spam and ham training; not supported without a proven channel."},
-    {"name": "filter-rules", "description": "Filter rules; not supported without a proven channel."},
+    {
+        "name": "spam-learning",
+        "description": "Manual spam and ham training of one message; not supported until its capability is verified.",
+    },
+    {
+        "name": "filter-rules",
+        "description": "Allow and block lists with scores and the active filter entries; not supported until verified.",
+    },
     {"name": "mail-queue", "description": "Mail queue counts, read-only; the queue cannot be changed."},
     {"name": "logs", "description": "Log lines per category."},
     {"name": "monitoring", "description": "Dashboard tiles and time series."},

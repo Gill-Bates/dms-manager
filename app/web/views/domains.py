@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import sqlite3
+import time
 from collections.abc import Callable
 from http import HTTPStatus
 from typing import Annotated, Any
@@ -94,6 +95,7 @@ MAX_LOOKUP_WAIT = 8
 DKIM_PANEL = "web/domains_dkim.html"
 SPF_PANEL = "web/domains_spf.html"
 DMARC_PANEL = "web/domains_dmarc.html"
+STATUS_PANEL = "web/domains_status.html"
 ASSETS = {**NEW_ASSETS, "page_scripts": [*NEW_ASSETS["page_scripts"], "/static/js/copy-text.js"]}
 
 
@@ -289,6 +291,52 @@ def _dmarc_overview(ctx: Ctx, target: DkimTarget, wait: int, *, lookup: bool) ->
     return build_dmarc_overview(target.domain, DNS_CACHE.get(target.domain), waiting=waiting)
 
 
+_SECONDS_PER_MINUTE = 60
+_MINUTES_PER_HOUR = 60
+
+
+def _age(seconds: float) -> str:
+    minutes = int(seconds // _SECONDS_PER_MINUTE)
+    if minutes < 1:
+        return "less than a minute ago"
+    if minutes < _MINUTES_PER_HOUR:
+        return f"{_count(minutes, 'minute', 'minutes')} ago"
+    return f"{_count(minutes // _MINUTES_PER_HOUR, 'hour', 'hours')} ago"
+
+
+def _status_overview(
+    ctx: Ctx, domain: str, dkim: DkimOverview, spf: SpfOverview, dmarc: DmarcOverview
+) -> dict[str, Any]:
+    """The overview row of one domain: the shared cached lookup and TLS assessment plus the three DNS judgements."""
+    cached = DNS_CACHE.get(domain)
+    dns = mx_display(None if cached is None else cached.mx, _mail_host(ctx) or "")
+    if cached is None and dkim.state is RecordState.CHECKING:
+        dns = RecordState.CHECKING.value
+    rows = [
+        ("DNS", dns),
+        ("TLS", _tls_status(ctx)),
+        ("DKIM", dkim.state.value),
+        ("SPF", spf.state.value),
+        ("DMARC", dmarc.state.value),
+    ]
+    keys = [key for _, key in rows]
+    overall = (
+        RecordState.CHECKING.value
+        if RecordState.CHECKING.value in keys
+        else "correct"
+        if all(key == "correct" for key in keys)
+        else "mismatch"
+        if any(key in ("mismatch", "missing") for key in keys)
+        else "unknown"
+    )
+    return {
+        "domain": domain,
+        "rows": rows,
+        "overall": overall,
+        "checked": None if cached is None else _age(time.monotonic() - cached.checked_at),
+    }
+
+
 def _edit_context(ctx: Ctx, domain: str, selector: str = "", *, lookup: bool = True) -> dict[str, Any]:
     """The DKIM, SPF and DMARC overviews of one managed domain; the page exists only for a managed domain.
 
@@ -306,8 +354,10 @@ def _edit_context(ctx: Ctx, domain: str, selector: str = "", *, lookup: bool = T
         "dkim_selected": None,
         "spf_overview": None,
         "dmarc_overview": None,
+        "status_overview": None,
         "spf_policies": list(SPF_POLICIES.items()),
         "dkim_wait": 0,
+        "status_wait": 0,
         "spf_wait": 0,
         "dmarc_wait": 0,
     }
@@ -329,6 +379,7 @@ def _edit_context(ctx: Ctx, domain: str, selector: str = "", *, lookup: bool = T
         "dkim_selected": ctx.services.dkim_selectors(name)[1],
         "spf_overview": spf,
         "dmarc_overview": dmarc,
+        "status_overview": _status_overview(ctx, name, dkim, spf, dmarc),
     }
 
 
@@ -515,13 +566,22 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
         raise HTTPException(HTTPStatus.FORBIDDEN, "You do not have permission to check DNS.")
     connection = ctx.services.dms_connection()
     if not connection.connected:
-        key = {DKIM_PANEL: "dkim_overview", DMARC_PANEL: "dmarc_overview"}.get(template, "spf_overview")
+        key = {DKIM_PANEL: "dkim_overview", DMARC_PANEL: "dmarc_overview", STATUS_PANEL: "status_overview"}.get(
+            template, "spf_overview"
+        )
         return render(ctx, template, {"connection": connection, key: None})
     try:
         name, dms_selector, _ = _managed_domain(ctx, domain)
     except ValueError:
         raise HTTPException(HTTPStatus.NOT_FOUND, "Unknown domain.") from None
     target = _dkim_subject(ctx, name, dms_selector, "")
+    if template == STATUS_PANEL:
+        dkim = _dkim_overview(ctx, target, wait, lookup=True)
+        spf = _spf_overview(ctx, target, wait, lookup=True)
+        dmarc = _dmarc_overview(ctx, target, wait, lookup=True)
+        _request_lookup(ctx, target, dkim.state, spf.state, dmarc.state)
+        status = _status_overview(ctx, name, dkim, spf, dmarc)
+        return render(ctx, template, {"status_overview": status, "status_wait": wait, "connection": connection})
     if template == DKIM_PANEL:
         dkim = _dkim_overview(ctx, target, wait, lookup=True)
         context: dict[str, Any] = {"dkim_overview": dkim, "dkim_wait": wait}
@@ -536,6 +596,17 @@ def _panel(ctx: Ctx, template: str, domain: str, wait: int) -> HTMLResponse:
         state = spf.state
     _request_lookup(ctx, target, state)
     return render(ctx, template, {**context, "connection": connection})
+
+
+@router.post("/domains/status-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
+def status_recheck(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    return _recheck(ctx, values, "Status")
+
+
+@router.get("/domains/status-state")
+def status_state(ctx: Ctx, domain: str = "", wait: Annotated[int, Query(ge=0, le=MAX_LOOKUP_WAIT)] = 0) -> HTMLResponse:
+    """The status panel alone."""
+    return _panel(ctx, STATUS_PANEL, domain, wait)
 
 
 @router.post("/domains/dkim-recheck", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])

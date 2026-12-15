@@ -30,7 +30,7 @@ test("the create dialog is a named modal dialog with a named form and a named cl
 	await dialog.getByRole("button", { name: "Cancel" }).click();
 	await expect(page.getByRole("dialog")).toHaveCount(0);
 });
-test("the Domains page has no tab list and its pencil opens the edit page with the DKIM, SPF and DMARC sections", async ({ page }) => {
+test("the Domains page has no tab list and its pencil opens the edit page with the Status, DKIM, SPF and DMARC sections", async ({ page }) => {
 	await page.goto("/ui/domains");
 	await expect(page.getByRole("tablist")).toHaveCount(0);
 	const edit = page.getByRole("table", { name: "Managed domains" }).getByRole("link", { name: /^Edit domain example\.net / });
@@ -39,7 +39,7 @@ test("the Domains page has no tab list and its pencil opens the edit page with t
 	await edit.click();
 	await expect(page).toHaveURL(/\/ui\/domains\/example\.net$/);
 	await expect(page.getByRole("heading", { level: 1, name: "Domain example.net" })).toBeVisible();
-	for (const name of ["DKIM", "SPF", "DMARC"]) await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
+	for (const name of ["Status", "DKIM", "SPF", "DMARC"]) await expect(page.getByRole("heading", { level: 2, name, exact: true })).toBeVisible();
 	await expect(page.getByRole("tablist")).toHaveCount(0);
 	await expect(page.getByRole("combobox", { name: "Domain" })).toHaveCount(0);
 	await page.getByRole("link", { name: "Back to domains" }).click();
@@ -58,26 +58,29 @@ for (const theme of ["light", "dark"]) {
 		});
 	}
 }
-// DMS-AREA-001: the sections of the domain page sit in two equal columns above the shell breakpoint, in reading order, and in one column below it.
-test("the edit page lays its sections out in two equal columns at 1280 px and in one column at 375 px", async ({ page }) => {
-	const boxes = () => page.evaluate(() => ["dkim", "spf", "dmarc"].map((name) => {
+// DMS-AREA-001: the four sections of the domain page form a 2x2 grid in reading order above the shell breakpoint (Status, DKIM / SPF, DMARC) and one column below it.
+test("the edit page lays its four sections out as a 2x2 grid at 1280 px and in one column at 375 px", async ({ page }) => {
+	const boxes = () => page.evaluate(() => ["status", "dkim", "spf", "dmarc"].map((name) => {
 		const box = document.querySelector(`#${name}-panel > .panel`).getBoundingClientRect();
 		return { left: box.left, top: box.top, width: box.width };
 	}));
 	await page.setViewportSize({ width: 1280, height: 900 });
 	await page.goto(EDIT);
 	await expect(section(page, "dmarc")).toBeVisible();
-	const [dkim, spf, dmarc] = await boxes();
-	expect(spf.left).toBeGreaterThan(dkim.left + dkim.width - 1);
-	expect(Math.abs(spf.top - dkim.top)).toBeLessThan(2);
-	expect(Math.abs(spf.width - dkim.width)).toBeLessThan(2);
+	await expect(page.locator("[data-domain-sections] > div > .panel")).toHaveCount(4);
+	const [status, dkim, spf, dmarc] = await boxes();
+	expect(dkim.left).toBeGreaterThan(status.left + status.width - 1);
+	expect(Math.abs(dkim.top - status.top)).toBeLessThan(2);
+	expect(Math.abs(dkim.width - status.width)).toBeLessThan(2);
+	expect(Math.abs(spf.left - status.left)).toBeLessThan(2);
+	expect(spf.top).toBeGreaterThan(status.top);
 	expect(Math.abs(dmarc.left - dkim.left)).toBeLessThan(2);
-	expect(dmarc.top).toBeGreaterThan(dkim.top);
+	expect(Math.abs(dmarc.top - spf.top)).toBeLessThan(2);
+	expect(Math.abs(dmarc.width - spf.width)).toBeLessThan(2);
 	await page.setViewportSize({ width: 375, height: 900 });
 	const stacked = await boxes();
 	expect(new Set(stacked.map((box) => Math.round(box.left))).size).toBe(1);
-	expect(stacked[1].top).toBeGreaterThan(stacked[0].top);
-	expect(stacked[2].top).toBeGreaterThan(stacked[1].top);
+	for (let index = 1; index < stacked.length; index += 1) expect(stacked[index].top).toBeGreaterThan(stacked[index - 1].top);
 });
 test("the edit page of another managed domain names that domain in every section", async ({ page }) => {
 	await page.goto(OTHER);

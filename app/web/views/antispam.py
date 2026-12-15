@@ -11,15 +11,32 @@ from __future__ import annotations
 from http import HTTPStatus
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import HTMLResponse
 
+from app.adapters.base import Availability
 from app.adapters.contract import ServiceObservation
 from app.api.v1.deps import get_mail_server
+from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
+from app.schemas.capabilities import Capability
+from app.services.spam_rules import KINDS, LISTS, SCORE_LIMIT, normalize_entry, normalize_rules, rule_rows
 from app.services.start_adoption import StateKind
 from app.web.setting_labels import ANTISPAM_SETTINGS, POSTSCREEN_SETTINGS
 from app.web.settings_area import AreaTile, parse_switch, stage_area
-from app.web.support import Ctx, FormValues, attempt, first, fragment, open_items, page, read_view, stage_value
+from app.web.support import (
+    Ctx,
+    FieldError,
+    FormValues,
+    as_toast,
+    attempt,
+    first,
+    fragment,
+    open_items,
+    page,
+    raw_value,
+    read_view,
+    stage_value,
+)
 from app.web.views.mailboxes import require_connected
 
 router = APIRouter()
@@ -34,6 +51,11 @@ AREAS = {
 START_VALUED = frozenset({*AREAS["postscreen"], "spam.move_to_junk.enabled", "spam.check_authenticated.enabled"})
 # The pre-screen runs in Postfix: its controls do not depend on Rspamd.
 RSPAMD_FREE = frozenset(AREAS["postscreen"])
+# The urlencoded form body of the training page stays below the default body limit (3 bytes per escaped byte).
+MAX_TRAINING_FORM_BYTES = 262144
+REMOVE_FIELD_SEPARATORS = 2  # "list|kind|value": the value of an entry cannot hold a pipe
+LEARNING_NOTE = "Training affects the shared global learning database: every mailbox on this server is affected."
+TRAINING_UNSUPPORTED = "Manual training is not supported until it is verified on the running mail server."
 PAGE_STYLES = ("/static/css/tiles.css",)
 PAGE_SCRIPTS = ("/static/vendor/chartjs/chart.umd.js", "/static/js/dashboard-charts.js")
 
@@ -125,7 +147,26 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     }
     if state == "inactive" or not connection.connected:
         return context
-    context["filter_problem"] = read_view(lambda: ctx.services.views.filter_rules(ctx.actor))[1]
+    context.update(_rules_context(ctx))
+    return context
+
+
+def _rules_context(ctx: Ctx) -> dict[str, Any]:
+    """The lists and the training offer; each stays a Not supported panel while its capability is not verified."""
+    view, problem = read_view(lambda: ctx.services.spam_rules().rules(ctx.actor), ctx.services.dms_connection)
+    context: dict[str, Any] = {"rules_problem": problem, "rules": None, "rule_rows": []}
+    if view is not None:
+        reading = view.data
+        context["rules"] = {"allow": reading.allow.score, "block": reading.block.score}
+        context["rule_rows"] = rule_rows(reading)
+    status = ctx.services.views.capability_status(Capability.SPAM_TRAINING)
+    context["training_offered"] = status.availability == Availability.AVAILABLE.value
+    context["training_reason"] = TRAINING_UNSUPPORTED
+    context["rule_kinds"] = [(kind, kind) for kind in KINDS]
+    context["rule_lists"] = [(name, name) for name in LISTS]
+    context["score_limit"] = SCORE_LIMIT
+    context["training_limit"] = MAX_TRAINING_FORM_BYTES
+    context["learning_note"] = LEARNING_NOTE
     return context
 
 
@@ -186,6 +227,94 @@ def _area_tiles(ctx: Ctx, area: str) -> list[AreaTile]:
             )
         )
     return tiles
+
+
+def _current_rules(ctx: Ctx) -> dict[str, Any]:
+    reading = ctx.services.spam_rules().rules(ctx.actor).data
+    return {name: getattr(reading, name).model_dump() for name in LISTS}
+
+
+def _parse_score(raw: str, name: str) -> float:
+    try:
+        score = float(raw.strip())
+    except ValueError as error:
+        message = f"The {name} score must be a number."
+        raise FieldError(message, f"{name}_score") from error
+    if not -SCORE_LIMIT <= score <= SCORE_LIMIT:
+        message = f"The {name} score must be between -{SCORE_LIMIT} and {SCORE_LIMIT}."
+        raise FieldError(message, f"{name}_score")
+    return score
+
+
+def _change_rules(ctx: Ctx, action: str, values: dict[str, list[str]]) -> str:
+    """Read both lists, apply one edit and replace them; the executor applies and Rspamd's symbols decide the claim."""
+    require_connected(ctx)
+    rules = _current_rules(ctx)
+    if action == "add":
+        name, kind = first(values, "list"), first(values, "kind")
+        if name not in LISTS:
+            message = "Choose the allow or the block list."
+            raise FieldError(message, "list")
+        try:
+            value = normalize_entry(kind, raw_value(values, "value"))
+        except ValueError as error:
+            raise FieldError(str(error), "value") from error
+        rules[name]["entries"].append({"kind": kind, "value": value})
+        done = f"Added {value} to the {name} list."
+    elif action == "remove":
+        chosen = {item for item in values.get("remove", []) if item.count("|") == REMOVE_FIELD_SEPARATORS}
+        if not chosen:
+            message = "Select at least one entry to remove."
+            raise FieldError(message, "remove")
+        for name in LISTS:
+            rules[name]["entries"] = [
+                entry for entry in rules[name]["entries"] if f"{name}|{entry['kind']}|{entry['value']}" not in chosen
+            ]
+        done = f"Removed {len(chosen)} {'entry' if len(chosen) == 1 else 'entries'}."
+    else:
+        for name in LISTS:
+            rules[name]["score"] = _parse_score(first(values, f"{name}_score"), name)
+        done = "Scores saved."
+    try:
+        rules = normalize_rules(rules)
+    except ValueError as error:
+        raise FieldError(str(error), "value") from error
+    answer = ctx.services.spam_rules().replace(ctx.actor, rules).data
+    if not answer.applied:
+        detail = answer.reason or "Rspamd does not show the new configuration yet."
+        return f"{done} The effect is unknown: {detail}"
+    return f"{done} Rspamd reloaded and shows the entries."
+
+
+@router.post("/antispam/rules/{action}", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
+def change_rules(action: str, ctx: Ctx, values: FormValues) -> HTMLResponse:
+    if action not in {"add", "remove", "scores"}:
+        raise HTTPException(HTTPStatus.NOT_FOUND)
+    notice = attempt(lambda: _change_rules(ctx, action, values), "Lists", "value", ctx.services.dms_connection)
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), **_context(ctx))
+
+
+@router.post("/antispam/training", dependencies=[Depends(rate_limit(RATE_LIMIT_HEAVY))])
+def train(ctx: Ctx, values: FormValues) -> HTMLResponse:
+    message, verdict = raw_value(values, "message"), first(values, "verdict")
+
+    def work() -> str:
+        require_connected(ctx)
+        if verdict not in {"spam", "ham"}:
+            text = "Choose spam or ham."
+            raise FieldError(text, "verdict")
+        if not message.strip():
+            text = "Paste one complete message including its headers."
+            raise FieldError(text, "message")
+        if len(message.encode()) > MAX_TRAINING_FORM_BYTES:
+            text = f"The message is larger than {MAX_TRAINING_FORM_BYTES // 1024} KiB."
+            raise FieldError(text, "message")
+        ctx.services.spam_rules().train(ctx.actor, message, verdict)
+        return f"The message was learned as {verdict}. {LEARNING_NOTE}"
+
+    notice = attempt(work, "Training", "message", ctx.services.dms_connection)
+    kept = "" if notice.kind == "success" else message
+    return fragment(ctx, BODY, notice, toast=as_toast(notice), training_message=kept, **_context(ctx))
 
 
 @router.post("/antispam/{area}")

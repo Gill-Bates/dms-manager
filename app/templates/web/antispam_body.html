@@ -40,8 +40,82 @@
   {% endfor %}
 {% endcall %}
 {% endmacro %}
+{% macro entries_table(access, rows) %}
+<div class="table-wrap" role="region" aria-label="Active filter entries" tabindex="0">
+        <table class="ui-table" id="antispam-rules-table">
+          <caption>Active filter entries</caption>
+          <thead><tr>{% if access.settings %}<th scope="col"><span class="u-visually-hidden">Remove</span></th>{% endif %}<th scope="col">List</th><th scope="col">Type</th><th scope="col">Entry</th><th scope="col">Score</th><th scope="col">Loaded in Rspamd</th></tr></thead>
+          <tbody>
+            {% for row in rows %}
+            <tr>
+              {% if access.settings %}<td><input class="ui-checkbox" type="checkbox" name="remove" value="{{ (row.list ~ '|' ~ row.kind ~ '|' ~ row.value)|e }}" id="antispam-rules-remove-{{ loop.index }}" aria-label="Remove {{ row.value|e }} from the {{ row.list }} list"></td>{% endif %}
+              <td>{{ row.list|e }}</td><td>{{ row.kind|e }}</td><td class="u-mono">{{ row.value|e }}</td><td>{{ row.score|e }}</td>
+              <td>{% if row.loaded is none %}Unknown{% elif row.loaded %}Yes{% else %}No{% endif %}</td>
+            </tr>
+            {% else %}
+            <tr><td colspan="{{ 6 if access.settings else 5 }}"><div class="empty-state">No entries on either list.</div></td></tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+{% endmacro %}
+{#- The allow and block lists: a table of the active entries with their scores, and one form per edit. -#}
+{% macro rules_panels(ui, access, rules, problem, rows, kinds, lists, limit) %}
+{% if problem %}
+  {{ ui.unsupported("Allow lists, block lists and scores", problem.reason, problem.state) }}
+{% else %}
+  <section class="panel" aria-labelledby="rules-title">
+    <h2 id="rules-title">Allow and block lists</h2>
+    <p class="text-muted">A sender, a domain or an IP address or CIDR network on a list adds that list's score to every matching message. The thresholds of the actions are not changed here.</p>
+    {% if access.settings %}
+    {% call ui.hx_form("/ui/antispam/rules/scores", "Scores of the lists", "antispam-rules-scores") %}
+      {{ ui.field("Allow list score", "allow_score", value=rules.allow, required=True, id_prefix="antispam-rules", hint="A negative score makes a match less likely to be spam. Between -" ~ limit ~ " and " ~ limit ~ ".", inputmode="decimal", autocomplete="off") }}
+      {{ ui.field("Block list score", "block_score", value=rules.block, required=True, id_prefix="antispam-rules", hint="A positive score makes a match more likely to be spam. Between -" ~ limit ~ " and " ~ limit ~ ".", inputmode="decimal", autocomplete="off") }}
+      <div class="button-row">{{ ui.button("Save scores", type="submit", kind="primary", icon="save") }}</div>
+    {% endcall %}
+    {% endif %}
+    {% if access.settings %}
+    {% call ui.hx_form("/ui/antispam/rules/remove", "Entries of the lists", "antispam-rules-remove") %}
+      {{ entries_table(access, rows) }}
+      <div class="button-row">{{ ui.button("Remove selected entries", type="submit", icon="delete") }}</div>
+    {% endcall %}
+    {% else %}
+    {{ entries_table(access, rows) }}
+    {% endif %}
+    {% if access.settings %}
+    {% call ui.hx_form("/ui/antispam/rules/add", "Add an entry", "antispam-rules-add") %}
+      {{ ui.select_field("List", "list", lists, value="allow", id_prefix="antispam-rules-add") }}
+      {{ ui.select_field("Type", "kind", kinds, value="sender", id_prefix="antispam-rules-add") }}
+      {{ ui.field("Entry", "value", required=True, id_prefix="antispam-rules-add", hint="An address such as user@example.org, a domain such as example.org, or an IP address or CIDR network such as 192.0.2.0/24.", autocomplete="off", spellcheck="false") }}
+      <div class="button-row">{{ ui.button("Add entry", type="submit", kind="primary", icon="add") }}</div>
+    {% endcall %}
+    {% endif %}
+  </section>
+{% endif %}
+{% endmacro %}
+{#- Manual training: one pasted message and a verdict; the message is never stored by the manager. -#}
+{% macro training_panel(ui, access, offered, reason, message, limit, note) %}
+{% if not offered %}
+  {{ ui.unsupported("Manual training", reason, "unsupported") }}
+{% else %}
+  <section class="panel" aria-labelledby="training-title">
+    <h2 id="training-title">Manual training</h2>
+    <p class="text-muted">{{ note|e }} The message is passed to the mail server once and is not stored or logged by the manager.</p>
+    {% if access.operate %}
+    {% call ui.hx_form("/ui/antispam/training", "Train a message", "antispam-training") %}
+      {{ ui.textarea_field("Message", "message", value=message, id_prefix="antispam-training", rows=10, hint="Paste one complete message with its headers, at most " ~ (limit // 1024) ~ " KiB.", maxlength=limit, spellcheck="false") }}
+      {{ ui.select_field("Verdict", "verdict", [("spam", "Spam"), ("ham", "Ham (not spam)")], value="spam", id_prefix="antispam-training") }}
+      <div class="button-row">{{ ui.button("Train message", type="submit", kind="primary", icon="school") }}</div>
+    {% endcall %}
+    {% else %}
+    <p>Your role may not train messages.</p>
+    {% endif %}
+  </section>
+{% endif %}
+{% endmacro %}
 <div id="view-body" class="view-body">
   {{ ui.page_heading("Anti-Spam", "Rspamd statistics, filtering and training.") }}
+  {{ ui.notice(notice) }}
   {% if not connection.connected %}
   {{ ui.connection_notice_block("antispam-connection-notice", connection, request) }}
   {% elif rspamd_state == "inactive" %}
@@ -84,8 +158,8 @@
   {% endcall %}
   {% if rspamd_state != "inactive" and connection.connected %}
   {% call ui.tab_panel("antispam-rules") %}
-    {{ ui.unsupported("Allow lists, block lists and scores", "Not supported by the current DMS Manager adapter.", "unsupported") }}
-    {% if filter_problem %}{{ ui.unsupported("Filter rules", filter_problem.reason, filter_problem.state) }}{% endif %}
+    {{ rules_panels(ui, access, rules, rules_problem, rule_rows, rule_kinds, rule_lists, score_limit) }}
+    {{ training_panel(ui, access, training_offered, training_reason, training_message|default(""), training_limit, learning_note) }}
   {% endcall %}
   {% endif %}
   </div>

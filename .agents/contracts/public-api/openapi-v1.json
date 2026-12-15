@@ -2202,6 +2202,93 @@
         "title": "ExportDocument",
         "type": "object"
       },
+      "FilterRule": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "sender",
+              "domain",
+              "ip"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "list": {
+            "enum": [
+              "allow",
+              "block"
+            ],
+            "title": "List",
+            "type": "string"
+          },
+          "loaded": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whether Rspamd shows the symbol; null: not observable",
+            "title": "Loaded"
+          },
+          "score": {
+            "title": "Score",
+            "type": "number"
+          },
+          "symbol": {
+            "title": "Symbol",
+            "type": "string"
+          },
+          "value": {
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "list",
+          "kind",
+          "value",
+          "score",
+          "symbol",
+          "loaded"
+        ],
+        "title": "FilterRule",
+        "type": "object"
+      },
+      "FilterRuleList": {
+        "properties": {
+          "capability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapabilityStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/FilterRule"
+            },
+            "title": "Items",
+            "type": "array"
+          },
+          "simulated": {
+            "description": "True while the answer comes from the simulated adapter",
+            "title": "Simulated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "simulated",
+          "items"
+        ],
+        "title": "FilterRuleList",
+        "type": "object"
+      },
       "Finding": {
         "additionalProperties": false,
         "description": "One reason a Change_Set cannot be applied.",
@@ -4180,6 +4267,182 @@
         ],
         "title": "SettingType",
         "type": "string"
+      },
+      "SpamEntryBody": {
+        "additionalProperties": false,
+        "properties": {
+          "kind": {
+            "enum": [
+              "sender",
+              "domain",
+              "ip"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 320,
+            "minLength": 1,
+            "title": "Value",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "title": "SpamEntryBody",
+        "type": "object"
+      },
+      "SpamListBody": {
+        "additionalProperties": false,
+        "properties": {
+          "entries": {
+            "items": {
+              "$ref": "#/components/schemas/SpamEntryBody"
+            },
+            "maxItems": 1000,
+            "title": "Entries",
+            "type": "array"
+          },
+          "score": {
+            "maximum": 50.0,
+            "minimum": -50.0,
+            "title": "Score",
+            "type": "number"
+          }
+        },
+        "required": [
+          "score",
+          "entries"
+        ],
+        "title": "SpamListBody",
+        "type": "object"
+      },
+      "SpamRulesApplied": {
+        "properties": {
+          "applied": {
+            "description": "True only when Rspamd's configuration shows every expected symbol",
+            "title": "Applied",
+            "type": "boolean"
+          },
+          "capability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapabilityStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entries": {
+            "title": "Entries",
+            "type": "integer"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "reloaded": {
+            "title": "Reloaded",
+            "type": "boolean"
+          },
+          "simulated": {
+            "description": "True while the answer comes from the simulated adapter",
+            "title": "Simulated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "simulated",
+          "applied",
+          "reloaded",
+          "entries"
+        ],
+        "title": "SpamRulesApplied",
+        "type": "object"
+      },
+      "SpamRulesBody": {
+        "additionalProperties": false,
+        "description": "Full replacement of both lists; the score of a list applies to all of its entries.",
+        "properties": {
+          "allow": {
+            "$ref": "#/components/schemas/SpamListBody"
+          },
+          "block": {
+            "$ref": "#/components/schemas/SpamListBody"
+          }
+        },
+        "required": [
+          "allow",
+          "block"
+        ],
+        "title": "SpamRulesBody",
+        "type": "object"
+      },
+      "SpamRulesResponse": {
+        "properties": {
+          "allow": {
+            "$ref": "#/components/schemas/SpamListBody"
+          },
+          "block": {
+            "$ref": "#/components/schemas/SpamListBody"
+          },
+          "capability": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CapabilityStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expected_symbols": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Expected Symbols",
+            "type": "array"
+          },
+          "loaded_symbols": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Symbols Rspamd's configuration shows; null: not observable",
+            "title": "Loaded Symbols"
+          },
+          "simulated": {
+            "description": "True while the answer comes from the simulated adapter",
+            "title": "Simulated",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "simulated",
+          "allow",
+          "block",
+          "expected_symbols",
+          "loaded_symbols"
+        ],
+        "title": "SpamRulesResponse",
+        "type": "object"
       },
       "SpamStatisticsResponse": {
         "properties": {
@@ -9443,13 +9706,15 @@
     },
     "/api/v1/filter-rules": {
       "get": {
-        "description": "Not supported: no integration path for filter rules is proven.",
+        "description": "The entries of the allow and block lists with their scores; no Sieve or regular-expression rules exist.",
         "operationId": "filter_rules_api_v1_filter_rules_get",
         "responses": {
           "200": {
             "content": {
               "application/json": {
-                "schema": {}
+                "schema": {
+                  "$ref": "#/components/schemas/FilterRuleList"
+                }
               }
             },
             "description": "Successful Response"
@@ -9523,7 +9788,7 @@
             "api_key": []
           }
         ],
-        "summary": "Filter rules",
+        "summary": "Active filter rules",
         "tags": [
           "filter-rules"
         ]
@@ -11605,9 +11870,197 @@
         ]
       }
     },
+    "/api/v1/spam/rules": {
+      "get": {
+        "description": "Both lists with their scores and the symbols Rspamd's configuration shows for them.",
+        "operationId": "spam_rules_api_v1_spam_rules_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpamRulesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "unsupported: no proven integration path"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Allow and block lists",
+        "tags": [
+          "filter-rules"
+        ]
+      },
+      "put": {
+        "description": "Replace both lists at once (Administrator). Entries are validated first; `applied` is true only when\nRspamd's configuration shows the symbols, else the effect is unknown.",
+        "operationId": "replace_spam_rules_api_v1_spam_rules_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpamRulesBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpamRulesApplied"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not authenticated"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Permission, CSRF token or re-authentication missing"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict: duplicate address, stale base revision, busy"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "The request violates the schema or a validation rule"
+          },
+          "428": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "A required initial password change is pending"
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "unsupported: no proven integration path"
+          }
+        },
+        "security": [
+          {
+            "session": []
+          },
+          {
+            "api_key": []
+          }
+        ],
+        "summary": "Replace the allow and block lists",
+        "tags": [
+          "filter-rules"
+        ]
+      }
+    },
     "/api/v1/spam/training": {
       "post": {
-        "description": "Not supported while no training channel is proven: refused with 501 and without execution.",
+        "description": "Teach the global spam database one RFC 822 message (at most 1 MiB); 501 while the capability is unverified.",
         "operationId": "train_api_v1_spam_training_post",
         "requestBody": {
           "content": {
@@ -11620,12 +12073,7 @@
           "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {}
-              }
-            },
+          "204": {
             "description": "Successful Response"
           },
           "401": {
@@ -12357,11 +12805,11 @@
       "name": "rspamd"
     },
     {
-      "description": "Spam and ham training; not supported without a proven channel.",
+      "description": "Manual spam and ham training of one message; not supported until its capability is verified.",
       "name": "spam-learning"
     },
     {
-      "description": "Filter rules; not supported without a proven channel.",
+      "description": "Allow and block lists with scores and the active filter entries; not supported until verified.",
       "name": "filter-rules"
     },
     {

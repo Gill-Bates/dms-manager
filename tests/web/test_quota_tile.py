@@ -349,11 +349,11 @@ def test_the_mailbox_list_names_an_unavailable_quota_source_instead_of_unknown(w
     assert "not read for this list" not in cell
 
 
-def test_the_dashboard_quota_card_links_to_the_quota_section(world: ApiWorld) -> None:
+def test_the_dashboard_mailboxes_card_links_to_the_mailboxes_page_with_mailboxes_near_quota(world: ApiWorld) -> None:
     world.services.dashboard.use_quota_usage(FakeSource(_snapshot(*MIXED)))
     html = Browser(world).get("/ui/dashboard").text
     card = html[html.index('id="card-mailboxes"') :]
-    assert 'href="/ui/mailboxes#quota"' in card[: card.index("</article>")]
+    assert 'href="/ui/mailboxes"' in card[: card.index("</article>")]
 
 
 MAILBOXES_QUOTA_URL = "/ui/mailboxes/quota-usage"

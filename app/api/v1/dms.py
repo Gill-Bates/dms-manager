@@ -17,18 +17,23 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.adapters.contract import QueueReadingState
+from app.adapters.contract import ParameterError, QueueReadingState
 from app.api.v1.deps import ActorDep, ServicesDep, SimulatedDep, mark_simulated
 from app.api.v1.errors import ErrorBody
 from app.api.v1.models import (
     CapabilityList,
+    FilterRuleList,
     LogResponse,
     MailQueueResponse,
     ServiceList,
+    SpamRulesApplied,
+    SpamRulesBody,
+    SpamRulesResponse,
     SpamStatisticsResponse,
     TrainBody,
 )
 from app.services.dms_views import MAX_LOG_PAGE, NotSupportedError
+from app.services.spam_rules import normalize_rules, rule_rows
 
 router = APIRouter(dependencies=[Depends(mark_simulated)])
 NOT_SUPPORTED = {501: {"model": ErrorBody, "description": "unsupported: no proven integration path"}}
@@ -57,17 +62,51 @@ def spam_statistics(services: ServicesDep, actor: ActorDep, simulated: Simulated
 
 
 @router.post(
-    "/spam/training", tags=["spam-learning"], summary="Train a message as spam or ham", responses=NOT_SUPPORTED
+    "/spam/training",
+    tags=["spam-learning"],
+    summary="Train a message as spam or ham",
+    status_code=204,
+    responses=NOT_SUPPORTED,
 )
 def train(body: TrainBody, services: ServicesDep, actor: ActorDep) -> None:
-    """Not supported while no training channel is proven: refused with 501 and without execution."""
-    services.views.train(actor, body.message, body.verdict)
+    """Teach the global spam database one RFC 822 message (at most 1 MiB); 501 while the capability is unverified."""
+    services.spam_rules().train(actor, body.message, body.verdict)
 
 
-@router.get("/filter-rules", tags=["filter-rules"], summary="Filter rules", responses=NOT_SUPPORTED)
-def filter_rules(services: ServicesDep, actor: ActorDep) -> None:
-    """Not supported: no integration path for filter rules is proven."""
-    services.views.filter_rules(actor)
+@router.get("/spam/rules", tags=["filter-rules"], summary="Allow and block lists", responses=NOT_SUPPORTED)
+def spam_rules(services: ServicesDep, actor: ActorDep, simulated: SimulatedDep) -> SpamRulesResponse:
+    """Both lists with their scores and the symbols Rspamd's configuration shows for them."""
+    view = services.spam_rules().rules(actor)
+    reading = view.data
+    return SpamRulesResponse(
+        simulated=simulated,
+        capability=view.status,
+        allow=reading.allow.model_dump(),
+        block=reading.block.model_dump(),
+        expected_symbols=reading.expected_symbols,
+        loaded_symbols=reading.loaded_symbols,
+    )
+
+
+@router.put("/spam/rules", tags=["filter-rules"], summary="Replace the allow and block lists", responses=NOT_SUPPORTED)
+def replace_spam_rules(
+    body: SpamRulesBody, services: ServicesDep, actor: ActorDep, simulated: SimulatedDep
+) -> SpamRulesApplied:
+    """Replace both lists at once (Administrator). Entries are validated first; `applied` is true only when
+    Rspamd's configuration shows the symbols, else the effect is unknown."""
+    try:
+        rules = normalize_rules(body.model_dump())
+    except ValueError as error:
+        raise ParameterError("set-spam-rules", "entries", str(error)) from error
+    view = services.spam_rules().replace(actor, rules)
+    return SpamRulesApplied(simulated=simulated, capability=view.status, **view.data.model_dump())
+
+
+@router.get("/filter-rules", tags=["filter-rules"], summary="Active filter rules", responses=NOT_SUPPORTED)
+def filter_rules(services: ServicesDep, actor: ActorDep, simulated: SimulatedDep) -> FilterRuleList:
+    """The entries of the allow and block lists with their scores; no Sieve or regular-expression rules exist."""
+    view = services.views.filter_rules(actor)
+    return FilterRuleList(simulated=simulated, capability=view.status, items=rule_rows(view.data))
 
 
 @router.get(

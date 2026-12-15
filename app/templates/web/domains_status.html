@@ -1,0 +1,21 @@
+{% import "components/ui.html" as ui %}
+{% import "web/domains_dns_macros.html" as shared %}
+{#- The status section of the domain page: the overview row of this domain from the shared cache and the TLS assessment; an unread state is Unknown, never Correct. -#}
+{% set ov = status_overview %}
+<div id="status-panel" data-status-state="{{ ov.overall if ov else 'none' }}"{% if ov %}{{ shared.polling("/ui/domains/status-state", ov.domain, status_wait, ov.overall) }}{% endif %}>
+{% if not connection.connected %}
+  {{ ui.connection_notice_block("status-connection-notice", connection, request) }}
+{% else %}
+  <section class="panel" aria-labelledby="status-title">
+    <h2 id="status-title">Status</h2>
+    <div data-status-result role="status"><p>{{ ui.status_badge(ov.overall) }} <span>Overall state of this domain.</span></p></div>
+    <dl class="key-value">
+      {% for label, key in ov.rows %}
+      <dt>{{ label }}</dt><dd data-status-row="{{ label|lower }}">{{ ui.status_badge(key) }}</dd>
+      {% endfor %}
+      <dt>Last DNS check</dt><dd data-status-checked>{% if ov.checked %}{{ ov.checked|e }}{% else %}Not checked yet{% endif %}</dd>
+    </dl>
+    {{ shared.recheck_form("/ui/domains/status-recheck", "Check status again", "status-recheck", ov.domain) }}
+  </section>
+{% endif %}
+</div>

@@ -1657,6 +1657,7 @@ def test_a_domain_removal_without_its_objects_in_the_change_set_is_still_refused
 
 
 _TAB_PATHS = {
+    "status": "/ui/domains/status-state?domain=example.org",
     "dkim": "/ui/domains/dkim-state?domain=example.org",
     "spf": "/ui/domains/spf-state?domain=example.org",
     "dmarc": "/ui/domains/dmarc-state?domain=example.org",
@@ -1733,6 +1734,7 @@ def test_the_domain_checks_and_the_key_generator_refuse_without_a_connection(
     browser = Browser(dkim_world)
     for path, fields in (
         ("/ui/domains/dkim-generate", {"domain": "example.org", "selector": "mail"}),
+        ("/ui/domains/status-recheck", {"domain": "example.org"}),
         ("/ui/domains/dkim-recheck", {"domain": "example.org"}),
         ("/ui/domains/spf-recheck", {"domain": "example.org"}),
         ("/ui/domains/dmarc-recheck", {"domain": "example.org"}),
@@ -1973,3 +1975,57 @@ def test_the_edit_page_holds_dkim_spf_and_dmarc_in_that_order(dkim_world: ApiWor
     page = Browser(dkim_world).get("/ui/domains/example.org").text
     _in_order(page, 'id="dkim-panel"', 'id="spf-panel"', 'id="dmarc-panel"')
     assert 'role="tablist"' not in page
+
+
+def test_the_edit_page_renders_four_panels_in_the_order_status_dkim_spf_dmarc(dkim_world: ApiWorld) -> None:
+    page = Browser(dkim_world).get("/ui/domains/example.org").text
+    order = ('id="status-panel"', 'id="dkim-panel"', 'id="spf-panel"', 'id="dmarc-panel"')
+    _in_order(page, *order)
+    assert page.count('class="panel"') == len(order)
+
+
+def test_the_status_panel_shows_unknown_for_an_unread_state_and_never_correct_without_a_reading(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
+    page = html.unescape(Browser(dkim_world).get("/ui/domains/example.org").text)
+    panel = page.split('id="status-panel"', 1)[1].split('id="dkim-panel"', 1)[0]
+    assert 'data-status-state="unknown"' in panel
+    assert panel.count("ui-status-neutral") > panel.count("data-status-row") - 1
+    assert "Correct" not in panel
+    assert "Not checked yet" in panel
+    assert 'hx-post="/ui/domains/status-recheck"' in panel
+
+
+def test_the_status_panel_reports_the_cached_readings_and_the_age_of_the_check(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cache = DnsStatusCache()
+    monkeypatch.setattr(domains, "DNS_CACHE", cache)
+    cache.store(
+        DnsReport("example.org", (DnsCheckItem("DMARC", "_dmarc.example.org", CheckStatus.MISSING, None, None),))
+    )
+    panel = html.unescape(Browser(dkim_world).get("/ui/domains/status-state?domain=example.org").text)
+    assert 'data-status-state="mismatch"' in panel
+    row = panel.split('data-status-row="dmarc"', 1)[1].split("</dd>", 1)[0]
+    assert "ui-status-danger" in row
+    assert "Missing" in row
+    assert "less than a minute ago" in panel
+
+
+def test_the_status_panel_polls_with_a_limit_while_the_lookup_is_pending(
+    dkim_world: ApiWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Refresher:
+        def request(self, _domain: str, _check: object) -> bool:
+            return True
+
+    monkeypatch.setattr(domains, "DNS_CACHE", DnsStatusCache())
+    monkeypatch.setattr(domains, "DNS_REFRESHER", Refresher())
+    _as_connected_real_adapter(monkeypatch, dkim_world.adapter)
+    browser = Browser(dkim_world)
+    page = browser.get("/ui/domains/example.org").text
+    assert 'hx-get="/ui/domains/status-state?domain=example.org&amp;wait=1"' in page
+    last = browser.get(f"/ui/domains/status-state?domain=example.org&wait={domains.MAX_LOOKUP_WAIT}")
+    assert 'data-status-state="unknown"' in last.text
+    assert "hx-get" not in last.text.split('id="status-panel"', 1)[1].split(">", 1)[0]

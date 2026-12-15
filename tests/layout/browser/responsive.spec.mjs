@@ -557,7 +557,7 @@ test("the services table breaks no word and keeps the Default line of an opened 
 	await page.goto("/ui/system?tab=services");
 	const table = page.locator("main .ui-table");
 	await expect(table.locator("tbody tr").first()).toBeVisible();
-	await expect(table.locator("thead th")).toHaveText(["Service", "Running", "Last check", "Details"]);
+	await expect(table.locator("thead th")).toHaveText(["Service", "Running", "Last check", "Details", "Switch"]);
 	const summaries = table.locator("tbody details > summary");
 	const count = await summaries.count();
 	expect(count).toBeGreaterThan(0);

@@ -532,12 +532,126 @@ def test_antispam_lists_unsupported_functions_with_reason(world: ApiWorld) -> No
     panel = rules.group(0)
     assert panel.count("unsupported-panel") == EXPECTED_UNSUPPORTED_RULE_PANELS
     assert 'aria-label="Allow lists, block lists and scores"' in panel
-    assert 'aria-label="Filter rules"' in panel
-    assert "Not supported by the current DMS Manager adapter." in panel
+    assert 'aria-label="Manual training"' in panel
+    assert "Manual training is not supported until it is verified" in panel
     assert "Capability spam_rules is unavailable" in panel
     assert panel.count("ui-status-neutral") == EXPECTED_UNSUPPORTED_RULE_PANELS
     assert "Not supported" in panel
     assert "unsupported-panel" not in page.replace(panel, "")
+
+
+def _verified_spam_world(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    for capability in (Capability.SPAM_RULES, Capability.SPAM_TRAINING):
+        world.adapter.set_capability(capability, Availability.AVAILABLE)
+    world.refresh()
+
+
+def _toast(answer: Any) -> str:
+    return json.loads(answer.headers["HX-Trigger"])["dms-toast"]["text"]
+
+
+def test_the_lists_are_edited_through_the_application_and_shown_with_their_loaded_state(world: ApiWorld) -> None:
+    _verified_spam_world(world)
+    browser = Browser(world)
+    added = browser.post("/ui/antispam/rules/add", list="block", kind="sender", value=" Spammer@Bad.Test ")
+    assert added.status_code == HTTPStatus.OK
+    assert "Added spammer@bad.test to the block list." in _toast(added)
+    added = browser.post("/ui/antispam/rules/add", list="allow", kind="ip", value="192.0.2.0/24")
+    assert added.status_code == HTTPStatus.OK
+    table = re.search(
+        r'<table class="ui-table" id="antispam-rules-table">.*?</table>', browser.get("/ui/antispam").text, re.DOTALL
+    )
+    assert table is not None
+    assert "spammer@bad.test" in table.group(0)
+    assert "192.0.2.0/24" in table.group(0)
+    assert "<td>Yes</td>" in table.group(0)
+    removed = browser.post("/ui/antispam/rules/remove", remove="block|sender|spammer@bad.test")
+    assert removed.status_code == HTTPStatus.OK
+    assert "spammer@bad.test" not in browser.get("/ui/antispam").text
+    scored = browser.post("/ui/antispam/rules/scores", allow_score="-20", block_score="12.5")
+    assert scored.status_code == HTTPStatus.OK
+    assert (world.adapter.state.spam_rules["allow"].score, world.adapter.state.spam_rules["block"].score) == (
+        -20.0,
+        12.5,
+    )
+
+
+@pytest.mark.parametrize(
+    ("action", "fields"),
+    [
+        ("add", {"list": "allow", "kind": "ip", "value": "192.0.2.5/24"}),
+        ("add", {"list": "other", "kind": "sender", "value": "a@b.test"}),
+        ("remove", {}),
+        ("scores", {"allow_score": "-99", "block_score": "1"}),
+        ("scores", {"allow_score": "x", "block_score": "1"}),
+    ],
+)
+def test_a_refused_list_form_names_the_reason_and_changes_nothing(
+    world: ApiWorld, action: str, fields: dict[str, str]
+) -> None:
+    _verified_spam_world(world)
+    executed = list(world.adapter.executed)
+    answer = Browser(world).post(f"/ui/antispam/rules/{action}", **fields)
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert 'class="ui-notification ui-notification-error"' in answer.text
+    assert [name for name in world.adapter.executed[len(executed) :] if name == "set-spam-rules"] == []
+
+
+def test_only_an_administrator_gets_the_list_forms_and_an_operator_is_refused(world: ApiWorld) -> None:
+    _verified_spam_world(world)
+    operator = Browser(world, "operator")
+    page = operator.get("/ui/antispam").text
+    assert 'id="antispam-rules-table"' in page
+    assert "antispam-rules-add" not in page
+    refused = operator.post("/ui/antispam/rules/add", list="allow", kind="domain", value="x.test")
+    assert refused.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "not authorized" in _toast(refused).lower() or "permission" in _toast(refused).lower()
+
+
+def test_training_is_offered_only_when_verified_and_never_echoes_the_message(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    page = Browser(world).get("/ui/antispam").text
+    assert 'id="antispam-training"' not in page
+    assert 'aria-label="Manual training"' in page
+    _verified_spam_world(world)
+    operator = Browser(world, "operator")
+    assert 'id="antispam-training"' in operator.get("/ui/antispam").text
+    answer = operator.post("/ui/antispam/training", message="From: secret@example.org\n\nsecret-body", verdict="ham")
+    assert answer.status_code == HTTPStatus.OK
+    assert "learned as ham" in _toast(answer)
+    assert world.adapter.state.trained["ham"] == 1
+    assert "secret-body" not in answer.text
+    assert "secret" not in Browser(world).get("/ui/changes").text
+
+
+@pytest.mark.parametrize(
+    ("fields", "reason"),
+    [
+        ({"message": "  ", "verdict": "spam"}, "Paste one complete message"),
+        ({"message": "Subject: x", "verdict": "maybe"}, "Choose spam or ham"),
+        ({"message": "x" * 262145, "verdict": "spam"}, "larger than 256 KiB"),
+    ],
+)
+def test_a_refused_training_keeps_the_message_and_trains_nothing(
+    world: ApiWorld, fields: dict[str, str], reason: str
+) -> None:
+    _verified_spam_world(world)
+    answer = Browser(world).post("/ui/antispam/training", **fields)
+    assert answer.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert reason in answer.text
+    assert world.adapter.state.trained == {"spam": 0, "ham": 0}
+
+
+def test_an_unverified_list_or_training_change_is_refused_without_execution(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    executed = list(world.adapter.executed)
+    browser = Browser(world)
+    lists = browser.post("/ui/antispam/rules/add", list="allow", kind="domain", value="x.test")
+    training = browser.post("/ui/antispam/training", message="Subject: x", verdict="spam")
+    assert lists.status_code == training.status_code == HTTPStatus.UNPROCESSABLE_ENTITY
+    assert "set-spam-rules" not in world.adapter.executed[len(executed) :]
+    assert "train-spam" not in world.adapter.executed[len(executed) :]
 
 
 def test_antispam_rules_tab_is_absent_when_rspamd_is_disabled(world: ApiWorld) -> None:
@@ -545,7 +659,7 @@ def test_antispam_rules_tab_is_absent_when_rspamd_is_disabled(world: ApiWorld) -
     world.refresh()
     page = Browser(world).get("/ui/antispam").text
     assert "antispam-rules" not in page
-    assert 'aria-label="Filter rules"' not in page
+    assert 'aria-label="Manual training"' not in page
 
 
 def test_antispam_setting_is_staged_with_the_learning_warning(world: ApiWorld) -> None:

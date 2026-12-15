@@ -682,6 +682,10 @@
 .tile-grid > .panel > .ui-card-header {
   align-items: center;
 }
+/* The header switch sits in the title row; the field's block margin would add a spacer row above and below it. */
+.tile-grid > .panel > .ui-card-header > .ui-field {
+  margin-block: 0;
+}
 
 @media (width > 48rem) {
   .tile-grid {
