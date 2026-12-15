@@ -574,7 +574,7 @@ def test_training_stages_the_message_and_teaches_it_once(spam: SpamRig) -> None:
 
 def test_concurrent_trainings_learn_each_message_with_its_own_verdict(spam: SpamRig) -> None:
     first_learning, second_may_stage = threading.Event(), threading.Event()
-    original = spam._learn
+    original = spam.world.executor.learn
 
     def slow_learn(verdict: str, data: bytes) -> bool:
         first_learning.set()
