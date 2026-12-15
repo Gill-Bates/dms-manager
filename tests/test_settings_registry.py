@@ -68,6 +68,9 @@ def test_stage_three_settings_are_start_settings_with_the_dms_defaults() -> None
         "smtp.postscreen.action": "enforce",
         "spam.move_to_junk.enabled": True,
         "spam.check_authenticated.enabled": False,
+        "spam.hfilter.enabled": True,
+        "spam.hfilter.hostname_unknown_score": 6,
+        "spam.mark_as_read.enabled": False,
     }
     for key, default in expected.items():
         definition, _ = REGISTRY.lookup(key)
@@ -242,6 +245,22 @@ def test_valid_alias_targets_are_accepted() -> None:
         "y.z+t@mail.example.org",
     ]
     assert REGISTRY.validate("alias.a@example.org.targets", []) == []
+
+
+def test_the_host_name_filter_score_is_bounded_and_acts_only_with_the_filter_on() -> None:
+    key = "spam.hfilter.hostname_unknown_score"
+    for value in (0, 6, 20):
+        assert REGISTRY.validate(key, value) == value
+    for value in (-1, 21, 6.5, "6", True, None):
+        with pytest.raises(SettingValueError):
+            REGISTRY.validate(key, value)
+    off = REGISTRY.check_dependencies({key: 10, "spam.hfilter.enabled": False, "services.rspamd.enabled": True})
+    assert [(v.key, v.requires_key) for v in off] == [(key, "spam.hfilter.enabled")]
+    assert REGISTRY.check_dependencies({key: 6, "spam.hfilter.enabled": False, "services.rspamd.enabled": True}) == []
+    assert REGISTRY.check_dependencies({key: 10, "spam.hfilter.enabled": True, "services.rspamd.enabled": True}) == []
+    no_rspamd = REGISTRY.check_dependencies({"spam.hfilter.enabled": True, "services.rspamd.enabled": False})
+    assert [v.requires_key for v in no_rspamd] == ["services.rspamd.enabled"]
+    assert REGISTRY.check_dependencies({"spam.mark_as_read.enabled": True, "services.rspamd.enabled": False}) == []
 
 
 def test_regex_alias_targets_may_use_back_references_but_plain_aliases_may_not() -> None:

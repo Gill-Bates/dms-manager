@@ -95,6 +95,15 @@ learning is off by default, because the mail server learns into one database sha
 functions of Rspamd: the change is refused while the Rspamd service is disabled. Neither can be read back from the
 running mail server, so an applied change stays [Unknown](#adoption-states).
 
+### Host name check, its score and marking spam as read
+
+These three are edited on *Anti-Spam → Filtering* and are not listed on this page. `spam.hfilter.enabled` (default on)
+makes Rspamd add score to mail from servers whose host name cannot be resolved; `spam.hfilter.hostname_unknown_score`
+sets that score as a whole number from 0 to 20 (default 6; negative values are not accepted). `spam.mark_as_read.enabled`
+(default off) delivers mail flagged as spam already marked as read. Applying any of them restarts Rspamd, as for the
+other Rspamd settings. They count as effective only when the executor reads the configuration file or the compiled Sieve
+script back with the service running; that is a configuration reading, not a scored or filed message.
+
 ## What the page shows
 
 Each setting shows its states separately. Nothing is derived from another state.

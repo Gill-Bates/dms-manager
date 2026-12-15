@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from http import HTTPStatus
 from typing import Any
 
@@ -21,6 +22,7 @@ from app.middleware.route_limit import RATE_LIMIT_HEAVY, rate_limit
 from app.schemas.capabilities import Capability
 from app.services.spam_rules import KINDS, LISTS, SCORE_LIMIT, normalize_entry, normalize_rules, rule_rows
 from app.services.start_adoption import StateKind
+from app.settings.registry import KEY_HFILTER, KEY_HFILTER_SCORE, KEY_MARK_SPAM_AS_READ, SettingType
 from app.web.setting_labels import ANTISPAM_SETTINGS, POSTSCREEN_SETTINGS
 from app.web.settings_area import AreaTile, parse_switch, stage_area
 from app.web.support import (
@@ -43,12 +45,28 @@ router = APIRouter()
 BODY = "web/antispam_body.html"
 RSPAMD = "rspamd"
 AREAS = {
-    "filtering": ("spam.greylisting.enabled", "spam.move_to_junk.enabled", "spam.check_authenticated.enabled"),
+    "filtering": (
+        "spam.greylisting.enabled",
+        KEY_HFILTER,
+        KEY_HFILTER_SCORE,
+        "spam.move_to_junk.enabled",
+        KEY_MARK_SPAM_AS_READ,
+        "spam.check_authenticated.enabled",
+    ),
     "learning": ("spam.learning.auto.enabled",),
     "postscreen": ("smtp.dnsbl.enabled", "smtp.postscreen.action"),
 }
 # These keys are start settings: the shown value is the written one, else the DMS default.
-START_VALUED = frozenset({*AREAS["postscreen"], "spam.move_to_junk.enabled", "spam.check_authenticated.enabled"})
+START_VALUED = frozenset(
+    {
+        *AREAS["postscreen"],
+        "spam.move_to_junk.enabled",
+        "spam.check_authenticated.enabled",
+        KEY_HFILTER,
+        KEY_HFILTER_SCORE,
+        KEY_MARK_SPAM_AS_READ,
+    }
+)
 # The pre-screen runs in Postfix: its controls do not depend on Rspamd.
 RSPAMD_FREE = frozenset(AREAS["postscreen"])
 # The urlencoded form body of the training page stays below the default body limit (3 bytes per escaped byte).
@@ -60,18 +78,22 @@ PAGE_STYLES = ("/static/css/tiles.css",)
 PAGE_SCRIPTS = ("/static/vendor/chartjs/chart.umd.js", "/static/js/dashboard-charts.js")
 
 
-def _rspamd_read(ctx: Ctx) -> tuple[str, bool]:
-    """The Rspamd state and whether it is unknown only because the first service check is still running."""
+def _service_read(ctx: Ctx, service: str) -> tuple[str, bool]:
+    """The state of one service and whether it is unknown only because the first service check is still running."""
     if not ctx.services.dms_connection().connected:
         return "unknown", False
     services, _ = read_view(lambda: ctx.services.views.service_status(ctx.actor))
     if services is None:
         return "unknown", False
-    item = next((item for item in services.data if item.service == RSPAMD), None)
+    item = next((item for item in services.data if item.service == service), None)
     if item is None:
         return "unknown", False
     pending = item.observation is ServiceObservation.UNAVAILABLE and ctx.services.dashboard.service_status_pending()
     return item.state, pending
+
+
+def _rspamd_read(ctx: Ctx) -> tuple[str, bool]:
+    return _service_read(ctx, RSPAMD)
 
 
 def _rspamd_state(ctx: Ctx) -> str:
@@ -94,6 +116,25 @@ def _start_values(ctx: Ctx, connected: bool) -> dict[str, Any]:
     return values
 
 
+def _selected(tile: dict[str, Any]) -> object:
+    return tile["staged"] if tile["staged"] is not None else tile["approved"]
+
+
+def _apply_filter_notes(ctx: Ctx, tiles: list[dict[str, Any]]) -> None:
+    """The score is locked while the host name check is off; both greylistings on get a plain hint (DMS discourages it)."""
+    by_key = {tile["key"]: tile for tile in tiles}
+    score = by_key[KEY_HFILTER_SCORE]
+    score["locked"] = _selected(by_key[KEY_HFILTER]) is not True
+    if score["locked"]:
+        score["note"] = "Turn on the host name check to change the score."
+    greylisting = by_key["spam.greylisting.enabled"]
+    if _selected(greylisting) is True and _service_read(ctx, "postgrey")[0] == "active":
+        greylisting["note"] = (
+            "Postgrey greylisting is on as well. The mail server allows both, but mail from unknown senders is then "
+            "delayed twice. Use one of them."
+        )
+
+
 def _tiles(ctx: Ctx, state: str) -> list[dict[str, Any]]:
     staged = open_items(ctx)
     connected = ctx.services.dms_connection().connected
@@ -103,7 +144,8 @@ def _tiles(ctx: Ctx, state: str) -> list[dict[str, Any]]:
     for key, label, hint in (*ANTISPAM_SETTINGS, *POSTSCREEN_SETTINGS):
         states = ctx.services.staging.setting_states(ctx.actor, key) if ctx.access.view else []
         item = staged.get(key)
-        options = ctx.services.staging.registry.lookup(key)[0].allowed_values
+        definition = ctx.services.staging.registry.lookup(key)[0]
+        options = definition.allowed_values
         approved = (
             start_values[key]
             if key in START_VALUED
@@ -118,10 +160,16 @@ def _tiles(ctx: Ctx, state: str) -> list[dict[str, Any]]:
                 "staged": None if item is None else item.new_value,
                 "availability": availability.get(key),
                 "editable": key in RSPAMD_FREE or state != "inactive",
+                "kind": "choice" if options else ("number" if definition.type is SettingType.INTEGER else "switch"),
+                "minimum": definition.minimum,
+                "maximum": definition.maximum,
+                "locked": False,
+                "note": "",
                 "options": options,
                 "option_pairs": [(value, value) for value in options or []],
             }
         )
+    _apply_filter_notes(ctx, settings)
     for tile in settings:
         status = tile["availability"]
         tile["blocked"] = status is not None and status.status.value == "unsupported"
@@ -186,7 +234,8 @@ def show(ctx: Ctx) -> HTMLResponse:
 @router.post("/antispam/settings")
 def stage_setting(ctx: Ctx, values: FormValues) -> HTMLResponse:
     key = first(values, "key")
-    allowed = {item[0] for item in ANTISPAM_SETTINGS}
+    definitions = ctx.services.staging.registry
+    allowed = {item[0] for item in ANTISPAM_SETTINGS if definitions.lookup(item[0])[0].type is SettingType.BOOLEAN}
     value = first(values, "value")
 
     def work() -> str:
@@ -208,6 +257,21 @@ def _parse_choice(raw: str, options: list[str]) -> str:
     return raw
 
 
+def _parse_number(raw: str, minimum: int, maximum: int) -> int:
+    if not (raw.isascii() and raw.isdigit()) or not minimum <= int(raw) <= maximum:
+        message = f"The value must be a whole number from {minimum} to {maximum}."
+        raise ValueError(message)
+    return int(raw)
+
+
+def _tile_parser(tile: dict[str, Any]) -> Callable[[str], object]:
+    if tile["kind"] == "choice":
+        return lambda raw, options=tile["options"]: _parse_choice(raw, options)
+    if tile["kind"] == "number":
+        return lambda raw, low=tile["minimum"], high=tile["maximum"]: _parse_number(raw, low, high)
+    return parse_switch
+
+
 def _area_tiles(ctx: Ctx, area: str) -> list[AreaTile]:
     keys = AREAS[area]
     tiles = []
@@ -215,15 +279,14 @@ def _area_tiles(ctx: Ctx, area: str) -> list[AreaTile]:
         key = tile["key"]
         if key not in keys:
             continue
-        selected = tile["staged"] if tile["staged"] is not None else tile["approved"]
-        options = tile["options"]
+        selected = _selected(tile)
         tiles.append(
             AreaTile(
                 key=key,
                 label=tile["label"],
-                current=selected if options else selected is True,
-                stageable=tile["editable"] and not tile["blocked"],
-                parse=(lambda raw, options=options: _parse_choice(raw, options)) if options else parse_switch,
+                current=selected if tile["kind"] != "switch" else selected is True,
+                stageable=tile["editable"] and not tile["blocked"] and not tile["locked"],
+                parse=_tile_parser(tile),
             )
         )
     return tiles

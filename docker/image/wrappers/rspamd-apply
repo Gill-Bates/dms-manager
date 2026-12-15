@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Purpose: converge Rspamd greylisting, auto learning, check_authenticated and move-to-Junk to the active value files.
+# Purpose: converge Rspamd greylisting, learning, check_authenticated, the host name filter, move-to-Junk and mark-as-read.
 # Input: no arguments, root only. Output: log lines on stderr; exit 0 only when every step and the service state succeeded.
 
 DMS_WRAPPER="rspamd wrapper"
@@ -11,8 +11,9 @@ SIEVE_CONF=/etc/dovecot/conf.d/90-sieve.conf
 IMAP_CONF=/etc/dovecot/conf.d/20-imap.conf
 GREYLIST_CONF=/etc/rspamd/local.d/greylist.conf
 SETTINGS_CONF=/etc/rspamd/local.d/settings.conf
+HFILTER_CONF=/etc/rspamd/local.d/hfilter_group.conf
 
-# Drops the top-level blocks that DMS appends for learning and move-to-Junk, and the comment line of the latter.
+# Drops the top-level blocks that DMS appends for learning, mark-as-read and move-to-Junk, and the comment line.
 # shellcheck disable=SC2016
 SIEVE_BLOCK_FILTER='
 function flush_held() { printf "%s", held; held = "" }
@@ -20,7 +21,7 @@ inblock {
   block = block $0 "\n"
   if ($0 ~ /^}/) {
     inblock = 0
-    if (block ~ /sieve_script (learn_spam|learn_ham|spam_to_junk) \{/) { held = "" } else { flush_held(); printf "%s", block }
+    if (block ~ /sieve_script (learn_spam|learn_ham|spam_mark_as_read|spam_to_junk) \{/) { held = "" } else { flush_held(); printf "%s", block }
     block = ""
   }
   next
@@ -36,6 +37,16 @@ END { if (inblock) { flush_held(); printf "%s", block } }
 source "${BASH_SOURCE[0]%/*}/dms-common.sh" || exit 1
 dms_source /usr/local/bin/setup.d/security/misc.sh
 dms_source /usr/local/bin/setup.d/security/rspamd.sh
+
+# The values reach sed and root-run DMS code, so the executor's validation is repeated here.
+function rspamd_validate() {
+  [[ ${MARK_SPAM_AS_READ:-} =~ ^[01]$ ]] || dms_fail "MARK_SPAM_AS_READ must be 0 or 1" 2
+  if [[ ${ENABLE_RSPAMD} -eq 1 ]]; then
+    [[ ${RSPAMD_HFILTER:-} =~ ^[01]$ ]] || dms_fail "RSPAMD_HFILTER must be 0 or 1" 2
+    [[ ${RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE:-} =~ ^([0-9]|1[0-9]|20)$ ]] \
+      || dms_fail "RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE must be a whole number from 0 to 20" 2
+  fi
+}
 
 # DMS edits these files in place, so the image copy is the only way back to the neutral state (ADR-005 HD3).
 function rspamd_restore_file() {
@@ -60,21 +71,25 @@ function rspamd_neutralise() {
   RESULT=$(awk "${SIEVE_BLOCK_FILTER}" "${SIEVE_CONF}") || dms_fail "cannot filter ${SIEVE_CONF}"
   printf '%s\n' "${RESULT}" >"${SIEVE_CONF}"
   sed -i -E "s|^( *imap_sieve =).*|\1 $(rspamd_pristine_imap_sieve)|" "${IMAP_CONF}"
-  rm -f "${SIEVE_PIPE_DIR}"/learn-{spam,ham}.{sieve,svbin} "${SIEVE_AFTER_DIR}"/70-spam_to_junk.{sieve,svbin}
+  rm -f "${SIEVE_PIPE_DIR}"/learn-{spam,ham}.{sieve,svbin} "${SIEVE_AFTER_DIR}"/{60-spam_mark_as_read,70-spam_to_junk}.{sieve,svbin}
   [[ ! -L ${SIEVE_PIPE_DIR}/rspamc ]] || rm -f "${SIEVE_PIPE_DIR}/rspamc"
   if [[ ${ENABLE_RSPAMD} -eq 1 ]]; then
     rspamd_restore_file "${GREYLIST_CONF}"
     rspamd_restore_file "${SETTINGS_CONF}"
+    rspamd_restore_file "${HFILTER_CONF}"
   fi
 }
 
 function rspamd_apply_values() {
+  # Same order as DMS registers them: mark-as-read first, so its block precedes the move-to-Junk block.
+  _setup_spam_mark_as_read || dms_fail "_setup_spam_mark_as_read failed"
   _setup_spam_to_junk || dms_fail "_setup_spam_to_junk failed"
   if [[ ${ENABLE_RSPAMD} -eq 1 ]]; then
     _rspamd_get_envs
     __rspamd__setup_learning || dms_fail "__rspamd__setup_learning failed"
     __rspamd__setup_greylisting || dms_fail "__rspamd__setup_greylisting failed"
     __rspamd__setup_check_authenticated || dms_fail "__rspamd__setup_check_authenticated failed"
+    __rspamd__setup_hfilter_group || dms_fail "__rspamd__setup_hfilter_group failed"
   fi
   # Same two lines as `_setup_post`: a `.svbin` must be newer than its `.sieve` source.
   find /usr/lib/dovecot/ -iname '*.sieve' -exec touch -d '2 seconds ago' {} +
@@ -84,6 +99,7 @@ function rspamd_apply_values() {
 function main() {
   [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
   dms_load
+  rspamd_validate
   # Before the first DMS start its own setup carries the values; calling the setup functions now would apply them twice.
   [[ -e /CONTAINER_START ]] || { echo "${DMS_WRAPPER}: DMS has not started yet, the first start applies the values" >&2; return 0; }
   rspamd_neutralise

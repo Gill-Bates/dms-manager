@@ -252,7 +252,19 @@
       "covers": null,
       "observation": "none"
     },
+    "spam.hfilter.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "spam.hfilter.hostname_unknown_score": {
+      "covers": null,
+      "observation": "none"
+    },
     "spam.learning.auto.enabled": {
+      "covers": null,
+      "observation": "none"
+    },
+    "spam.mark_as_read.enabled": {
       "covers": null,
       "observation": "none"
     },

@@ -222,7 +222,15 @@ SRS_WRAPPER = "srs-apply"
 REPORTS_WRAPPER = "reports-apply"
 CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
     RSPAMD_WRAPPER: (
-        {"RSPAMD_GREYLISTING": "0", "RSPAMD_LEARN": "0", "MOVE_SPAM_TO_JUNK": "1", "RSPAMD_CHECK_AUTHENTICATED": "0"},
+        {
+            "RSPAMD_GREYLISTING": "0",
+            "RSPAMD_LEARN": "0",
+            "MOVE_SPAM_TO_JUNK": "1",
+            "RSPAMD_CHECK_AUTHENTICATED": "0",
+            "RSPAMD_HFILTER": "1",
+            "RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE": "6",
+            "MARK_SPAM_AS_READ": "0",
+        },
         "rspamd",
     ),
     POSTFIX_WRAPPER: (
@@ -268,12 +276,15 @@ WRAPPER_PROGRAM = {
     **{name: program for name, (_, program) in CONVERGENT.items()},
 }
 RSPAMD_GREYLIST_CONF = "/etc/rspamd/local.d/greylist.conf"
+RSPAMD_HFILTER_CONF = "/etc/rspamd/local.d/hfilter_group.conf"
 RSPAMD_SIEVE_CONF = "/etc/dovecot/conf.d/90-sieve.conf"
 RSPAMD_IMAP_CONF = "/etc/dovecot/conf.d/20-imap.conf"
 RSPAMD_SIEVE_PIPE = "/usr/lib/dovecot/sieve-pipe"
 RSPAMD_SIEVE_AFTER = "/usr/lib/dovecot/sieve-global/after"
 RSPAMD_CONFIGDUMP_TIMEOUT = 30
 _CONFIGDUMP_ENABLED = re.compile(r"^\s*enabled\s*=\s*(true|false)\s*;?\s*$", re.MULTILINE)
+_HFILTER_SCORE = re.compile(r"^\s*score\s*=\s*([0-9]{1,2})\s*;", re.MULTILINE)
+_HFILTER_SCORE_MAX = 20
 _AUTHENTICATED_SETTING = re.compile(r'^\s*"?authenticated"?\s*[=:]?\s*\{', re.MULTILINE)
 POSTFIX_QUOTA_CONF = "/etc/dovecot/conf.d/90-quota.conf"
 # Read-only `postconf -h` list of the Postfix observation; the answer has one line per name, in this order.
@@ -438,6 +449,7 @@ EXPECTED_CHANGES = {
         "/etc/dms-settings",
         "/root/.bashrc",
         RSPAMD_GREYLIST_CONF,
+        RSPAMD_HFILTER_CONF,
         "/etc/rspamd/local.d/settings.conf",
         RSPAMD_SIEVE_CONF,
         RSPAMD_IMAP_CONF,
@@ -1141,13 +1153,20 @@ class Executor:
 
         imap_sieve = None if imap is None else re.search(r"^\s*imap_sieve\s*=\s*(yes|no)\s*$", imap, re.MULTILINE)
         junk = file_state(f"{RSPAMD_SIEVE_AFTER}/70-spam_to_junk.svbin")
+        mark_read = file_state(f"{RSPAMD_SIEVE_AFTER}/60-spam_mark_as_read.svbin")
         checks: dict[str, dict[str, tuple[bool | None, bool | None]]] = {
             "move_to_junk": {
                 "dovecot": running["dovecot"],
                 "sieve_conf": present(count(sieve, "sieve_script spam_to_junk {")),
                 "compiled": junk,
             },
+            "mark_as_read": {
+                "dovecot": running["dovecot"],
+                "sieve_conf": present(count(sieve, "sieve_script spam_mark_as_read {")),
+                "compiled": mark_read,
+            },
         }
+        hfilter_score: int | None = None
         if rspamd_enabled:
             grey = self.read_configdump("greylist") if dms_running else None
             grey_match = None if grey is None else _CONFIGDUMP_ENABLED.search(grey)
@@ -1163,6 +1182,12 @@ class Executor:
                 "rspamd": running["rspamd"],
                 "configdump": (None, None) if authenticated is None else (not authenticated, authenticated),
             }
+            hfilter_file = files.real(RSPAMD_HFILTER_CONF)
+            hfilter_text = _read_text(hfilter_file) if hfilter_file.is_file() else None
+            checks["hfilter"] = {"rspamd": running["rspamd"], "file": file_state(RSPAMD_HFILTER_CONF)}
+            score = None if hfilter_text is None else _HFILTER_SCORE.search(hfilter_text)
+            if dms_running and running["rspamd"][0] and score is not None and int(score.group(1)) <= _HFILTER_SCORE_MAX:
+                hfilter_score = int(score.group(1))
             checks["learning"] = {
                 "rspamd": running["rspamd"],
                 "dovecot": running["dovecot"],
@@ -1177,12 +1202,13 @@ class Executor:
                 ),
             }
         keys: dict[str, bool | None] = {}
-        for key in ("greylisting", "learning", "move_to_junk", "check_authenticated"):
+        for key in ("greylisting", "learning", "move_to_junk", "check_authenticated", "hfilter", "mark_as_read"):
             pairs = checks.get(key)
             readable = dms_running and pairs is not None and all(pair != (None, None) for pair in pairs.values())
             keys[key] = _agreed(pairs) if readable and pairs is not None else None
         return {
             **keys,
+            "hfilter_score": hfilter_score,
             "dms_running": dms_running,
             "rspamd_enabled": rspamd_enabled,
             "checks": {

@@ -475,6 +475,13 @@ def test_apply_takes_only_names_of_the_start_set(env: Environment, params: dict[
         ("ENABLE_CLAMAV", ""),
         ("LOGROTATE_INTERVAL", "hourly"),
         ("LOGROTATE_INTERVAL", "weekly'; touch /x; '"),
+        ("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", "21"),
+        ("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", "-1"),
+        ("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", "6.5"),
+        ("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", "6; id"),
+        ("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", ""),
+        ("RSPAMD_HFILTER", "2"),
+        ("MARK_SPAM_AS_READ", "$(id)"),
         ("OVERRIDE_HOSTNAME", "mail.example.org`id`"),
         ("OVERRIDE_HOSTNAME", "a b"),
         ("TZ", "Europe/Berlin"),
@@ -1224,6 +1231,7 @@ def test_the_postgrey_observation_is_unknown_while_dms_is_not_running(env: Envir
 
 # --- Rspamd and Sieve handler (H2) -------------------------------------------------------------------------
 GREYLIST_CONF = "etc/rspamd/local.d/greylist.conf"
+HFILTER_CONF = "etc/rspamd/local.d/hfilter_group.conf"
 SIEVE_CONF = "etc/dovecot/conf.d/90-sieve.conf"
 IMAP_CONF = "etc/dovecot/conf.d/20-imap.conf"
 LEARN_BLOCKS = (
@@ -1240,13 +1248,34 @@ def _prepare_rspamd(env: Environment) -> None:
     _rspamd_files(env, greylisting=False, learning=False, junk=False, authenticated=True)
 
 
-def _rspamd_files(env: Environment, *, greylisting: bool, learning: bool, junk: bool, authenticated: bool) -> None:
+def _rspamd_files(
+    env: Environment,
+    *,
+    greylisting: bool,
+    learning: bool,
+    junk: bool,
+    authenticated: bool,
+    hfilter_score: int | None = 6,
+    mark_read: bool = False,
+) -> None:
+    hfilter = env.fs / HFILTER_CONF
+    hfilter.parent.mkdir(parents=True, exist_ok=True)
+    hfilter.unlink(missing_ok=True)
+    if hfilter_score is not None:
+        hfilter.write_text(f"symbols {{\n  HFILTER_HOSTNAME_UNKNOWN {{\n    score = {hfilter_score}; # tag\n  }}\n}}\n")
+    marked = env.fs / "usr/lib/dovecot/sieve-global/after/60-spam_mark_as_read.svbin"
+    marked.parent.mkdir(parents=True, exist_ok=True)
+    marked.unlink(missing_ok=True)
+    if mark_read:
+        marked.write_text("x")
     _fs_write(env, GREYLIST_CONF, f"enabled = {'true' if greylisting else 'false'};\n")
     _fs_write(env, IMAP_CONF, f"  imap_sieve = {'yes' if learning else 'no'}\n")
     _fs_write(
         env,
         SIEVE_CONF,
-        (LEARN_BLOCKS if learning else "") + ("sieve_script spam_to_junk {\n    type = after\n}\n" if junk else ""),
+        (LEARN_BLOCKS if learning else "")
+        + ("sieve_script spam_mark_as_read {\n    type = after\n}\n" if mark_read else "")
+        + ("sieve_script spam_to_junk {\n    type = after\n}\n" if junk else ""),
     )
     for name in ("learn-spam.svbin", "learn-ham.svbin"):
         path = env.fs / "usr/lib/dovecot/sieve-pipe" / name
@@ -1266,7 +1295,7 @@ def _rspamd_files(env: Environment, *, greylisting: bool, learning: bool, junk: 
     }
 
 
-def _rspamd_effects(env: Environment, **state: bool) -> Any:
+def _rspamd_effects(env: Environment, **state: Any) -> Any:
     def effects() -> None:
         _rspamd_files(env, **state)
 
@@ -1299,6 +1328,49 @@ def test_changing_two_rspamd_keys_runs_the_convergent_wrapper_once_and_each_key_
     )
 
 
+def test_the_host_name_filter_score_and_mark_as_read_are_applied_by_the_one_wrapper_and_observed(
+    env: Environment,
+) -> None:
+    _prepare_rspamd(env)
+    env.wrappers.effects["rspamd-apply"] = _rspamd_effects(
+        env, greylisting=False, learning=False, junk=False, authenticated=True, hfilter_score=10, mark_read=True
+    )
+    env.stage("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", "10")
+    env.stage("MARK_SPAM_AS_READ", "1")
+    answer = env.apply("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", "MARK_SPAM_AS_READ")
+    check(answer["ok"] is True, str(answer))
+    check_equal(env.wrappers.calls, ["rspamd-apply"])
+    check_equal(answer["result"]["steps"][0]["deviations"], [])
+    state = _read_rspamd(env)
+    check_equal((state["hfilter"], state["hfilter_score"], state["mark_as_read"]), (True, 10, True))
+    # Switching the filter off removes the file: the key reads off and the score is not shown.
+    env.wrappers.effects["rspamd-apply"] = _rspamd_effects(
+        env, greylisting=False, learning=False, junk=False, authenticated=True, hfilter_score=None
+    )
+    env.stage("RSPAMD_HFILTER", "0")
+    check(env.apply("RSPAMD_HFILTER")["ok"] is True)
+    state = _read_rspamd(env)
+    check_equal((state["hfilter"], state["hfilter_score"], state["mark_as_read"]), (False, None, False))
+
+
+def test_the_host_name_filter_reading_is_unknown_without_a_running_rspamd_or_with_a_score_out_of_range(
+    env: Environment,
+) -> None:
+    _prepare_rspamd(env)
+    _rspamd_files(env, greylisting=False, learning=False, junk=False, authenticated=True, hfilter_score=21)
+    state = _read_rspamd(env)
+    check_equal((state["hfilter"], state["hfilter_score"]), (True, None))
+    _rspamd_files(env, greylisting=False, learning=False, junk=False, authenticated=True, hfilter_score=6)
+    env.supervisor.extra = RUNNING_PROGRAMS.replace(
+        "rspamd                           RUNNING   pid 8", "rspamd  STOPPED   Not started"
+    )
+    state = _read_rspamd(env)
+    check_equal((state["hfilter"], state["hfilter_score"], state["mark_as_read"]), (None, None, False))
+    env.active("ENABLE_RSPAMD").write_text("0")
+    state = _read_rspamd(env)
+    check_equal((state["hfilter"], state["hfilter_score"]), (None, None))
+
+
 def test_learning_is_not_compiled_while_the_ham_script_is_missing(env: Environment) -> None:
     _prepare_rspamd(env)
     _rspamd_files(env, greylisting=False, learning=True, junk=True, authenticated=False)
@@ -1326,7 +1398,17 @@ def test_a_value_equal_to_the_dms_default_of_an_absent_file_runs_no_rspamd_wrapp
     _prepare_rspamd(env)
     env.stage("MOVE_SPAM_TO_JUNK", "1")
     env.stage("RSPAMD_GREYLISTING", "0")
-    check(env.apply("MOVE_SPAM_TO_JUNK", "RSPAMD_GREYLISTING")["ok"] is True)
+    env.stage("RSPAMD_HFILTER", "1")
+    env.stage("RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", "6")
+    env.stage("MARK_SPAM_AS_READ", "0")
+    names = (
+        "MOVE_SPAM_TO_JUNK",
+        "RSPAMD_GREYLISTING",
+        "RSPAMD_HFILTER",
+        "RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE",
+        "MARK_SPAM_AS_READ",
+    )
+    check(env.apply(*names)["ok"] is True)
     check_equal(env.wrappers.calls, [])
 
 

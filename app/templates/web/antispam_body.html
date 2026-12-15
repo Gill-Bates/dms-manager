@@ -5,11 +5,20 @@
   <header class="ui-card-header">
     <h2 id="{{ setting_id }}-title">{{ setting.label|e }}{% if setting.staged is not none %} {{ ui.status_badge("staged") }}{% endif %}</h2>
     {% set selected_value = setting.staged if setting.staged is not none else setting.approved %}
-    {% if access.stage and setting.editable and not setting.options %}
+    {% if access.stage and setting.editable and setting.kind == "switch" %}
     {{ ui.binary_switch(setting.switch_label or ("Enable " ~ setting.label), setting.key, checked=(selected_value == true), field_id=setting_id ~ "-value", disabled=setting.blocked, label_hidden=True) }}
     {% endif %}
   </header>
   <p class="text-muted">{{ setting.hint|e }}</p>
+  {% if setting.kind == "number" %}
+  {% if access.stage and setting.editable %}
+  {{ ui.field(setting.label, setting.key, value=selected_value, input_type="number", hint=(setting.note or none), field_id=setting_id ~ "-value", size="compact", min=setting.minimum, max=setting.maximum, step=1, inputmode="numeric", disabled=(setting.locked or setting.blocked)) }}
+  {% else %}
+  <p>{{ selected_value|e }}</p>
+  {% endif %}
+  {% elif setting.note %}
+  <p id="{{ setting_id }}-note" class="text-muted">{{ setting.note|e }}</p>
+  {% endif %}
   {% if setting.options and access.stage and setting.editable %}
   {{ ui.select_field(setting.label, setting.key, setting.option_pairs, value=selected_value, field_id=setting_id ~ "-value", disabled=setting.blocked) }}
   {% elif setting.options %}

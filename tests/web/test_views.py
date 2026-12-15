@@ -1413,6 +1413,70 @@ def test_the_filtering_area_stages_the_handled_spam_delivery_settings(world: Api
     ]
 
 
+def test_the_filtering_area_stages_the_host_name_check_its_score_and_mark_as_read(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    page = browser.get("/ui/antispam").text
+    score = re.search(r'<input[^>]*name="spam.hfilter.hostname_unknown_score"[^>]*>', page)
+    assert score is not None
+    assert all(f"{name}" in score.group(0) for name in ('type="number"', 'min="0"', 'max="20"', 'value="6"'))
+    assert " disabled" not in score.group(0)
+    assert re.search(r'name="spam.hfilter.enabled" value="true"[^>]* checked', page)
+    assert not re.search(r'name="spam.mark_as_read.enabled" value="true"[^>]* checked', page)
+    browser.post(
+        "/ui/antispam/filtering",
+        **{
+            "spam.hfilter.hostname_unknown_score": "10",
+            "spam.mark_as_read.enabled": "true",
+        },
+    )
+    assert sorted(_staged_items(world)) == [
+        ("spam.hfilter.hostname_unknown_score", 10),
+        ("spam.mark_as_read.enabled", True),
+    ]
+    for bad in ("21", "-1", "6.5", "", "abc"):
+        refused = browser.post("/ui/antispam/filtering", **{"spam.hfilter.hostname_unknown_score": bad})
+        assert json.loads(refused.headers["HX-Trigger"])["dms-toast"]["kind"] == "error"
+    assert len(_staged_items(world)) == 2
+
+
+def test_the_host_name_score_is_locked_and_not_staged_while_the_host_name_check_is_off(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    browser.post("/ui/antispam/filtering", **{"spam.hfilter.enabled": "false"})
+    page = browser.get("/ui/antispam").text
+    score = re.search(r'<input[^>]*name="spam.hfilter.hostname_unknown_score"[^>]*>', page)
+    assert score is not None and " disabled" in score.group(0)
+    assert "Turn on the host name check to change the score." in page
+    answer = browser.post("/ui/antispam/filtering", **{"spam.hfilter.hostname_unknown_score": "9"})
+    assert json.loads(answer.headers["HX-Trigger"])["dms-toast"]["kind"] == "error"
+    assert _staged_items(world) == [("spam.hfilter.enabled", False)]
+
+
+def test_the_single_setting_route_stages_only_switches(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    browser = Browser(world)
+    browser.post("/ui/antispam/settings", key="spam.hfilter.hostname_unknown_score", value="true")
+    assert _staged_items(world) == []
+
+
+def test_the_filtering_tab_warns_only_when_rspamd_greylisting_and_postgrey_are_both_on(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    world.adapter.state.running_env["ENABLE_POSTGREY"] = "1"
+    world.adapter.state.operational["postgrey"] = "active"
+    world.refresh()
+    browser = Browser(world)
+    assert "delayed twice" not in browser.get("/ui/antispam").text
+    browser.post("/ui/antispam/filtering", **{"spam.greylisting.enabled": "true"})
+    note = re.search(
+        r'<p id="spam-greylisting-enabled-note"[^>]*>(.*?)</p>', browser.get("/ui/antispam").text, re.DOTALL
+    )
+    assert note is not None and "delayed twice" in note.group(1)
+    world.adapter.state.operational["postgrey"] = "inactive"
+    world.refresh()
+    assert "delayed twice" not in browser.get("/ui/antispam").text
+
+
 def test_the_postscreen_area_stages_dnsbl_and_the_action(world: ApiWorld) -> None:
     world.adapter.state.operational["rspamd"] = "active"
     browser = Browser(world)

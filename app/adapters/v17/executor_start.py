@@ -50,12 +50,15 @@ from app.executor_link import (
     train_spam,
 )
 from app.settings.registry import (
+    KEY_HFILTER,
+    KEY_HFILTER_SCORE,
     KEY_LOGROTATE_COUNT,
     KEY_LOGROTATE_INTERVAL,
     KEY_LOGWATCH_INTERVAL,
     KEY_LOGWATCH_RECIPIENT,
     KEY_LOGWATCH_SENDER,
     KEY_MAILBOX_SIZE_LIMIT,
+    KEY_MARK_SPAM_AS_READ,
     KEY_MESSAGE_SIZE_LIMIT,
     KEY_PFLOGSUMM_RECIPIENT,
     KEY_PFLOGSUMM_SENDER,
@@ -107,6 +110,18 @@ COVERS = {
     KEY_CHECK_AUTHENTICATED: (
         "Whether the Rspamd settings, as `rspamadm configdump` shows them, still exempt authenticated senders, "
         "with a running Rspamd; not a check of a message"
+    ),
+    KEY_HFILTER: (
+        "The Rspamd host name filter group file `hfilter_group.conf` with a running Rspamd; a configuration reading "
+        "of the file, not a running-value read and not a scored message"
+    ),
+    KEY_HFILTER_SCORE: (
+        "The `score` line of the Rspamd `hfilter_group.conf` file with a running Rspamd, while the filter is on; "
+        "a reading of the file, not a running-value read and not a scored message"
+    ),
+    KEY_MARK_SPAM_AS_READ: (
+        "The Dovecot Sieve script that marks spam as read and its compiled file with a running Dovecot; "
+        "not the flagging of a message"
     ),
     KEY_SPOOF_PROTECTION: (
         "The Postfix parameters `smtpd_sender_login_maps` and `mua_sender_restrictions` as `postconf -h` shows them "
@@ -183,6 +198,9 @@ RSPAMD_FIELDS = {
     KEY_LEARNING: "learning",
     KEY_MOVE_TO_JUNK: "move_to_junk",
     KEY_CHECK_AUTHENTICATED: "check_authenticated",
+    KEY_HFILTER: "hfilter",
+    KEY_HFILTER_SCORE: "hfilter_score",
+    KEY_MARK_SPAM_AS_READ: "mark_as_read",
 }
 # Postfix and Dovecot keys: one area, one field per key; null is unknown.
 POSTFIX_FIELDS = {

@@ -428,6 +428,100 @@
         "start_settings"
       ],
       "constraints": [],
+      "default": true,
+      "dependencies": [
+        {
+          "reason": "the host name filter is a function of Rspamd",
+          "requires": {
+            "equals": true,
+            "key": "services.rspamd.enabled",
+            "negate": false
+          },
+          "when": {
+            "equals": true,
+            "key": "spam.hfilter.enabled",
+            "negate": false
+          }
+        }
+      ],
+      "description": "Score mail whose sending server has no resolvable host name or a suspicious one. On by default in the mail server.",
+      "group": "spam",
+      "key": "spam.hfilter.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "mail_server_restart",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": 6,
+      "dependencies": [
+        {
+          "reason": "the score only acts while the host name filter is on",
+          "requires": {
+            "equals": true,
+            "key": "spam.hfilter.enabled",
+            "negate": false
+          },
+          "when": {
+            "equals": 6,
+            "key": "spam.hfilter.hostname_unknown_score",
+            "negate": true
+          }
+        },
+        {
+          "reason": "the host name filter is a function of Rspamd",
+          "requires": {
+            "equals": true,
+            "key": "services.rspamd.enabled",
+            "negate": false
+          },
+          "when": {
+            "equals": 6,
+            "key": "spam.hfilter.hostname_unknown_score",
+            "negate": true
+          }
+        }
+      ],
+      "description": "Spam score added to mail from a server whose host name cannot be resolved. A whole number from 0 to 20; a higher score makes such mail more likely to be treated as spam. Only with the host name filter on.",
+      "group": "spam",
+      "key": "spam.hfilter.hostname_unknown_score",
+      "maximum": 20,
+      "min_dms_version": "17",
+      "minimum": 0,
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "integer"
+    },
+    {
+      "apply_class": "mail_server_restart",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
+      "default": false,
+      "dependencies": [],
+      "description": "Mark mail the spam filter flags as spam as already read, so it does not raise the unread count. Off by default.",
+      "group": "spam",
+      "key": "spam.mark_as_read.enabled",
+      "min_dms_version": "17",
+      "readable_actual": false,
+      "required_permission": "config.stage",
+      "sensitive": false,
+      "type": "boolean"
+    },
+    {
+      "apply_class": "mail_server_restart",
+      "capabilities": [
+        "start_settings"
+      ],
+      "constraints": [],
       "default": false,
       "dependencies": [],
       "description": "Reject mail from an authenticated user whose sender address is not one of the user's own addresses or aliases. DMS documents a limitation for plus addresses (address extensions) while it is on. Not yet verified against the mail server: gate check SS-11 has not run.",

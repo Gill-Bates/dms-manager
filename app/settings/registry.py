@@ -58,6 +58,9 @@ KEY_REPORT_RECIPIENT = "reports.recipient"
 KEY_REPORT_SENDER = "reports.sender"
 KEY_LOGROTATE_INTERVAL = "logs.rotation.interval"
 KEY_LOGROTATE_COUNT = "logs.rotation.count"
+KEY_HFILTER = "spam.hfilter.enabled"
+KEY_HFILTER_SCORE = "spam.hfilter.hostname_unknown_score"
+KEY_MARK_SPAM_AS_READ = "spam.mark_as_read.enabled"
 # DMS 17.0.0 names two report recipients "address(es)" (lists here) and REPORT_RECIPIENT singular.
 REPORT_RECIPIENT_LIST_KEYS = frozenset({KEY_PFLOGSUMM_RECIPIENT, KEY_LOGWATCH_RECIPIENT})
 REPORT_ADDRESS_KEYS = frozenset({KEY_PFLOGSUMM_SENDER, KEY_LOGWATCH_SENDER, KEY_REPORT_RECIPIENT, KEY_REPORT_SENDER})
@@ -624,6 +627,60 @@ DEFINITIONS: tuple[SettingDefinition, ...] = (
                 "spam.check_authenticated.enabled", "checking authenticated senders is a function of Rspamd"
             )
         ],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="spam",
+    ),
+    SettingDefinition(
+        key=KEY_HFILTER,
+        type=SettingType.BOOLEAN,
+        description=(
+            "Score mail whose sending server has no resolvable host name or a suspicious one. On by default in the "
+            "mail server."
+        ),
+        default=True,
+        dependencies=[_requires_rspamd(KEY_HFILTER, "the host name filter is a function of Rspamd")],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="spam",
+    ),
+    SettingDefinition(
+        key=KEY_HFILTER_SCORE,
+        type=SettingType.INTEGER,
+        description=(
+            "Spam score added to mail from a server whose host name cannot be resolved. A whole number from 0 to 20; "
+            "a higher score makes such mail more likely to be treated as spam. Only with the host name filter on."
+        ),
+        default=6,
+        minimum=0,
+        maximum=20,
+        dependencies=[
+            Dependency(
+                when=Condition(key=KEY_HFILTER_SCORE, equals=6, negate=True),
+                requires=Condition(key=KEY_HFILTER, equals=True),
+                reason="the score only acts while the host name filter is on",
+            ),
+            Dependency(
+                when=Condition(key=KEY_HFILTER_SCORE, equals=6, negate=True),
+                requires=Condition(key="services.rspamd.enabled", equals=True),
+                reason="the host name filter is a function of Rspamd",
+            ),
+        ],
+        capabilities=[Capability.START_SETTINGS],
+        apply_class=ApplyClass.MAIL_SERVER_RESTART,
+        readable_actual=False,
+        group="spam",
+    ),
+    SettingDefinition(
+        key=KEY_MARK_SPAM_AS_READ,
+        type=SettingType.BOOLEAN,
+        description=(
+            "Mark mail the spam filter flags as spam as already read, so it does not raise the unread count. "
+            "Off by default."
+        ),
+        default=False,
         capabilities=[Capability.START_SETTINGS],
         apply_class=ApplyClass.MAIL_SERVER_RESTART,
         readable_actual=False,

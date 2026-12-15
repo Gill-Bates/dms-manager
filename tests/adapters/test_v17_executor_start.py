@@ -299,6 +299,9 @@ def test_the_rspamd_group_readings_come_from_one_observation_and_are_unknown_whe
         "spam.learning.auto.enabled",
         "spam.move_to_junk.enabled",
         "spam.check_authenticated.enabled",
+        "spam.hfilter.enabled",
+        "spam.hfilter.hostname_unknown_score",
+        "spam.mark_as_read.enabled",
     ]
     rig.world.supervisor.state = RUNNING
     rig.world.executor.read_configdump = lambda section: (
@@ -309,6 +312,34 @@ def test_the_rspamd_group_readings_come_from_one_observation_and_are_unknown_whe
         (readings[keys[0]].state, readings[keys[0]].value, readings[keys[0]].source), ("unknown", None, "executor")
     )
     check_equal(readings[keys[3]].state, "unknown")
+    check_equal([readings[key].state for key in keys[4:]], ["unknown"] * 3)
+
+
+def test_the_host_name_filter_and_mark_as_read_readings_come_from_the_files_with_running_services(rig: Rig) -> None:
+    keys = ["spam.hfilter.enabled", "spam.hfilter.hostname_unknown_score", "spam.mark_as_read.enabled"]
+    rig.world.supervisor.state = RUNNING
+    (rig.world.paths.active / "ENABLE_RSPAMD").write_text("1")
+    _list_programs(rig, "rspamd   RUNNING   pid 7, uptime 0:00:01\ndovecot   RUNNING   pid 8, uptime 0:00:01\n")
+    rig.world.executor.read_configdump = lambda _section: None
+    local_d, after = rig.fs / "etc/rspamd/local.d", rig.fs / "usr/lib/dovecot/sieve-global/after"
+    local_d.mkdir(parents=True)
+    after.mkdir(parents=True)
+    (local_d / "hfilter_group.conf").write_text("symbols {\n  X {\n    score = 9; # tag\n  }\n}\n")
+    (after / "60-spam_mark_as_read.svbin").write_text("x")
+    sieve = rig.fs / "etc/dovecot/conf.d/90-sieve.conf"
+    sieve.parent.mkdir(parents=True)
+    sieve.write_text("sieve_script spam_mark_as_read {\n  type = after\n}\n")
+    readings = {reading.key: reading for reading in rig.operations.running(keys)}
+    check_equal(
+        [(k, readings[k].state, readings[k].value) for k in keys],
+        [(keys[0], "known", True), (keys[1], "known", 9), (keys[2], "known", True)],
+    )
+    check("not a scored message" in readings[keys[0]].covers)
+    (local_d / "hfilter_group.conf").unlink()
+    readings = {reading.key: reading for reading in rig.operations.running(keys)}
+    check_equal(
+        [(readings[k].state, readings[k].value) for k in keys], [("known", False), ("unknown", None), ("known", True)]
+    )
 
 
 class RecordingLink:

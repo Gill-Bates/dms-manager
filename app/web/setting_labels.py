@@ -16,9 +16,25 @@ ANTISPAM_SETTINGS: tuple[tuple[str, str, str], ...] = (
         "Affects the shared learning database; test first.",
     ),
     (
+        "spam.hfilter.enabled",
+        "Host name check of senders",
+        "Add spam score to mail from servers whose host name cannot be resolved or looks forged.",
+    ),
+    (
+        "spam.hfilter.hostname_unknown_score",
+        "Score for unresolvable host names",
+        ("A whole number from 0 to 20. The higher it is, the sooner mail from such servers counts as spam"
+        " (and lands in Junk while that is on). Only while the host name check is on."),
+    ),
+    (
         "spam.move_to_junk.enabled",
         "Move spam to Junk folder",
         "Deliver mail marked as spam into the Junk folder instead of the inbox.",
+    ),
+    (
+        "spam.mark_as_read.enabled",
+        "Mark spam as read",
+        "Spam arrives already read, so it no longer shows in unread counts. Spam is easier to overlook.",
     ),
     (
         "spam.check_authenticated.enabled",

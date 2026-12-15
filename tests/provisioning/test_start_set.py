@@ -59,6 +59,8 @@ SWITCH_KEYS = (
     "spam.learning.auto.enabled",
     "spam.move_to_junk.enabled",
     "spam.check_authenticated.enabled",
+    "spam.hfilter.enabled",
+    "spam.mark_as_read.enabled",
     "security.sender_spoof_protection.enabled",
     "smtp.dnsbl.enabled",
     "forwarding.srs.enabled",
@@ -409,6 +411,23 @@ def test_report_settings_render_their_own_files_and_a_reset_or_empty_list_remove
             classify_value_source(name, "")
 
 
+def test_the_host_name_filter_score_is_a_whole_number_from_0_to_20() -> None:
+    name, key = "RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE", "spam.hfilter.hostname_unknown_score"
+    variable = MANAGED_START_VARIABLES[name]
+    for value in (0, 6, 20):
+        assert render_managed_values({key: value}) == [(f"start/{name}", str(value))]
+        assert variable.parse(str(value)) == value
+    for value in (-1, 21, 6.5, "", True, None):
+        with pytest.raises((StartValueError, SettingValueError)):
+            render_managed_values({key: value})
+    for text in ("21", "-1", "6.5", "", "06", "1 ", "6;rm", "+6", "٦"):
+        with pytest.raises(StartValueError):
+            variable.parse(text)
+    assert classify_value_source(name, "6") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("RSPAMD_HFILTER", "1") is ValueSource.EXPLICIT_DEFAULT
+    assert classify_value_source("MARK_SPAM_AS_READ", "1") is ValueSource.USER_OVERRIDE
+
+
 def test_report_addresses_are_refused_unless_they_are_one_plain_lowercase_address() -> None:
     registry = default_registry()
     for text in REPORT_ADDRESSES_INVALID:
@@ -485,6 +504,8 @@ def _is_valid_text(variable_name: str, text: str) -> bool:
         return _is_valid_relay_text(text)
     if variable_name in REPORT_VARIABLES or variable_name == "LOGROTATE_COUNT":
         return _is_valid_report_text(variable_name, text)
+    if variable_name == "RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE":
+        return re.fullmatch(r"0|[1-9]|1[0-9]|20", text) is not None
     return text in ENUM_TEXTS.get(variable_name, {"0", "1"})
 
 

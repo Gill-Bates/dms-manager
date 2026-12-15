@@ -26,12 +26,15 @@ from app.adapters.v17.definitions import SERVICE_ENV, STARTING_PROPOSAL_ENV
 from app.adapters.version_declaration import SHIPPED_RELEASE
 from app.schemas.domain import SettingScalar, ValueSource
 from app.settings.registry import (
+    KEY_HFILTER,
+    KEY_HFILTER_SCORE,
     KEY_LOGROTATE_COUNT,
     KEY_LOGROTATE_INTERVAL,
     KEY_LOGWATCH_INTERVAL,
     KEY_LOGWATCH_RECIPIENT,
     KEY_LOGWATCH_SENDER,
     KEY_MAILBOX_SIZE_LIMIT,
+    KEY_MARK_SPAM_AS_READ,
     KEY_MESSAGE_SIZE_LIMIT,
     KEY_PFLOGSUMM_RECIPIENT,
     KEY_PFLOGSUMM_SENDER,
@@ -80,6 +83,8 @@ _PFLOGSUMM_TRIGGER_CHARSET = re.compile(r"daily_cron|logrotate")
 _LOGWATCH_INTERVAL_CHARSET = re.compile(r"none|daily|weekly")
 _LOGROTATE_INTERVAL_CHARSET = re.compile(r"daily|weekly|monthly")
 _LOGROTATE_COUNT_CHARSET = re.compile(r"[1-9][0-9]{0,2}")
+# The HFILTER score is a whole number from 0 to 20 without a sign: a negative score would whitelist senders.
+_HFILTER_SCORE_CHARSET = re.compile(r"0|[1-9]|1[0-9]|20")
 _OBSERVATION_EHLO_SIZE = "ehlo_size"
 
 
@@ -371,6 +376,18 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _decode_integer,
             _LOGROTATE_COUNT_CHARSET,
             "4",
+        ),
+        StartVariable(KEY_HFILTER, "RSPAMD_HFILTER", _encode_switch, _decode_switch, _SWITCH_CHARSET, "1"),
+        StartVariable(
+            KEY_HFILTER_SCORE,
+            "RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE",
+            _encode_integer,
+            _decode_integer,
+            _HFILTER_SCORE_CHARSET,
+            "6",
+        ),
+        StartVariable(
+            KEY_MARK_SPAM_AS_READ, "MARK_SPAM_AS_READ", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
         ),
         StartVariable("tls.level", "TLS_LEVEL", _encode_text, _decode_text, _TLS_LEVEL_CHARSET, "modern"),
         StartVariable("smtp.dnsbl.enabled", "ENABLE_DNSBL", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),

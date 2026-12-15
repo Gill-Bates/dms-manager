@@ -45,6 +45,7 @@ services:
       LOGWATCH_INTERVAL__FILE: /tmp/docker-mailserver/managed/start/LOGWATCH_INTERVAL
       LOGWATCH_RECIPIENT__FILE: /tmp/docker-mailserver/managed/start/LOGWATCH_RECIPIENT
       LOGWATCH_SENDER__FILE: /tmp/docker-mailserver/managed/start/LOGWATCH_SENDER
+      MARK_SPAM_AS_READ__FILE: /tmp/docker-mailserver/managed/start/MARK_SPAM_AS_READ
       MOVE_SPAM_TO_JUNK__FILE: /tmp/docker-mailserver/managed/start/MOVE_SPAM_TO_JUNK
       OVERRIDE_HOSTNAME__FILE: /tmp/docker-mailserver/managed/start/OVERRIDE_HOSTNAME
       PFLOGSUMM_RECIPIENT__FILE: /tmp/docker-mailserver/managed/start/PFLOGSUMM_RECIPIENT
@@ -58,6 +59,8 @@ services:
       REPORT_SENDER__FILE: /tmp/docker-mailserver/managed/start/REPORT_SENDER
       RSPAMD_CHECK_AUTHENTICATED__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_CHECK_AUTHENTICATED
       RSPAMD_GREYLISTING__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_GREYLISTING
+      RSPAMD_HFILTER__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_HFILTER
+      RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE
       RSPAMD_LEARN__FILE: /tmp/docker-mailserver/managed/start/RSPAMD_LEARN
       SPOOF_PROTECTION__FILE: /tmp/docker-mailserver/managed/start/SPOOF_PROTECTION
       SRS_EXCLUDE_DOMAINS__FILE: /tmp/docker-mailserver/managed/start/SRS_EXCLUDE_DOMAINS

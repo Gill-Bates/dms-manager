@@ -9,18 +9,21 @@ On the *Filtering*, *Learning* and *Postscreen* tabs the settings are tiles in t
 | --- | --- |
 | `spam.greylisting.enabled` | Greylisting of unknown senders by the spam filter. |
 | `spam.learning.auto.enabled` | Automatic spam learning. Off initially, because the mail server learns into one database shared by all mailboxes. |
+| `spam.hfilter.enabled` | On *Filtering*. Adds spam score to mail from servers whose host name cannot be resolved or looks forged (the Rspamd host name filter). On by default. |
+| `spam.hfilter.hostname_unknown_score` | On *Filtering*. The score for a server whose host name cannot be resolved: a whole number from 0 to 20, default 6. A higher score makes such mail count as spam sooner, and it lands in Junk while *Move spam to Junk folder* is on. The field is only editable while the host name check is on. |
 | `spam.move_to_junk.enabled` | On *Filtering*. Mail marked as spam is delivered into the Junk folder instead of the inbox. On by default. |
+| `spam.mark_as_read.enabled` | On *Filtering*. Mail the spam filter marks as spam arrives already read, so it does not show in unread counts and is easier to overlook. Off by default. |
 | `spam.check_authenticated.enabled` | On *Filtering*. Also checks mail from authenticated senders, which can mark mail from your own users as spam. Off by default. |
 | `smtp.dnsbl.enabled` | On *Postscreen*. Connecting servers are checked against DNS block lists and listed ones are rejected. Off by default. |
 | `smtp.postscreen.action` | On *Postscreen*. What the SMTP pre-screen does with a client that fails its tests: `enforce` rejects the mail, `drop` ends the connection at once, `ignore` only logs the failure and lets the mail through. Default `enforce`. |
 
 With `ignore`, block lists have no effect: the pre-screen does not act on them, so `smtp.dnsbl.enabled` changes nothing.
-The tab shows a note when `ignore` is the selected value.
+The tab shows a note when `ignore` is the selected value. *Filtering* shows a note when Rspamd greylisting and Postgrey are both on: the mail server allows it, but first-contact mail is then delayed twice.
 
-All of them are start settings: the executor applies them and restarts the affected services, and each counts as
-effective only when the running mail server confirms it. See
+All of them are start settings: the executor applies them and restarts the affected services (the three filtering settings above restart Rspamd), and each counts as
+effective only when the running mail server confirms it. The host name filter and its score are confirmed from the Rspamd configuration file while Rspamd runs, not from a scored message. See
 [Mail server settings](mail-server-settings.md) and [Start settings](changes-and-drift.md#start-settings).
-The spam settings on *Filtering* and *Learning* that depend on Rspamd (greylisting, learning, checking authenticated senders) are refused while it is disabled. The *Postscreen* tab runs in Postfix and stays available without Rspamd. The service switches are on *System → Services*; the
+The spam settings on *Filtering* and *Learning* that depend on Rspamd (greylisting, the host name check and its score, learning, checking authenticated senders) are refused while it is disabled. The *Postscreen* tab runs in Postfix and stays available without Rspamd. The service switches are on *System → Services*; the
 DKIM signing engine are not set here; the Mail server settings page lists which services can change. The spam statistics need the Rspamd
 credential, see [Rspamd access](dashboard-metrics.md#rspamd-access).
 ## Rules: allow lists, block lists and training
