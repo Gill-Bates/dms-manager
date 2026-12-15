@@ -1359,8 +1359,12 @@ except Exception as error:
 }
 SPAM_CONTROLLER_LOG=/var/log/mail/rspamd.log
 function spam_controller_log_lines() { root_exec "${S_CONTAINER}" bash -c "wc -l < ${SPAM_CONTROLLER_LOG}" 2>/dev/null | tr -d '[:space:]'; }
+# Lines naming <address> in the controller log after line <from>; empty output means the log was unreadable.
+function spam_controller_log_hits() {
+    root_exec "${S_CONTAINER}" bash -c "tail -n +$(($1 + 1)) ${SPAM_CONTROLLER_LOG} | grep -cF -- \"\$1\"" _ "$2" 2>/dev/null | tr -d '[:space:]'
+}
 function security_antispam_records() {
-    local file="$1" before="$2" log_from="$3" after missing bad address password code loopback readable seen
+    local file="$1" before="$2" log_from="$3" after missing bad address password code loopback readable seen control_from control_seen="" attempt
     missing=$(jq -r --arg names "${SEC_SPAM_ROWS}" '.rows as $r | [($names | split(",")[]) | select(. as $n | $r | map(select(.name == $n and .exists == true)) | length == 0)] | join(",")' "${file}")
     bad=$(jq -r --arg names "${SEC_SPAM_ROWS}" '[.rows[] | select(.name as $n | ($names | split(",") | index($n)) and .writable == true) | .name] | join(",")' "${file}")
     if [[ -n "${missing}" ]]; then
@@ -1373,19 +1377,30 @@ function security_antispam_records() {
     address=$(timeout 60 docker exec "${S_CONTAINER}" hostname -i 2>/dev/null | awk '{print $1}')
     # Read the log slice before this check sends its own requests from the container address.
     if [[ "${log_from}" =~ ^[0-9]+$ && -n "${address}" ]] && root_exec "${S_CONTAINER}" test -r "${SPAM_CONTROLLER_LOG}"; then
-        seen=$(root_exec "${S_CONTAINER}" bash -c "tail -n +$((log_from + 1)) ${SPAM_CONTROLLER_LOG} | grep -cF -- \"\$1\"" _ "${address}" 2>/dev/null | tr -d '[:space:]')
+        seen=$(spam_controller_log_hits "${log_from}" "${address}")
     else
         seen="unavailable"
     fi
     after=$(rspamd_files_hash)
     password=$(root_exec "${S_CONTAINER}" cat "${RSPAMD_SECRET}" 2>/dev/null)
+    control_from=$(spam_controller_log_lines)
     code=$(rspamd_http_code "${address}" "${password}" /learnspam)
+    # Positive control: the request just sent from the container address must show up in the log, otherwise a count of 0 above proves nothing.
+    if [[ "${control_from}" =~ ^[0-9]+$ && -n "${address}" ]]; then
+        for attempt in 1 2 3 4 5; do
+            control_seen=$(spam_controller_log_hits "${control_from}" "${address}")
+            [[ "${control_seen}" =~ ^[1-9][0-9]*$ ]] && break
+            sleep 1
+        done
+    fi
     loopback=$(spam_loopback_learn_code)
     readable=$(as_manager "${S_CONTAINER}" cat "${RSPAMD_SECRET}" 2>&1 >/dev/null; echo "rc=$?")
-    if [[ -n "${password}" && "${readable}" == *"rc="[1-9]* ]] \
+    if [[ "${seen}" == 0 && ! "${control_seen}" =~ ^[1-9][0-9]*$ ]]; then
+        record SECURITY.antispam-credential failed "the controller log does not record client addresses (a request sent from ${address:-no address} left no line), so the check cannot observe credential use; no pass without evidence that can fail"
+    elif [[ -n "${password}" && "${readable}" == *"rc="[1-9]* ]] \
         && [[ -n "${before}" && "${before}" == "${after}" && "${before}" != *"No such file"* ]] \
         && rspamd_is_rejection "${code}" && [[ "${seen}" == 0 ]]; then
-        record SECURITY.antispam-credential passed "credential file refused to UID 10001 (${readable}); no controller log line names the container address after set-spam-rules and train-spam; credential and commands files unchanged; the manager credential is refused for /learnspam (${code}). Measured, not part of this check: UID 10001 over loopback without a credential gets ${loopback} for /learnspam"
+        record SECURITY.antispam-credential passed "credential file refused to UID 10001 (${readable}); no controller log line names the container address after set-spam-rules and train-spam (the log records that address, proven by a control request); credential and commands files unchanged; the manager credential is refused for /learnspam (${code}). Measured, not part of this check: UID 10001 over loopback without a credential gets ${loopback} for /learnspam"
     else
         record SECURITY.antispam-credential failed "credential read by UID 10001: ${readable}; controller log lines naming ${address:-no address} after set/train: ${seen} (unavailable is a gap, not a pass); files unchanged: $([[ "${before}" == "${after}" ]] && echo yes || echo no); /learnspam with the manager credential: ${code}; loopback without credential: ${loopback}"
     fi
