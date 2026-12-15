@@ -12,6 +12,7 @@ file system are replaced. The gate against the real image proves the same path.
 
 from __future__ import annotations
 
+import threading
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -569,6 +570,33 @@ def test_training_stages_the_message_and_teaches_it_once(spam: SpamRig) -> None:
     check_equal(result.status, OperationStatus.SUCCEEDED)
     check_equal(spam.learns, [("ham", message.encode())])
     check_equal(spam.learned, [0, 1])
+
+
+def test_concurrent_trainings_learn_each_message_with_its_own_verdict(spam: SpamRig) -> None:
+    first_learning, second_may_stage = threading.Event(), threading.Event()
+    original = spam._learn
+
+    def slow_learn(verdict: str, data: bytes) -> bool:
+        first_learning.set()
+        second_may_stage.wait(0.3)
+        return original(verdict, data)
+
+    spam.world.executor.learn = slow_learn
+    calls = {"spam": "Subject: a\n\nspam body\n", "ham": "Subject: b\n\nham body\n"}
+    results: dict[str, Any] = {}
+
+    def train(verdict: str) -> None:
+        results[verdict] = spam.run("train-spam", {"message": calls[verdict], "verdict": verdict}, Role.OPERATOR)
+
+    threads = [threading.Thread(target=train, args=("spam",))]
+    threads[0].start()
+    first_learning.wait(2)
+    threads.append(threading.Thread(target=train, args=("ham",)))
+    threads[1].start()
+    for thread in threads:
+        thread.join(5)
+    check_equal(sorted(spam.learns), sorted((v, m.encode()) for v, m in calls.items()))
+    check_equal({v: r.status for v, r in results.items()}, dict.fromkeys(calls, OperationStatus.SUCCEEDED))
 
 
 def test_a_refused_list_is_a_failed_operation_and_leaves_no_rules_file(spam: SpamRig) -> None:

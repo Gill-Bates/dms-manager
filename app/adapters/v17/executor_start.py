@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -374,6 +375,9 @@ class ExecutorAdapterV17(DmsAdapterV17):
             "train-spam": bind(TrainParams, self._train_spam),
         }
 
+    # The staged request files have fixed names, so one request at a time must stage, call and clean up.
+    _spam_request_lock = threading.Lock()
+
     def _spam_link(self) -> ExecutorLink:
         return self._link if self._link is not None else ExecutorLink.from_environment()
 
@@ -398,8 +402,9 @@ class ExecutorAdapterV17(DmsAdapterV17):
 
     def _set_spam_rules(self, params: SetSpamRulesParams) -> SpamRulesResult:
         document = {name: getattr(params, name).model_dump(mode="json") for name in ("allow", "block")}
-        stage_spam_file(self._spam_link(), "rules.json", json.dumps(document).encode())
-        answer = self._executor_call(set_spam_rules)
+        with self._spam_request_lock:
+            stage_spam_file(self._spam_link(), "rules.json", json.dumps(document).encode())
+            answer = self._executor_call(set_spam_rules)
         expected, shown = answer.get("expected_symbols", []), answer.get("symbols")
         observed = isinstance(shown, list) and set(expected) == set(shown)
         reason = None if observed else "Rspamd's configuration does not show the symbols yet; the effect is unknown."
@@ -409,8 +414,9 @@ class ExecutorAdapterV17(DmsAdapterV17):
         )
 
     def _train_spam(self, params: TrainParams) -> Acknowledged:
-        stage_spam_file(self._spam_link(), "message.eml", params.message.encode())
-        self._executor_call(lambda link: train_spam(link, params.verdict))
+        with self._spam_request_lock:
+            stage_spam_file(self._spam_link(), "message.eml", params.message.encode())
+            self._executor_call(lambda link: train_spam(link, params.verdict))
         return Acknowledged(applied=True)
 
     def __init__(self, volume: Any, *, link: ExecutorLink | None = None, **kwargs: Any) -> None:
