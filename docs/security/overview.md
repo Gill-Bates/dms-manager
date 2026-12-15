@@ -108,6 +108,18 @@ These states are separate, and none of them implies the next:
 
 Open limitation: the privileged installation stays locked until a live DMS 17 proof exists, in particular that the
 manager user `10001` can neither modify nor replace the productive selector map or the private keys.
+## Anti-spam lists and training
+The allow and block lists, their scores and manual training are not available until the product gate has proven them
+on the real image; until then the interface and the REST API report them as not supported.
+The manager writes only into its staging directory `executor-staging/spam` (owner `10001`, mode `0700`, created by the
+image bootstrap): the validated list document `rules.json` or one training message `message.eml`, at most 1 MiB. The
+executor validates the request again, then writes the list source `manager-lists.json`, the map files and the Rspamd
+fragment into the root-owned `managed/rspamd` and reloads Rspamd. The manager reads that source but cannot replace it.
+A list change counts as applied only when the Rspamd configuration dump shows exactly the manager symbols the lists
+define; otherwise the effect is reported as unknown. The audit log records the entry count or the verdict, never an
+address, an IP or message content. Training uses the loopback Rspamd controller from the executor and reads no
+controller credential. The manager shares that network namespace, so the loopback trust is also open to it. This
+trust is pre-existing and is measured by the SECURITY group of the product gate.
 ## Locked writes
 
 The manager writes to DMS only after the DMS version is confirmed. See

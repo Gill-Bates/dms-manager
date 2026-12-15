@@ -966,6 +966,7 @@ def test_services_page_offers_a_switch_only_for_changeable_services_and_names_th
     for name in ("clamav", "postgrey"):
         row = _service_row(page, name)
         assert 'hx-post="/ui/system/services"' in row and f'name="services.{name}.enabled" value="true"' in row
+        assert "data-request-notice" in row
         assert f"Enable {name.capitalize() if name == 'postgrey' else 'ClamAV'}" in row
     for name in ("rspamd", "imap", "pop3"):
         row = _service_row(page, name)
@@ -1189,6 +1190,14 @@ def test_services_stages_a_switch_and_marks_it_on_the_services_page(world: ApiWo
     assert [(i.logical_key, i.new_value) for i in items] == [("services.clamav.enabled", True)]
     repeated = browser.post("/ui/system/services", **{"services.clamav.enabled": "true"})
     assert json.loads(repeated.headers["HX-Trigger"])["dms-toast"]["text"] == "No changes to stage."
+
+
+def test_services_staging_answers_over_budget_requests_with_a_429_and_retry_after(world: ApiWorld) -> None:
+    browser = Browser(world)
+    answers = [browser.post("/ui/system/services", **{"services.clamav.enabled": "true"}) for _ in range(61)]
+    assert answers[0].status_code == HTTPStatus.OK
+    assert answers[-1].status_code == HTTPStatus.TOO_MANY_REQUESTS
+    assert int(answers[-1].headers["Retry-After"]) > 0
 
 
 def test_services_page_stages_the_srs_enable_switch_with_an_unknown_runtime_state(world: ApiWorld) -> None:

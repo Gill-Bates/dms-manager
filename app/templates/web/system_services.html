@@ -55,7 +55,7 @@
           <td class="u-keep-words" data-service-switch>
             {% if entry and entry.access.value == "changeable" and access.stage %}
             {% set selected = entry.staged if entry.staged is not none else entry.control_value %}
-            <form class="service-switch" hx-post="/ui/system/services" hx-trigger="change" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find input[type='checkbox']" aria-label="{{ item.label|e }} switch">
+            <form class="service-switch" hx-post="/ui/system/services" data-request-notice hx-trigger="change" hx-target="#view-body" hx-swap="outerHTML" hx-disabled-elt="find input[type='checkbox']" aria-label="{{ item.label|e }} switch">
               {{ ui.binary_switch("Enable " ~ item.label, entry.key, checked=(selected == true), field_id="switch-" ~ item.name, label_hidden=True) }}
             </form>
             {% elif entry and entry.access.value == "changeable" %}<small class="text-muted">Your role cannot stage changes.</small>

@@ -140,7 +140,86 @@ function handlers_h2() {
         record HANDLERS.h2-off failed "answer: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-600); state: ${state}; greylist: ${dump_grey}; authenticated blocks: ${dump_settings}; ${counts}; mail: ${mail}; queue ${queue_before}/${queue_after}"
     fi
     handlers_rspamd_controller
+    handlers_antispam
     close_scenario
+}
+# Anti-spam lists and manual training (task 42): the manager stages, the executor writes the maps and reloads Rspamd.
+SPAM_STAGING=/var/lib/dms-manager/executor-staging/spam
+SPAM_PROBE_SENDER=gate-probe@spam-probe.test
+SPAM_LISTS_DIR=/tmp/docker-mailserver/managed/rspamd
+SPAM_LOCAL_CONF=/etc/rspamd/local.d/multimap.conf
+function spam_stage() { as_manager "${S_CONTAINER}" bash -c 'umask 077; printf %s "$1" >"$2/$3"' _ "$2" "${SPAM_STAGING}" "$1"; }
+function spam_set_rules() {
+    spam_stage rules.json "{\"allow\":{\"score\":-10,\"entries\":$1},\"block\":{\"score\":10,\"entries\":$2}}" || return 1
+    executor_call "${S_CONTAINER}" set-spam-rules '{}'
+}
+function spam_state() { executor_call "${S_CONTAINER}" read-state '{"area":"spam_lists"}'; }
+function spam_symbols_match() {
+    local expected="$1"
+    [[ $(spam_state | jq -c '.result | [.symbols, .expected_symbols] | map(. // ["unobserved"] | sort) | if .[0] == .[1] then .[0] else ["differs"] end') == "${expected}" ]]
+}
+function spam_probe_symbols() {
+    printf 'From: %s\nTo: postmaster@%s\nSubject: spam list probe\nMessage-ID: <probe@spam-probe.test>\n\nprobe body\n' "${SPAM_PROBE_SENDER}" "${LIFECYCLE_DOMAIN}" \
+        | timeout 120 docker exec -i "${S_CONTAINER}" rspamc -h 127.0.0.1:11333 -f "${SPAM_PROBE_SENDER}" symbols 2>&1
+}
+function spam_files_hash() {
+    root_exec "${S_CONTAINER}" bash -c "sha256sum ${SPAM_LISTS_DIR}/manager-lists.json ${SPAM_LISTS_DIR}/manager-multimap.conf ${SPAM_LISTS_DIR}/maps/* ${SPAM_LOCAL_CONF} 2>&1"
+}
+function spam_message() {
+    local word="$1" line n=0
+    printf 'From: gate-%s@spam-probe.test\nTo: postmaster@%s\nSubject: %s sample %s\nMessage-ID: <%s-%s@spam-probe.test>\nContent-Type: text/plain; charset=utf-8\n\n' "${word}" "${LIFECYCLE_DOMAIN}" "${word}" "${RANDOM}" "${word}" "${RANDOM}"
+    while ((n++ < 8)); do
+        line="${word} offer ${RANDOM} winner claim prize ${word} invoice ${RANDOM} limited order account ${word} verify ${RANDOM} payment"
+        printf '%s\n' "${line}"
+    done
+}
+function spam_train() {
+    spam_stage message.eml "$(spam_message "$1")" || return 1
+    executor_call "${S_CONTAINER}" train-spam "{\"verdict\":\"$1\"}"
+}
+function handlers_antispam() {
+    local set_answer removed hash_a hash_b after_a symbols_on symbols_off files rc_a rc_b failures=() spam_answer ham_answer
+    set_answer=$(spam_set_rules "[{\"kind\":\"sender\",\"value\":\"${SPAM_PROBE_SENDER}\"}]" '[]')
+    poll_n 30 spam_symbols_match '["MANAGER_ALLOW_SENDER"]' || failures+=("the multimap symbol did not appear in the configuration dump")
+    jq -e '.ok == true and .result.reloaded == true' <<<"${set_answer}" >/dev/null 2>&1 || failures+=("set-spam-rules answer: $(jq -c . <<<"${set_answer}" 2>/dev/null | cut -c1-300)")
+    files=$(root_exec "${S_CONTAINER}" bash -c "test -s ${SPAM_LOCAL_CONF} && test -s ${SPAM_LISTS_DIR}/maps/manager-allow-sender.map && echo present")
+    [[ "${files}" == present ]] || failures+=("map file or ${SPAM_LOCAL_CONF} missing")
+    symbols_on=$(spam_probe_symbols)
+    grep -q 'MANAGER_ALLOW_SENDER' <<<"${symbols_on}" || failures+=("the listed sender did not match: $(tr '\n' ' ' <<<"${symbols_on}" | cut -c1-300)")
+    hash_a=$(spam_files_hash)
+    root_exec "${S_CONTAINER}" /opt/dms-image/wrappers/rspamd-lists-apply >"${WORK_DIR}/antispam-apply-1.log" 2>&1; rc_a=$?
+    root_exec "${S_CONTAINER}" /opt/dms-image/wrappers/rspamd-lists-apply >"${WORK_DIR}/antispam-apply-2.log" 2>&1; rc_b=$?
+    hash_b=$(spam_files_hash)
+    removed=$(spam_set_rules '[]' '[]')
+    poll_n 30 spam_symbols_match '[]' || failures+=("the symbol stayed in the configuration dump after the entry was removed")
+    symbols_off=$(spam_probe_symbols)
+    ! grep -q 'MANAGER_ALLOW_SENDER' <<<"${symbols_off}" || failures+=("the removed sender still matched")
+    jq -e '.ok == true' <<<"${removed}" >/dev/null 2>&1 || failures+=("removal answer: $(jq -c . <<<"${removed}" 2>/dev/null | cut -c1-300)")
+    if [[ ${#failures[@]} -eq 0 ]]; then
+        record HANDLERS.antispam-lists passed "allow entry written through the executor, Rspamd reloaded, MANAGER_ALLOW_SENDER shown by configdump and matched by rspamc symbols; entry removed, symbol gone from dump and match"
+    else
+        record HANDLERS.antispam-lists failed "$(IFS=';'; echo "${failures[*]}")"
+    fi
+    after_a=$(spam_set_rules "[{\"kind\":\"sender\",\"value\":\"${SPAM_PROBE_SENDER}\"}]" '[]')
+    poll_n 30 spam_symbols_match '["MANAGER_ALLOW_SENDER"]'
+    hash_a=$(spam_files_hash)
+    root_exec "${S_CONTAINER}" /opt/dms-image/wrappers/rspamd-lists-apply >"${WORK_DIR}/antispam-apply-3.log" 2>&1; rc_a=$?
+    root_exec "${S_CONTAINER}" /opt/dms-image/wrappers/rspamd-lists-apply >"${WORK_DIR}/antispam-apply-4.log" 2>&1; rc_b=$?
+    hash_b=$(spam_files_hash)
+    if [[ "${rc_a}/${rc_b}" == 0/0 && -n "${hash_a}" && "${hash_a}" == "${hash_b}" ]] && jq -e '.ok == true' <<<"${after_a}" >/dev/null 2>&1; then
+        record HANDLERS.antispam-idempotent passed "rspamd-lists-apply twice more on the applied lists, exit ${rc_a}/${rc_b}, source, maps, fragment and local.d file hashes unchanged"
+    else
+        record HANDLERS.antispam-idempotent failed "exit ${rc_a}/${rc_b}; hashes equal: $([[ "${hash_a}" == "${hash_b}" ]] && echo yes || echo no); $(tail -n 3 "${WORK_DIR}/antispam-apply-4.log" | tr '\n' ' ')"
+    fi
+    spam_set_rules '[]' '[]' >/dev/null
+    spam_answer=$(spam_train spam)
+    ham_answer=$(spam_train ham)
+    if jq -e '.ok == true and .result.before != null and .result.after != null and (.result.after.spam == .result.before.spam + 1)' <<<"${spam_answer}" >/dev/null 2>&1 \
+        && jq -e '.ok == true and .result.before != null and .result.after != null and (.result.after.ham == .result.before.ham + 1)' <<<"${ham_answer}" >/dev/null 2>&1; then
+        record HANDLERS.antispam-training passed "train-spam through the executor: learned spam $(jq -c '.result | [.before.spam, .after.spam]' <<<"${spam_answer}"), learned ham $(jq -c '.result | [.before.ham, .after.ham]' <<<"${ham_answer}") by the controller counters"
+    else
+        record HANDLERS.antispam-training failed "spam: $(jq -c . <<<"${spam_answer}" 2>/dev/null | cut -c1-300); ham: $(jq -c . <<<"${ham_answer}" 2>/dev/null | cut -c1-300)"
+    fi
 }
 # The Rspamd controller credential (Amendment 4), checked on the running service. Requests come from the container address, not
 # 127.0.0.1, because the controller trusts loopback without a password; the rspamadm hash check needs a tty for the passphrase.

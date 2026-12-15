@@ -19,7 +19,7 @@ from starlette.concurrency import run_in_threadpool
 from app.adapters.contract import ServiceObservation
 from app.api.v1.deps import get_mail_server
 from app.container import APP_VERSION
-from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_HEAVY, rate_limit
+from app.middleware.route_limit import RATE_LIMIT_CRITICAL, RATE_LIMIT_DEFAULT, RATE_LIMIT_HEAVY, rate_limit
 from app.services.dms_backup import coverage as backup_coverage
 from app.services.dms_views import ServiceRuntime
 from app.services.read_state import BADGE_KEY_PENDING, REFRESH_LIMIT, exhausted
@@ -204,7 +204,7 @@ def show(ctx: Ctx, tab: str = TABS[0][0], pending: Annotated[int, Query(ge=0, le
     return page(ctx, BODY, title=_title(selected), active=active, **_page_context(ctx, selected, pending))
 
 
-@router.post("/system/services")
+@router.post("/system/services", dependencies=[Depends(rate_limit(RATE_LIMIT_DEFAULT))])
 def stage_services(ctx: Ctx, values: FormValues) -> HTMLResponse:
     """Stages the posted service switches; a key the profile does not mark changeable is not offered a tile."""
     tiles: list[AreaTile] = []

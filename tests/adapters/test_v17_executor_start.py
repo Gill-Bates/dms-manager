@@ -29,10 +29,12 @@ from app.adapters.contract import (
     VersionResult,
     WriteStartSettingsParams,
 )
+from app.adapters.v17 import adapter as v17_adapter
 from app.adapters.v17 import executor_start
 from app.adapters.v17.start_operations import APPLY_CHANGE_SET
 from app.adapters.v17.start_set import MANAGED_START_VARIABLES, START_VALUE_DIR, START_VARIABLE_BY_KEY
 from app.config.volume import ManagedVolume
+from app.schemas.capabilities import Capability
 from app.services.start_adoption import is_start_setting
 from app.settings.registry import KEY_MESSAGE_SIZE_LIMIT, default_registry
 from tests.executor_world import RUNNING, ExecutorWorld, executor_module
@@ -465,3 +467,109 @@ def test_adapter_executor_and_registry_handle_the_same_start_variables() -> None
     registry_names = {START_VARIABLE_BY_KEY[d.key].name for d in default_registry().definitions if is_start_setting(d)}
     check_equal(adapter, executor)
     check_equal(adapter, registry_names)
+
+
+# --- anti-spam lists and training -----------------------------------------------------------------------------
+RULE_SYMBOLS = "MANAGER_ALLOW_SENDER MANAGER_BLOCK_IP"
+ALLOW_LIST = {"score": -10, "entries": [{"kind": "sender", "value": "a@example.org"}]}
+BLOCK_LIST = {"score": 10, "entries": [{"kind": "ip", "value": "192.0.2.7"}]}
+EMPTY_ALLOW = {"score": -10, "entries": []}
+EMPTY_BLOCK = {"score": 10, "entries": []}
+
+
+class SpamRig:
+    def __init__(self, world: ExecutorWorld) -> None:
+        self.world = world
+        world.paths.managed_dir.chmod(0o755)
+        world.paths.spam_staging.mkdir(mode=0o700)
+        world.supervisor.state = RUNNING
+        status = world.supervisor.status
+        world.supervisor.status = lambda program=None: status(program) + "rspamd   RUNNING   pid 8, uptime 0:01:00\n"
+        self.dump = ""
+        self.learned = [0, 0]
+        self.learns: list[tuple[str, bytes]] = []
+        executor = world.executor
+        executor.read_configdump = lambda _section: self.dump
+        executor.run_lists_wrapper = lambda: executor_module.WrapperRun(0, "rspamd-lists-apply: reloaded")
+        executor.read_learned = lambda: (self.learned[0], self.learned[1])
+        executor.learn = self._learn
+        volume = ManagedVolume(world.paths.managed_dir, START_FILES)
+        self.adapter = executor_start.ExecutorAdapterV17(volume, version=lambda: CONFIRMED, link=world.link)
+
+    def _learn(self, verdict: str, data: bytes) -> bool:
+        self.learns.append((verdict, data))
+        self.learned[0 if verdict == "spam" else 1] += 1
+        return True
+
+    def run(self, operation: str, parameters: dict[str, Any], role: Role = Role.ADMINISTRATOR) -> Any:
+        return self.adapter.run_operation(OperationCall(operation=operation, parameters=parameters, role=role))
+
+    def set_rules(self, allow: dict[str, Any] = EMPTY_ALLOW, block: dict[str, Any] = EMPTY_BLOCK) -> Any:
+        return self.run("set-spam-rules", {"allow": allow, "block": block})
+
+
+@pytest.fixture
+def spam(executor_world: ExecutorWorld, monkeypatch: pytest.MonkeyPatch) -> SpamRig:
+    # The capabilities stay unproven in the product until the gate evidence exists; the handlers are tested as proven.
+    unproven = tuple(
+        c for c in v17_adapter._UNPROVEN_CAPABILITIES if c not in (Capability.SPAM_RULES, Capability.SPAM_TRAINING)
+    )
+    monkeypatch.setattr(v17_adapter, "_UNPROVEN_CAPABILITIES", unproven)
+    monkeypatch.setattr(v17_adapter, "_UNIMPLEMENTED_CAPABILITIES", frozenset())
+    return SpamRig(executor_world)
+
+
+def test_a_list_change_is_applied_only_when_the_dump_shows_exactly_the_expected_symbols(spam: SpamRig) -> None:
+    spam.dump = "symbols: MANAGER_ALLOW_SENDER; MANAGER_BLOCK_IP;"
+    result = spam.set_rules(ALLOW_LIST, BLOCK_LIST)
+    check_equal(result.status, OperationStatus.SUCCEEDED)
+    check_equal(
+        (
+            result.data.model_dump()["applied"],
+            result.data.model_dump()["reloaded"],
+            result.data.model_dump()["entries"],
+        ),
+        (True, True, 2),
+    )
+
+
+def test_a_removed_entry_is_not_applied_while_the_dump_still_shows_its_symbol(spam: SpamRig) -> None:
+    spam.dump = "symbols: MANAGER_ALLOW_SENDER; MANAGER_BLOCK_IP;"
+    spam.set_rules(ALLOW_LIST, BLOCK_LIST)
+    result = spam.set_rules(ALLOW_LIST)
+    check_equal(result.status, OperationStatus.SUCCEEDED)
+    check_equal(result.data.model_dump()["applied"], False)
+    check("effect is unknown" in result.data.model_dump()["reason"], str(result.data))
+    spam.dump = "symbols: MANAGER_ALLOW_SENDER;"
+    check_equal(spam.set_rules(ALLOW_LIST).data.model_dump()["applied"], True)
+
+
+def test_emptying_both_lists_is_applied_only_when_no_manager_symbol_is_left(spam: SpamRig) -> None:
+    spam.dump = RULE_SYMBOLS
+    check_equal(spam.set_rules().data.model_dump()["applied"], False)
+    spam.dump = ""
+    check_equal(spam.set_rules().data.model_dump()["applied"], True)
+
+
+def test_the_lists_are_read_back_from_the_executor_with_the_symbols_rspamd_shows(spam: SpamRig) -> None:
+    spam.dump = RULE_SYMBOLS
+    spam.set_rules(ALLOW_LIST, BLOCK_LIST)
+    data = spam.run("read-spam-rules", {}, Role.READ_ONLY).data.model_dump()
+    check_equal(data["allow"]["entries"], [{"kind": "sender", "value": "a@example.org"}])
+    check_equal(data["block"]["entries"], [{"kind": "ip", "value": "192.0.2.7/32"}])
+    check_equal(sorted(data["loaded_symbols"]), sorted(RULE_SYMBOLS.split()))
+
+
+def test_training_stages_the_message_and_teaches_it_once(spam: SpamRig) -> None:
+    message = "From: a@example.org\nSubject: x\n\nbody\n"
+    result = spam.run("train-spam", {"message": message, "verdict": "ham"}, Role.OPERATOR)
+    check_equal(result.status, OperationStatus.SUCCEEDED)
+    check_equal(spam.learns, [("ham", message.encode())])
+    check_equal(spam.learned, [0, 1])
+
+
+def test_a_refused_list_is_a_failed_operation_and_leaves_no_rules_file(spam: SpamRig) -> None:
+    entry = {"kind": "ip", "value": "not-an-address"}
+    result = spam.set_rules(block={"score": 10, "entries": [entry]})
+    check(result.status is not OperationStatus.SUCCEEDED, f"a bad entry ended as {result.status}")
+    check(not (spam.world.paths.managed_dir / "rspamd" / "manager-lists.json").exists())

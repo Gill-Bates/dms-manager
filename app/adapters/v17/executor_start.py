@@ -401,7 +401,7 @@ class ExecutorAdapterV17(DmsAdapterV17):
         stage_spam_file(self._spam_link(), "rules.json", json.dumps(document).encode())
         answer = self._executor_call(set_spam_rules)
         expected, shown = answer.get("expected_symbols", []), answer.get("symbols")
-        observed = isinstance(shown, list) and set(expected) <= set(shown)
+        observed = isinstance(shown, list) and set(expected) == set(shown)
         reason = None if observed else "Rspamd's configuration does not show the symbols yet; the effect is unknown."
         entries = sum(answer.get("entries", {}).values())
         return SpamRulesResult(

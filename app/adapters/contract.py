@@ -797,18 +797,22 @@ OPERATIONS: tuple[OperationDefinition, ...] = (
         capabilities=[Capability.SPAM_RULES],
         timeout_seconds=30,
     ),
-    _change(
+    OperationDefinition(
         name="set-spam-rules",
+        classification=Classification.OPERATIONAL_ACTION,
         semantics="Replace the allow and block lists of the manager (sender, domain, IP or CIDR entries, one score "
         "per list, at most 1000 entries). The result is applied only when Rspamd's configuration shows the symbols.",
         parameters=SetSpamRulesParams,
         result=SpamRulesResult,
         capabilities=[Capability.SPAM_RULES],
+        required_role=Role.ADMINISTRATOR,
         functional_errors=["invalid_entry", "too_many_entries", "score_out_of_range"],
         security=[
-            *_WRITE_SECURITY,
+            *_ACTION_SECURITY,
             "the entries are validated again by the executor; the manager never writes the map or config files",
         ],
+        timeout_seconds=30,
+        apply_class=ApplyClass.OPERATIONAL_ACTION,
         idempotent=True,
     ),
     OperationDefinition(

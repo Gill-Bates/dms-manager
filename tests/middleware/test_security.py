@@ -884,6 +884,7 @@ API_BUDGETS = {
     (drift_api, "POST", "/drift/restore"): "10/minute",
     (system_view, "POST", "/system/backup/restore"): "3/minute",
     (system_view, "POST", "/system/backup"): "10/minute",
+    (system_view, "POST", "/system/services"): "60/minute",
     (domains_view, "POST", "/domains/dkim-generate"): "5/minute",
     (onboarding_view, "POST", "/setup/activation/postmaster-login"): "5/minute",
     (domains_view, "POST", "/domains/dns-refresh"): "10/minute",
