@@ -23,8 +23,7 @@ ANTISPAM_SETTINGS: tuple[tuple[str, str, str], ...] = (
     (
         "spam.hfilter.hostname_unknown_score",
         "Score for unresolvable host names",
-        ("A whole number from 0 to 20. The higher it is, the sooner mail from such servers counts as spam"
-        " (and lands in Junk while that is on). Only while the host name check is on."),
+        "A whole number from 0 to 20. Higher counts as spam sooner.",
     ),
     (
         "spam.move_to_junk.enabled",

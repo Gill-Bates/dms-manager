@@ -121,7 +121,7 @@ def _selected(tile: dict[str, Any]) -> object:
 
 
 def _apply_filter_notes(ctx: Ctx, tiles: list[dict[str, Any]]) -> None:
-    """The score is locked while the host name check is off; both greylistings on get a plain hint (DMS discourages it)."""
+    """Lock the score while the host name check is off; hint at both greylistings on (DMS discourages it)."""
     by_key = {tile["key"]: tile for tile in tiles}
     score = by_key[KEY_HFILTER_SCORE]
     score["locked"] = _selected(by_key[KEY_HFILTER]) is not True

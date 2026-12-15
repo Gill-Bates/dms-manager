@@ -78,6 +78,7 @@ ENUM_TEXTS = {
     "PFLOGSUMM_TRIGGER": ("daily_cron", "logrotate"),
     "LOGWATCH_INTERVAL": ("none", "daily", "weekly"),
     "LOGROTATE_INTERVAL": ("daily", "weekly", "monthly"),
+    "RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE": tuple(str(score) for score in range(21)),
 }
 VALUE_TEXT_MAX = 256
 DOMAIN_MAX = 253
@@ -504,8 +505,6 @@ def _is_valid_text(variable_name: str, text: str) -> bool:
         return _is_valid_relay_text(text)
     if variable_name in REPORT_VARIABLES or variable_name == "LOGROTATE_COUNT":
         return _is_valid_report_text(variable_name, text)
-    if variable_name == "RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE":
-        return re.fullmatch(r"0|[1-9]|1[0-9]|20", text) is not None
     return text in ENUM_TEXTS.get(variable_name, {"0", "1"})
 
 

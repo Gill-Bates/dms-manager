@@ -386,9 +386,7 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
             _HFILTER_SCORE_CHARSET,
             "6",
         ),
-        StartVariable(
-            KEY_MARK_SPAM_AS_READ, "MARK_SPAM_AS_READ", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
-        ),
+        StartVariable(KEY_MARK_SPAM_AS_READ, "MARK_SPAM_AS_READ", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
         StartVariable("tls.level", "TLS_LEVEL", _encode_text, _decode_text, _TLS_LEVEL_CHARSET, "modern"),
         StartVariable("smtp.dnsbl.enabled", "ENABLE_DNSBL", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
         StartVariable(

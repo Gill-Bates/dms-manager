@@ -8,13 +8,20 @@
     {% if access.stage and setting.editable and setting.kind == "switch" %}
     {{ ui.binary_switch(setting.switch_label or ("Enable " ~ setting.label), setting.key, checked=(selected_value == true), field_id=setting_id ~ "-value", disabled=setting.blocked, label_hidden=True) }}
     {% endif %}
+    {% if setting.kind == "number" and access.stage and setting.editable %}
+    <div class="ui-field tile-number">
+      <label class="u-visually-hidden" for="{{ setting_id }}-value">{{ setting.label|e }}</label>
+      <input class="ui-input ui-input-compact" id="{{ setting_id }}-value" name="{{ setting.key|e }}" type="number" value="{{ selected_value|e }}" min="{{ setting.minimum }}" max="{{ setting.maximum }}" step="1" inputmode="numeric"{% if setting.locked or setting.blocked %} disabled{% endif %}{% if setting.note %} aria-describedby="{{ setting_id }}-note"{% endif %}>
+    </div>
+    {% endif %}
   </header>
   <p class="text-muted">{{ setting.hint|e }}</p>
   {% if setting.kind == "number" %}
-  {% if access.stage and setting.editable %}
-  {{ ui.field(setting.label, setting.key, value=selected_value, input_type="number", hint=(setting.note or none), field_id=setting_id ~ "-value", size="compact", min=setting.minimum, max=setting.maximum, step=1, inputmode="numeric", disabled=(setting.locked or setting.blocked)) }}
-  {% else %}
+  {% if not (access.stage and setting.editable) %}
   <p>{{ selected_value|e }}</p>
+  {% endif %}
+  {% if setting.note %}
+  <p id="{{ setting_id }}-note" class="text-muted">{{ setting.note|e }}</p>
   {% endif %}
   {% elif setting.note %}
   <p id="{{ setting_id }}-note" class="text-muted">{{ setting.note|e }}</p>

@@ -78,6 +78,7 @@ def world() -> ApiWorld:
 
 
 ABOUT_SUBJECTS = len(Subject)
+STAGED_FILTER_ITEMS = 2
 PAGE_ACCEPT = {"Accept": "text/html,application/xhtml+xml"}
 EXPECTED_ENRICHED_ADDRESSES = 3
 EXPECTED_GEOIP_DATABASES = 2
@@ -1437,7 +1438,7 @@ def test_the_filtering_area_stages_the_host_name_check_its_score_and_mark_as_rea
     for bad in ("21", "-1", "6.5", "", "abc"):
         refused = browser.post("/ui/antispam/filtering", **{"spam.hfilter.hostname_unknown_score": bad})
         assert json.loads(refused.headers["HX-Trigger"])["dms-toast"]["kind"] == "error"
-    assert len(_staged_items(world)) == 2
+    assert len(_staged_items(world)) == STAGED_FILTER_ITEMS
 
 
 def test_the_host_name_score_is_locked_and_not_staged_while_the_host_name_check_is_off(world: ApiWorld) -> None:

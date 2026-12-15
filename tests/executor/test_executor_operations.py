@@ -19,7 +19,7 @@ import socket
 import stat
 import subprocess
 import sys
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -1248,16 +1248,20 @@ def _prepare_rspamd(env: Environment) -> None:
     _rspamd_files(env, greylisting=False, learning=False, junk=False, authenticated=True)
 
 
-def _rspamd_files(
-    env: Environment,
-    *,
-    greylisting: bool,
-    learning: bool,
-    junk: bool,
-    authenticated: bool,
-    hfilter_score: int | None = 6,
-    mark_read: bool = False,
-) -> None:
+@dataclass(frozen=True)
+class RspamdState:
+    greylisting: bool
+    learning: bool
+    junk: bool
+    authenticated: bool
+    hfilter_score: int | None = 6
+    mark_read: bool = False
+
+
+def _rspamd_files(env: Environment, **fields: Any) -> None:
+    state = RspamdState(**fields)
+    greylisting, learning, junk = state.greylisting, state.learning, state.junk
+    authenticated, hfilter_score, mark_read = state.authenticated, state.hfilter_score, state.mark_read
     hfilter = env.fs / HFILTER_CONF
     hfilter.parent.mkdir(parents=True, exist_ok=True)
     hfilter.unlink(missing_ok=True)

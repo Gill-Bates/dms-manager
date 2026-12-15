@@ -111,7 +111,8 @@ def test_the_page_lists_the_start_settings_of_the_registry_without_the_moved_one
     definitions = [d for d in world.services.staging.registry.definitions if is_start_setting(d)]
     expected = {d.key for d in definitions if not _moved(d)}
     moved = {d.key for d in definitions if _moved(d)}
-    assert moved >= MOVED_KEYS | {"spam.greylisting.enabled", "services.clamav.enabled"}
+    antispam_keys = {"spam.hfilter.enabled", "spam.hfilter.hostname_unknown_score", "spam.mark_as_read.enabled"}
+    assert moved >= MOVED_KEYS | antispam_keys | {"spam.greylisting.enabled", "services.clamav.enabled"}
     assert not moved & set(re.findall(r'data-setting-key="([^"]+)"', page))
     assert "forwarding.srs.exclude_domains" in expected and "forwarding.srs.enabled" not in expected
     assert 'id="area-spam"' not in page and 'id="area-services"' not in page
