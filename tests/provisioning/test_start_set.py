@@ -493,7 +493,7 @@ def _is_valid_text(variable_name: str, text: str) -> bool:
     """Independent oracle for a valid managed value file text."""
     if text == "":
         return variable_name in EMPTY_RESET_VARIABLES
-    if variable_name.startswith("POSTFIX_"):
+    if variable_name in {"POSTFIX_MESSAGE_SIZE_LIMIT", "POSTFIX_MAILBOX_SIZE_LIMIT"}:
         return re.fullmatch(r"0|[1-9][0-9]*", text) is not None and int(text) <= LONG_MAX
     if variable_name == "SRS_EXCLUDE_DOMAINS":
         return (

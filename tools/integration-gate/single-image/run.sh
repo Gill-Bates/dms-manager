@@ -506,7 +506,7 @@ function record_not_executed() {
     local reason="$1" group id status detail
     declare -A groups=(
         [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root manager-reads-mail-log queue-read-as-manager"
-        [HANDLERS]="h1-on h1-idempotent h1-off h2-on h2-idempotent h2-off rspamd-controller h3 h3-dnsbl h3-spoof h3-mailbox-limit h4-on h4-config h4-off h4-reuse h5-pflogsumm h5-logwatch h5-addresses h5-logrotate"
+        [HANDLERS]="h1-on h1-idempotent h1-off h2-on h2-idempotent h2-off rspamd-controller h2-hfilter h2-mark-as-read h3 h3-dnsbl h3-spoof h3-mailbox-limit h3-reject-unknown-hostname h4-on h4-config h4-off h4-reuse h5-pflogsumm h5-logwatch h5-addresses h5-logrotate"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity services-page-follows-supervisord failed-apply-recovery message-size-limit"
         [SECURITY]="manager-process-privileges root-consumed-file-inventory negative-checks hostile-valid-inputs"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"

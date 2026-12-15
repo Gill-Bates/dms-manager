@@ -141,7 +141,123 @@ function handlers_h2() {
     fi
     handlers_rspamd_controller
     handlers_antispam
+    handlers_h2_hfilter
+    handlers_h2_mark_as_read
     close_scenario
+}
+# The Rspamd host name filter (RSPAMD_HFILTER, score) and MARK_SPAM_AS_READ through the executor path.
+HFILTER_CONF=/etc/rspamd/local.d/hfilter_group.conf
+function h2f_state() { executor_call "${S_CONTAINER}" read-state '{"area":"rspamd"}' | jq -c '.result | [.hfilter, .hfilter_score]'; }
+function h2f_file() {
+    root_exec "${S_CONTAINER}" bash -c "f=${HFILTER_CONF}; if [[ -f \$f ]]; then sed -n 's/^[[:space:]]*score[[:space:]]*=[[:space:]]*\\([0-9]*\\);.*/\\1/p' \$f | head -n 1; else echo absent; fi"
+}
+function h2f_file_hash() { root_exec "${S_CONTAINER}" bash -c "sha256sum ${HFILTER_CONF} 2>&1"; }
+# Informational only: what the running Rspamd reports for the group; the observation itself rests on the file.
+function h2f_dump() { timeout 120 docker exec "${S_CONTAINER}" rspamadm configdump 2>&1 | grep -i -m 3 -A2 'HFILTER_HOSTNAME_UNKNOWN' | tr '\n' ' ' | tr -s ' ' | cut -c1-200; }
+function h2f_step() {
+    local want_state="$1" want_file="$2" label="$3" got_state got_file
+    got_state=$(h2f_state)
+    got_file=$(h2f_file)
+    trace+="${label}: observed ${got_state}, file ${got_file}; "
+    [[ "${got_state}" == "${want_state}" && "${got_file}" == "${want_file}" ]] || failures+=("${label}: observed ${got_state} file ${got_file}, wanted ${want_state} file ${want_file}")
+}
+function handlers_h2_hfilter() {
+    local answer failures=() trace="" hash_a hash_b rc mail dump
+    h2f_step '[true,6]' 6 "DMS defaults"
+    answer=$(h3_apply RSPAMD_HFILTER=0)
+    h4_answer_ok "${answer}" || failures+=("HFILTER=0 answer: $(jq -c . <<<"${answer}" 2>/dev/null | cut -c1-300)")
+    h2f_step '[false,null]' absent "RSPAMD_HFILTER=0"
+    h2_rspamd_running || failures+=("rspamd not RUNNING with the filter off")
+    answer=$(h3_apply RSPAMD_HFILTER=1 RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE=12)
+    h4_answer_ok "${answer}" || failures+=("HFILTER=1 score 12 answer: $(jq -c . <<<"${answer}" 2>/dev/null | cut -c1-300)")
+    h2f_step '[true,12]' 12 "RSPAMD_HFILTER=1 score 12"
+    dump=$(h2f_dump)
+    answer=$(h3_apply RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE=0)
+    h4_answer_ok "${answer}" || failures+=("score 0 answer: $(jq -c . <<<"${answer}" 2>/dev/null | cut -c1-300)")
+    h2f_step '[true,0]' 0 "score 0"
+    answer=$(h3_apply RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE=20)
+    h4_answer_ok "${answer}" || failures+=("score 20 answer: $(jq -c . <<<"${answer}" 2>/dev/null | cut -c1-300)")
+    h2f_step '[true,20]' 20 "score 20"
+    answer=$(h3_apply RSPAMD_HFILTER_HOSTNAME_UNKNOWN_SCORE=6)
+    h4_answer_ok "${answer}" || failures+=("score 6 answer: $(jq -c . <<<"${answer}" 2>/dev/null | cut -c1-300)")
+    h2f_step '[true,6]' 6 "reset to score 6"
+    hash_a=$(h2f_file_hash)
+    timeout 300 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/rspamd-apply >"${WORK_DIR}/h2f-again-1.log" 2>&1
+    rc=$?
+    timeout 300 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/rspamd-apply >"${WORK_DIR}/h2f-again-2.log" 2>&1
+    rc="${rc}/$?"
+    hash_b=$(h2f_file_hash)
+    [[ "${rc}" == 0/0 && -n "${hash_a}" && "${hash_a}" == "${hash_b}" ]] || failures+=("rspamd-apply twice more: exit ${rc}, file hash '${hash_a:0:16}' then '${hash_b:0:16}'")
+    h2f_step '[true,6]' 6 "after rspamd-apply twice"
+    h2_rspamd_running || failures+=("rspamd not RUNNING at the end")
+    mail=$(h1_mail_accepted)
+    [[ "${mail}" == accepted ]] || failures+=("mail after the applies: ${mail}")
+    if [[ ${#failures[@]} -eq 0 ]]; then
+        record HANDLERS.h2-hfilter passed "RSPAMD_HFILTER and the score through the executor: ${trace}rspamd-apply twice more exit ${rc} with an unchanged file; rspamd RUNNING; mail ${mail}; running Rspamd report (informational): ${dump:-nothing found}"
+    else
+        record HANDLERS.h2-hfilter failed "$(IFS=';'; echo "${failures[*]}"); ${trace}"
+    fi
+}
+MARK_FOLDERS_SCRIPT='
+import imaplib, ssl, sys
+address, token = sys.argv[1:3]
+password = sys.stdin.readline().rstrip("\n")
+context = ssl.create_default_context()
+context.check_hostname = False
+context.verify_mode = ssl.CERT_NONE
+found = []
+with imaplib.IMAP4_SSL("127.0.0.1", 993, ssl_context=context, timeout=30) as imap:
+    imap.login(address, password)
+    for folder in ("INBOX", "Junk"):
+        if imap.select(folder, readonly=True)[0] != "OK":
+            continue
+        for number in imap.search(None, "SUBJECT", token)[1][0].split():
+            flags = imap.fetch(number, "(FLAGS)")[1][0].decode()
+            found.append(folder + ":" + ("Seen" if "\\Seen" in flags else "unseen"))
+print(",".join(found) or "none")'
+# Delivery through the LMTP socket Postfix uses runs the Sieve after scripts; Rspamd rejects a GTUBE message at SMTP, so the X-Spam header it would add is set by hand.
+LMTP_SCRIPT='
+import smtplib, sys
+rcpt, token = sys.argv[1:3]
+gtube = "XJS*C4JDBQADN1.NSBN3*2IDNEN*GTUBE-STANDARD-ANTI-UBE-TEST-EMAIL*C.34X"
+body = "From: gate-spam@spam-probe.test\nTo: " + rcpt + "\nSubject: " + token + "\nX-Spam: Yes\nMessage-ID: <" + token + "@spam-probe.test>\n\n" + gtube + "\n"
+with smtplib.LMTP("/var/run/dovecot/lmtp", timeout=60) as lmtp:
+    lmtp.sendmail("gate-spam@spam-probe.test", [rcpt], body)
+print("delivered")'
+function mark_deliver() {
+    timeout 120 docker exec -u 0 "${S_CONTAINER}" python3 -c "${LMTP_SCRIPT}" "postmaster@${LIFECYCLE_DOMAIN}" "$1" 2>&1 | tail -n 1
+}
+function mark_folders() {
+    printf '%s\n' "${S_PM_PW}" | timeout 120 docker exec -i "${S_CONTAINER}" python3 -c "${MARK_FOLDERS_SCRIPT}" "postmaster@${LIFECYCLE_DOMAIN}" "$1" 2>&1 | tail -n 1
+}
+function mark_state() { executor_call "${S_CONTAINER}" read-state '{"area":"rspamd"}' | jq -c '.result | [.mark_as_read, .move_to_junk]'; }
+function handlers_h2_mark_as_read() {
+    local answer failures=() trace="" token_on="markon${RANDOM}${RANDOM}" token_off="markoff${RANDOM}${RANDOM}" state delivered seen_on seen_off
+    answer=$(h3_apply MARK_SPAM_AS_READ=1 MOVE_SPAM_TO_JUNK=1)
+    h4_answer_ok "${answer}" || failures+=("MARK_SPAM_AS_READ=1 answer: $(jq -c . <<<"${answer}" 2>/dev/null | cut -c1-300)")
+    state=$(mark_state)
+    trace+="on: observed ${state}; "
+    [[ "${state}" == "[true,true]" ]] || failures+=("observed ${state} with the key on, wanted [true,true]")
+    h2_rspamd_running || failures+=("rspamd not RUNNING with the key on")
+    delivered=$(mark_deliver "${token_on}")
+    seen_on=$(mark_folders "${token_on}")
+    trace+="spam message delivered (${delivered}) with the key on: ${seen_on}; "
+    # FINDING when this differs: the Seen flag of the 60 script did not survive the fileinto of the 70 script (unverified Pigeonhole behaviour).
+    [[ "${seen_on}" == "Junk:Seen" ]] || failures+=("FINDING: with MARK_SPAM_AS_READ=1 and MOVE_SPAM_TO_JUNK=1 the delivered spam message is ${seen_on}, wanted Junk:Seen")
+    answer=$(h3_apply MARK_SPAM_AS_READ=0)
+    h4_answer_ok "${answer}" || failures+=("MARK_SPAM_AS_READ=0 answer: $(jq -c . <<<"${answer}" 2>/dev/null | cut -c1-300)")
+    state=$(mark_state)
+    trace+="off: observed ${state}; "
+    [[ "${state}" == "[false,true]" ]] || failures+=("observed ${state} with the key off, wanted [false,true]")
+    delivered=$(mark_deliver "${token_off}")
+    seen_off=$(mark_folders "${token_off}")
+    trace+="spam message delivered (${delivered}) with the key off: ${seen_off}; "
+    [[ "${seen_off}" == "Junk:unseen" ]] || failures+=("with MARK_SPAM_AS_READ=0 the delivered spam message is ${seen_off}, wanted Junk:unseen")
+    if [[ ${#failures[@]} -eq 0 ]]; then
+        record HANDLERS.h2-mark-as-read passed "MARK_SPAM_AS_READ through the executor with Move-to-Junk on: ${trace}the Seen flag survives the fileinto; read over IMAP"
+    else
+        record HANDLERS.h2-mark-as-read failed "$(IFS=';'; echo "${failures[*]}"); ${trace}"
+    fi
 }
 # Anti-spam lists and manual training (task 42): the manager stages, the executor writes the maps and reloads Rspamd.
 SPAM_STAGING=/var/lib/dms-manager/executor-staging/spam
@@ -349,6 +465,39 @@ function handlers_h3_effects() {
     h3_effect_check h3-spoof "security.sender_spoof_protection.enabled" h3_spoof_observed on off SPOOF_PROTECTION=1 SPOOF_PROTECTION=0
     h3_effect_check h3-mailbox-limit "mail.mailbox_size_limit" h3_mailbox_observed "51200000/51200000" "0/0" POSTFIX_MAILBOX_SIZE_LIMIT=51200000 POSTFIX_MAILBOX_SIZE_LIMIT=0
 }
+# POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME: the token in dms_smtpd_sender_restrictions, set and removed without touching the rest.
+function h3_restrictions() { h3_postconf dms_smtpd_sender_restrictions; }
+function h3_reject_count() { h3_restrictions | tr ',' '\n' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//' | grep -cx reject_unknown_client_hostname || true; }
+function h3_reject_state() { executor_call "${S_CONTAINER}" read-state '{"area":"postfix"}' | jq -c '.result.reject_unknown_hostname'; }
+function handlers_h3_reject() {
+    local base on off with_token again_1 again_2 state_on state_off count_on count_again count_off running_on running_off rc mail
+    base=$(h3_restrictions)
+    on=$(h3_apply POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME=1)
+    with_token=$(h3_restrictions)
+    state_on=$(h3_reject_state)
+    count_on=$(h3_reject_count)
+    running_on=$(h3_postfix_running)
+    timeout 300 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/postfix-apply >"${WORK_DIR}/h3-reject-again-1.log" 2>&1
+    rc=$?
+    timeout 300 docker exec -u 0 "${S_CONTAINER}" /opt/dms-image/wrappers/postfix-apply >"${WORK_DIR}/h3-reject-again-2.log" 2>&1
+    rc="${rc}/$?"
+    count_again=$(h3_reject_count)
+    again_1=$(h3_restrictions)
+    off=$(h3_apply POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME=0)
+    again_2=$(h3_restrictions)
+    state_off=$(h3_reject_state)
+    count_off=$(h3_reject_count)
+    running_off=$(h3_postfix_running)
+    mail=$(h1_mail_accepted)
+    if h4_answer_ok "${on}" && h4_answer_ok "${off}" \
+        && [[ -n "${base}" && "${base}" != *reject_unknown_client_hostname* && "${state_on}" == true && "${count_on}" == 1 && "${with_token}" == "${base}, reject_unknown_client_hostname" ]] \
+        && [[ "${rc}" == 0/0 && "${count_again}" == 1 && "${again_1}" == "${with_token}" ]] \
+        && [[ "${state_off}" == false && "${count_off}" == 0 && "${again_2}" == "${base}" && "${running_on}" == 2 && "${running_off}" == 2 && "${mail}" == accepted ]]; then
+        record HANDLERS.h3-reject-unknown-hostname passed "POSTFIX_REJECT_UNKNOWN_CLIENT_HOSTNAME through the executor: observed ${state_on} with the token once (${count_on}); postfix-apply twice more exit ${rc}, still once (${count_again}); reset observed ${state_off}, dms_smtpd_sender_restrictions identical to the start (${base}); postfix and dovecot RUNNING; mail ${mail}"
+    else
+        record HANDLERS.h3-reject-unknown-hostname failed "start '${base}'; on: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-300), observed ${state_on}, value '${with_token}', count ${count_on}; again exit ${rc}, count ${count_again}; off: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-300), observed ${state_off}, value '${again_2}', count ${count_off}; running ${running_on}/${running_off}; mail ${mail}"
+    fi
+}
 # One checkpoint for the group: three easily observed keys plus the postscreen action; the rest is covered by the unit tests.
 function handlers_h3() {
     local on off state size relay running_on running_off
@@ -369,6 +518,7 @@ function handlers_h3() {
         record HANDLERS.h3 failed "on: $(jq -c . <<<"${on}" 2>/dev/null | cut -c1-600); state: ${state}; SIZE: ${size}; relayhost: ${relay}; running ${running_on}; off: $(jq -c . <<<"${off}" 2>/dev/null | cut -c1-400); running ${running_off}"
     fi
     handlers_h3_effects
+    handlers_h3_reject
     close_scenario
 }
 # H4: the three SRS keys through the executor; the rewrite is proven at the lookup port Postfix itself queries, not by forwarding a mail to an outside host.

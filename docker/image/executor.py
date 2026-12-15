@@ -288,7 +288,7 @@ _HFILTER_SCORE = re.compile(r"^\s*score\s*=\s*([0-9]{1,2})\s*;", re.MULTILINE)
 _HFILTER_SCORE_MAX = 20
 _AUTHENTICATED_SETTING = re.compile(r'^\s*"?authenticated"?\s*[=:]?\s*\{', re.MULTILINE)
 POSTFIX_QUOTA_CONF = "/etc/dovecot/conf.d/90-quota.conf"
-REJECT_UNKNOWN_HOSTNAME_TOKEN = "reject_unknown_client_hostname"
+REJECT_UNKNOWN_HOSTNAME_RESTRICTION = "reject_unknown_client_hostname"
 # Read-only `postconf -h` list of the Postfix observation; the answer has one line per name, in this order.
 POSTFIX_PARAMETERS = (
     "smtpd_sender_login_maps",
@@ -2253,7 +2253,7 @@ def _agreed(checks: Mapping[str, tuple[bool | None, bool | None]]) -> bool | Non
 
 def _has_reject_unknown_hostname(values: Mapping[str, str]) -> bool:
     tokens = (token.strip() for token in values["dms_smtpd_sender_restrictions"].split(","))
-    return REJECT_UNKNOWN_HOSTNAME_TOKEN in tokens
+    return REJECT_UNKNOWN_HOSTNAME_RESTRICTION in tokens
 
 
 def _postfix_restrictions() -> str | None:
