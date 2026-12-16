@@ -269,7 +269,7 @@ def test_the_host_data_directories_are_never_committed() -> None:
 
 
 def test_the_nosymfollow_host_mount_is_documented_as_optional_hardening_and_not_required_by_compose() -> None:
-    guide = (ROOT / "docs" / "first-start.md").read_text(encoding="utf-8")
+    guide = (ROOT / "docs" / "getting-started" / "installation.md").read_text(encoding="utf-8")
     assert "Optional security hardening" in guide
     assert "nosymfollow" in guide.split("Optional security hardening", 1)[1]
     assert "nosymfollow" not in COMPOSE.read_text(encoding="utf-8"), "no mount option Compose cannot express"

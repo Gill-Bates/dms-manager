@@ -134,7 +134,7 @@ It runs in the same container as DMS and stores its data in SQLite.
 ## Quick start
 
 The Compose file in `docker/` starts the unified image `docker.cirrio.de/dms-manager:latest`, which holds the pinned
-DMS and the manager. To build the image yourself, see [Build the image](first-start.md#build-the-image).
+DMS and the manager. To build the image yourself, see [Build the image](getting-started/installation.md#build-the-image).
 
 ```bash
 git clone https://github.com/Gill-Bates/dms-manager.git
@@ -145,7 +145,7 @@ docker compose up -d
 !!! note "DMS starts after the setup"
     `docker compose up -d` starts the one container with the manager. You configure host name, domain, postmaster
     and TLS in the browser; the manager then stages the start files, and the executor applies them and starts DMS.
-    Until the wizard has finished, the mail ports stay closed, which is expected. See [First start](first-start.md).
+    Until the wizard has finished, the mail ports stay closed, which is expected. See [Getting started](getting-started/quick-start.md).
     The DMS version is part of the release; you do not enter it.
 
 !!! danger "Keep the keys"
@@ -157,7 +157,7 @@ The manager listens on `127.0.0.1:8000` of the Docker host. Open `http://127.0.0
 change the initial password, which the manager prints in its container log until you change it (`docker logs dms-manager`).
 Earlier log lines keep that password, which is invalid after the change.
 
-[:material-rocket-launch: First start](first-start.md){ .md-button .md-button--primary }
+[:material-rocket-launch: Quick start](getting-started/quick-start.md){ .md-button .md-button--primary }
 [:material-swap-horizontal: Reverse proxy](configuration/reverse-proxy.md){ .md-button }
 
 ## Security

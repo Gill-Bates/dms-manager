@@ -1,7 +1,7 @@
 # Troubleshooting
 
 Find the symptom, then follow the link or the fix. Problems of the root bootstrap (`image-init`) at the start of the container, such as exit code 4, are described in
-[First start](first-start.md#directories-and-rights); its messages are in `docker compose logs`.
+[Installation](getting-started/installation.md#directories-and-rights); its messages are in `docker compose logs`.
 
 ## The manager does not start
 
@@ -29,7 +29,7 @@ The manager logs one line that names the cause and exits.
 | HTTP 429 for every user behind a proxy; log warning `... carries X-Forwarded-For or Forwarded, but the peer is not trusted` | The proxy is not in `DMS_MANAGER_TRUSTED_PROXIES`, so all users share its address and its budget. | [Reverse proxy](configuration/reverse-proxy.md#warning-about-an-unlisted-proxy) |
 | HTTP 503 `Retry-After: 10` on `/ui/events`; log `event stream refused; open stream cap reached` | 200 live update streams are open. | Close browser tabs, or wait: [Rate limiting](security/rate-limiting.md#live-update-stream). |
 | HTTP 429 `too many failed attempts; try again later` | Five failed sign-ins within 15 minutes. | Wait for the time in `Retry-After`. A private source address locks only the account. |
-| HTTP 428 `password_change_required` | The account still has its initial password. | Change the password in the GUI, see [First start](first-start.md#initial-administrator). |
+| HTTP 428 `password_change_required` | The account still has its initial password. | Change the password in the GUI, see [First steps](getting-started/first-steps.md#initial-administrator). |
 | HTTP 401 with an API key | The key is invalid, expired or disabled. | Create a new key, see [API authentication](api/authentication.md#create-and-manage-keys). |
 | HTTP 413 | The request body is larger than the limit (1 MiB by default). | Send less data, or raise `DMS_MANAGER_MAX_BODY_BYTES`. |
 
@@ -69,7 +69,7 @@ removes it. Both are recorded in the audit log; see [Blocked change sets](featur
 | --- | --- | --- |
 | Gaps in mail traffic, or the *Logs* page shows that `mail.log` is not readable | The root bootstrap could not grant read access to `mailserver/logs`, for example on NFS or CIFS without ACL support (not tested; the grant is proven only for the filesystem and DMS 17.0.0 of the integration gate). Its log line `mail log access for the manager` in `docker compose logs` names the state. | [Dashboard metrics](features/dashboard-metrics.md#mail-log-access) |
 | Spam statistics unavailable | The Rspamd controller password file is missing. | [Dashboard metrics](features/dashboard-metrics.md#rspamd-access) |
-| Quota usage unavailable | The reason names the step that failed: `master account not provisioned`, `master account credential unreadable`, `imap unreachable`, `imap tls handshake or certificate verification failed` or `master login rejected`. | [First start](first-start.md#quota-master-account) |
+| Quota usage unavailable | The reason names the step that failed: `master account not provisioned`, `master account credential unreadable`, `imap unreachable`, `imap tls handshake or certificate verification failed` or `master login rejected`. | [Installation](getting-started/installation.md#quota-master-account) |
 
 ## Read the manager log
 

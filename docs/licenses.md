@@ -5,8 +5,10 @@ attribution for code adapted from another project.
 
 ## Docker Mailserver
 
-DMS Manager runs the unmodified official [Docker Mailserver](https://github.com/docker-mailserver/docker-mailserver)
-image (MIT). No DMS code is part of this project.
+The DMS Manager image is built on the official [Docker Mailserver](https://github.com/docker-mailserver/docker-mailserver)
+image (MIT). The project replaces one DMS helper in it, `helpers/error.sh`, with a modified copy of the v17.0.0 file
+(changed: `_shutdown`), kept in `docker/image/patches/error.sh`. That file is under the MIT License, Copyright (c) the
+docker-mailserver contributors.
 
 ## Runtime dependencies
 

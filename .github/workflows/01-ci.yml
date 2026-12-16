@@ -47,7 +47,7 @@ on:
       - package-lock.json
       - playwright.config.mjs
       - DESIGN.md
-      - docs/first-start.md
+      - docs/getting-started/installation.md
       - docker/docker-compose.yml
       - setup.conf
   pull_request:
@@ -91,7 +91,7 @@ on:
       - package-lock.json
       - playwright.config.mjs
       - DESIGN.md
-      - docs/first-start.md
+      - docs/getting-started/installation.md
       - docker/docker-compose.yml
       - setup.conf
   workflow_dispatch:

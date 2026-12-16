@@ -55,7 +55,7 @@ Missing data appears in a short guidance list below the cards, with a link to th
 | --- | --- | --- |
 | Spam rate | Share of spam among scanned messages, last 24 hours | Rspamd statistics, see [Rspamd access](#rspamd-access) |
 | Mail traffic – last 24 hours | Inbound and outbound mail over time, with range buttons | Readable `mail.log` (checked at runtime, see [Mail log access](#mail-log-access)) |
-| Quota usage per mailbox | Dovecot quota per mailbox | Quota master account, see [First start](../first-start.md#quota-master-account) |
+| Quota usage per mailbox | Dovecot quota per mailbox | Quota master account, see [Installation](../getting-started/installation.md#quota-master-account) |
 | Services | *All services healthy* with a check icon, or only the services that need attention | Service probes, see [Services tile](#services-tile) |
 
 ### Services tile

@@ -26,7 +26,9 @@ license.md
 nav = [
   { "Home" = "index.md" },
   { "Getting started" = [
-      { "First start" = "first-start.md" },
+      { "Quick start" = "getting-started/quick-start.md" },
+      { "Installation" = "getting-started/installation.md" },
+      { "First steps" = "getting-started/first-steps.md" },
   ] },
   { "Features" = [
       { "Changes and drift" = "features/changes-and-drift.md" },

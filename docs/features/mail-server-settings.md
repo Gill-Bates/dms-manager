@@ -187,7 +187,7 @@ The page lists only settings you can change. These service switches are not offe
 | Fail2ban | Unsupported. Compose does not grant the container right it needs. |
 | Fetchmail, Getmail | Unsupported. The manager does not manage their configuration files. |
 
-Host name, mail domain, postmaster and TLS are fixed by the wizard, see [First start](../first-start.md).
+Host name, mail domain, postmaster and TLS are fixed by the wizard, see [Getting started](../getting-started/quick-start.md).
 
 ## Debug log
 

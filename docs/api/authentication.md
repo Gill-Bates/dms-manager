@@ -50,4 +50,4 @@ A request with a session cookie that changes data (not `GET`, `HEAD`, `OPTIONS`)
 
 An account with a pending initial password change gets HTTP 428 `password_change_required` on every endpoint except
 `GET /api/v1/me`, `POST /api/v1/auth/logout` and `POST /api/v1/me/complete-required-change`. The initial password is
-described in [First start](../first-start.md#initial-administrator).
+described in [First steps](../getting-started/first-steps.md#initial-administrator).

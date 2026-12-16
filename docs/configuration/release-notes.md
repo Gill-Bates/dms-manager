@@ -15,7 +15,7 @@ If you upgrade from an earlier version:
 
 1. Stop the stack and move the old manager database out of the way (a copy is enough for reference).
 2. Start the stack again. The manager creates an empty database and prints a new initial administrator password, see
-   [First start](../first-start.md#initial-administrator). Users and staged changes of the old database are gone.
+   [First steps](../getting-started/first-steps.md#initial-administrator). Users and staged changes of the old database are gone.
 3. Backups made by an older schema cannot be restored. Create a new backup after the setup, see
    [Backup & update](../features/backup-restore.md).
 
@@ -29,6 +29,6 @@ If you upgrade from an earlier version:
 - The setting `dkim.signing.engine` is rejected as `unsupported`, no longer as `not_translatable`.
 - The root bootstrap accepts an existing session or backup key only with mode `0400`, `0600` or `0440`. A key with
   another mode, such as `0644`, stops the start at the next `docker compose up` and names the `chmod` command. No key
-  is changed or rotated. See [First start](../first-start.md#start-the-stack).
+  is changed or rotated. See [Installation](../getting-started/installation.md#what-every-start-does).
 
 The full list of changes is in the [changelog](https://github.com/Gill-Bates/dms-manager/blob/main/CHANGELOG.md).

@@ -73,4 +73,4 @@ an audit entry (`data.reset`). The audit log and all other manager data stay unt
 ## Initial administrator
 
 The first administrator and its password are created at the first start and must be changed at the first sign-in. See
-[First start](../first-start.md#initial-administrator).
+[First steps](../getting-started/first-steps.md#initial-administrator).

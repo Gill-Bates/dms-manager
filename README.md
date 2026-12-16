@@ -18,7 +18,7 @@
 
 <p align="center">
   <a href="https://gill-bates.github.io/dms-manager/"><img src="https://img.shields.io/badge/Documentation-2ea44f?style=for-the-badge&logo=readthedocs&logoColor=white" alt="Documentation"></a>
-  <a href="https://gill-bates.github.io/dms-manager/first-start/"><img src="https://img.shields.io/badge/First%20Start-0a7bbb?style=for-the-badge&logo=docker&logoColor=white" alt="First Start"></a>
+  <a href="https://gill-bates.github.io/dms-manager/getting-started/quick-start/"><img src="https://img.shields.io/badge/Getting%20started-0a7bbb?style=for-the-badge&logo=docker&logoColor=white" alt="Getting started"></a>
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Changelog-f2a900?style=for-the-badge" alt="Changelog"></a>
 </p>
 
@@ -33,7 +33,7 @@ Changes reach DMS through an apply engine and versioned DMS adapters.
 > [!NOTE]
 > DMS Manager is in development. The Compose file in `docker/` starts the image
 > `docker.cirrio.de/dms-manager:latest`; to build it yourself, see
-> [First Start](https://gill-bates.github.io/dms-manager/first-start/#build-the-image).
+> [Getting started](https://gill-bates.github.io/dms-manager/getting-started/installation/#build-the-image).
 
 ---
 
@@ -69,7 +69,7 @@ the prototype generates a one-time password and prints it.
 `uv sync` needs access to the private Git libraries listed in `uv.lock`.
 
 The full stack starts from the `docker/` directory with `docker compose up -d`. Then sign in and finish the setup
-wizard; there is no second command. See [First Start](https://gill-bates.github.io/dms-manager/first-start/) for
+wizard; there is no second command. See [Getting started](https://gill-bates.github.io/dms-manager/getting-started/quick-start/) for
 the directories, the keys and the wizard.
 
 > [!WARNING]
@@ -81,7 +81,7 @@ the directories, the keys and the wizard.
 ## 📚 Documentation
 
 Full documentation: **<https://gill-bates.github.io/dms-manager/>**
-[First Start](https://gill-bates.github.io/dms-manager/first-start/) ·
+[Getting started](https://gill-bates.github.io/dms-manager/getting-started/quick-start/) ·
 [Reverse proxy](https://gill-bates.github.io/dms-manager/configuration/reverse-proxy/) ·
 [Backup and update](https://gill-bates.github.io/dms-manager/features/backup-restore/) ·
 [Dashboard metrics](https://gill-bates.github.io/dms-manager/features/dashboard-metrics/) ·

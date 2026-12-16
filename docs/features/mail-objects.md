@@ -110,7 +110,7 @@ after the plan is confirmed, see [Changes and drift](changes-and-drift.md). The 
 | Password | A new password. The manager stores only the hash and shows it in no diff or response. |
 | Remove | The mailbox no longer exists. |
 The *Quota monitoring* tab of the *Mailboxes* page (`/ui/mailboxes#quota`) shows the used quota per mailbox. It needs the quota master account, see
-[First start](../first-start.md#quota-master-account).
+[Installation](../getting-started/installation.md#quota-master-account).
 
 The *Storage usage* column of the mailbox list reads the same quota snapshot. A value shows in KiB, MiB or GiB, *Analyzing* while the
 first read runs, and *n/a* when it is not a number. A mailbox without a quota limit has no usage in the mail server's answer: its

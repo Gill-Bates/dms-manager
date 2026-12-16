@@ -435,7 +435,7 @@ def test_ci_filters_pushes_and_pull_requests_to_code_and_pipeline_inputs() -> No
         "pyproject.toml": True,
         "package-lock.json": True,
         "DESIGN.md": True,
-        "docs/first-start.md": True,
+        "docs/getting-started/installation.md": True,
         "docker/docker-compose.yml": True,
         ".agents/contracts/settings/settings-schema.json": True,
         "app/docs/README.md": False,
