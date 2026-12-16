@@ -48,23 +48,12 @@ pre,
     filter: invert(1);
 }
 
-/* Grid cards on the home page */
+/* Grid cards: wider tracks and more air than the theme default; card chrome comes from the theme. */
 .grid.cards {
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
     gap: 1rem;
     margin: 2rem 0;
-}
-
-.grid.cards > * {
-    border: 1px solid var(--md-default-fg-color--lightest);
-    border-radius: 8px;
-    padding: 1.5rem;
-    transition: box-shadow 0.2s;
-}
-
-.grid.cards > *:hover {
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
 }
 
 /* Material icons in lists/cards */
@@ -82,6 +71,11 @@ pre,
     margin: 1em 0;
 }
 
+/* Tip admonitions follow the accent colour. */
+.md-typeset .admonition.tip {
+    border-left-color: var(--md-accent-fg-color);
+}
+
 /* Give buttons a little breathing room */
 .md-button {
     margin: 0.2rem;
@@ -95,6 +89,10 @@ pre,
 .md-typeset table:not([class]) th {
     background-color: var(--md-default-fg-color--lightest);
     font-weight: 600;
+}
+
+.md-clipboard {
+    color: var(--md-primary-fg-color);
 }
 
 /* Mermaid diagrams: use theme colors, transparent background */

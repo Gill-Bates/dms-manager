@@ -18,6 +18,11 @@ exclude_docs = """
 AGENTS.md
 **/AGENTS.md
 """
+# Copied in from the repository root by 04-docs-build.yml, linked from pages (see docs/AGENTS.md).
+not_in_nav = """
+changelog.md
+license.md
+"""
 nav = [
   { "Home" = "index.md" },
   { "Getting started" = [
@@ -57,16 +62,19 @@ nav = [
   ] },
 ]
 [project.theme]
+# classic is the Material look that extra.css styles.
 variant = "classic"
 language = "en"
 logo = "assets/dms-manager-logo.svg"
 favicon = "assets/dms-manager-favicon.svg"
+# No external font loading: extra.css serves IBM Plex from docs/assets/fonts.
 font = false
 features = [
   "navigation.instant",
   "navigation.tracking",
   "navigation.tabs",
   "navigation.sections",
+  "navigation.expand",
   "navigation.top",
   "navigation.footer",
   "navigation.prune",
@@ -89,6 +97,10 @@ icon.view = "material/eye"
 [project.plugins.search]
 separator = '[\s\-\.]+'
 
+[project.plugins.minify]
+minify_html = true
+
+# Defaults, stated so nobody turns them off unnoticed.
 [project.validation]
 invalid_links = true
 invalid_link_anchors = true
