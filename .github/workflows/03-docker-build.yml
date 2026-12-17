@@ -207,9 +207,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm --entrypoint /opt/dms-manager/venv/bin/python \
-            --volume "${GITHUB_WORKSPACE}/tools/check_private_packages.py:/tmp/check_private_packages.py:ro" \
-            "$IMAGE_TAG" /tmp/check_private_packages.py --require-stripped tree /opt/dms-manager/venv/lib/python3.14/site-packages
+          python="/opt/dms-manager/venv/bin/python"
+          docker run --rm --entrypoint "$python" \
+            --volume "${GITHUB_WORKSPACE}/tools/check_private_libraries.py:/tmp/check_private_libraries.py:ro" \
+            "$IMAGE_TAG" -c 'import runpy, sys, sysconfig; sys.argv = ["check", "--require-stripped", "tree", sysconfig.get_path("purelib")]; runpy.run_path("/tmp/check_private_libraries.py", run_name="__main__")'
       # The scanned image is the one built above: its ID is read from the local daemon and must match each report.
       # CRITICAL counts unfixed findings too (exceptions only per CVE in .trivyignore); HIGH counts fixable ones only.
 

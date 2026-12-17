@@ -3,4 +3,4 @@
 !pyproject.toml
 !uv.lock
 !tools/private_wheels.py
-!tools/check_private_packages.py
+!tools/check_private_libraries.py

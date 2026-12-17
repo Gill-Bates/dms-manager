@@ -36,7 +36,7 @@ RUN --mount=type=bind,from=wheels,target=/tmp/libs-wheels \
     && uv export --frozen --no-dev --no-emit-project --no-annotate --no-header | grep -v '^gillbates-' >/tmp/public-requirements.txt \
     && uv venv --python /opt/dms-manager/python/bin/python3.14 /opt/dms-manager/venv \
     && uv pip install --python /opt/dms-manager/venv/bin/python --require-hashes --no-deps -r /tmp/public-requirements.txt \
-    && pip install --no-cache-dir --python /opt/dms-manager/venv/bin/python --no-deps /tmp/libs-wheels/gillbates_*.whl \
+    && pip --python /opt/dms-manager/venv/bin/python install --no-cache-dir --no-compile --no-deps /tmp/libs-wheels/gillbates_*.whl \
     && rm /tmp/public-requirements.txt
 COPY app /opt/dms-manager/app
 COPY pyproject.toml /opt/dms-manager/pyproject.toml

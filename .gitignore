@@ -27,6 +27,8 @@ tests/layout/browser/zz-tmp-rules.spec.mjs
 /.worktrees/
 # Root-level stdout report from the integration-gate usage command
 /report.json
+# Wheels built locally by docker/Dockerfile.wheels for the image build
+/wheels/
 
 *.backup
 # Runtime database and the private initial administrator credential.

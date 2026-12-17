@@ -4,18 +4,21 @@ What the image needs and creates on the host. For the start commands, see [Quick
 
 ## Build the image
 
-The Dockerfile pins private libraries in `uv.lock`. The build needs the BuildKit secret `release_token`, a token with
-read access to the private `python-libraries` repository. Without it the build stops with a message naming the
-secret. The token never lands in an image layer; pass it from an environment variable and never write it into a
-file of the repository:
+The private libraries pinned in `uv.lock` come into the image as wheels, never from git. Build the wheels first with
+`docker/Dockerfile.wheels`; this step needs the BuildKit secret `python_libraries_token`, a token with read access to
+the private `python-libraries` repository. The token never lands in an image layer; pass it from an environment
+variable and never write it into a file of the repository. The image build itself needs no token. It takes the
+directory as the named build context `wheels` and fails without it:
 
 ```bash
 export RELEASE_TOKEN=<token>
-docker build --secret id=release_token,env=RELEASE_TOKEN -f docker/Dockerfile -t dms-manager:local .
+docker build -f docker/Dockerfile.wheels --target export --secret id=python_libraries_token,env=RELEASE_TOKEN \
+  --output type=local,dest=wheels .
+docker build --build-context wheels=wheels -f docker/Dockerfile -t dms-manager:local .
 ```
 
-In Compose, declare a top-level `secrets` entry `release_token` with `environment: RELEASE_TOKEN` and list
-`release_token` under `build.secrets` of the service.
+In Compose, give the service `build.additional_contexts` with `wheels: ../wheels`.
+In CI the same wheels are built once per run and architecture (`01-ci.yml`), tested, and shipped by `03-docker-build.yml`.
 
 ## What every start does
 

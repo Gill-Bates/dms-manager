@@ -22,7 +22,7 @@ RUN --mount=type=bind,target=/ctx \
     tr '\n' '\0' < /tmp/private-requirements.txt \
         | xargs -0 -n1 -P"$expected" pip wheel --no-cache-dir --no-deps --wheel-dir /wheels; \
     python /ctx/tools/private_wheels.py --lock /ctx/uv.lock verify /wheels >/dev/null; \
-    python /ctx/tools/check_private_packages.py --require-stripped wheels /wheels; \
+    python /ctx/tools/check_private_libraries.py --require-stripped wheels /wheels; \
     rm -f /tmp/private-requirements.txt
 # Only the wheels leave the build: `--output type=local,dest=<dir>` writes them flat into <dir>.
 FROM scratch AS export

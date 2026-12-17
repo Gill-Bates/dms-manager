@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# .github/scripts/check_private_packages.py
+# .github/scripts/check_private_libraries.py
 # Copyright (C) 2026 Gill-Bates http://github.com/Gill-Bates
 #
 
@@ -211,7 +211,7 @@ def main(argv: list[str]) -> int:
     args = [a for a in argv[1:] if a != "--require-stripped"]
     require_stripped = len(args) != len(argv) - 1
     if len(args) != EXPECTED_ARGS or args[0] not in {"wheels", "tree"}:
-        print("usage: check_private_packages.py [--require-stripped] wheels DIR | tree SITE_PACKAGES", file=sys.stderr)
+        print("usage: check_private_libraries.py [--require-stripped] wheels DIR | tree SITE_PACKAGES", file=sys.stderr)
         return 2
     check = check_wheels if args[0] == "wheels" else check_tree
     problems, count = check(Path(args[1]), require_stripped=require_stripped)
