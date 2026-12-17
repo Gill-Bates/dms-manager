@@ -20,6 +20,11 @@ on:
   workflow_dispatch:
   # 03-docker-build.yml calls this as its release gate.
   workflow_call:
+    inputs:
+      wheels-built:
+        description: The calling run already built and uploaded the wheels-amd64 artifact (01-ci.yml); do not build them again.
+        type: boolean
+        default: false
     secrets:
       RELEASE_TOKEN:
         required: true
@@ -32,10 +37,42 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 jobs:
+  # Standalone runs build the amd64 wheels; as a release gate the run's artifact from 01-ci.yml is reused, never rebuilt.
+  wheels:
+    name: Wheels (amd64)
+    if: ${{ !inputs.wheels-built && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Build and check the wheels
+        uses: ./.github/actions/build-wheels # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+        with:
+          release-token: ${{ secrets.RELEASE_TOKEN }}
+          platform: linux/amd64
+          output-dir: ${{ runner.temp }}/wheels
+      - name: Upload the wheels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels/
+          if-no-files-found: error
+          retention-days: 1
   gate:
     name: Gate ${{ matrix.name }}
-    # The image build needs RELEASE_TOKEN, which fork and Dependabot runs do not get.
-    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    # The wheels need RELEASE_TOKEN, which fork and Dependabot runs do not get; a skipped wheels job (reused artifact) is fine.
+    needs: wheels
+    if: ${{ !failure() && !cancelled() && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     strategy:
       fail-fast: false
       matrix:
@@ -63,16 +100,21 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
+      - name: Download the wheels of this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
           dependency-group: dev
-          release-token: ${{ secrets.RELEASE_TOKEN }}
+          wheels-dir: ${{ runner.temp }}/wheels
 
       # The capability list is the one of the shipped Compose file, so the gate measures what the product runs with.
       - name: Run the gate groups
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          WHEELS_DIR: ${{ runner.temp }}/wheels
           GATE_GROUPS: ${{ matrix.groups }}
         shell: bash
         run: |
@@ -120,7 +162,8 @@ jobs:
   # Cheap check that the Compose file users run starts the image; the gate builds its own Compose project.
   compose-smoke:
     name: Compose smoke test
-    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    needs: wheels
+    if: ${{ !failure() && !cancelled() && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
@@ -141,13 +184,18 @@ jobs:
       - name: Dockerfile check before the build
         run: docker build --check -f docker/Dockerfile .
 
+      - name: Download the wheels of this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
       - name: Build the image
         env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          WHEELS_DIR: ${{ runner.temp }}/wheels
         shell: bash
         run: |
           set -euo pipefail
-          DOCKER_BUILDKIT=1 docker build --file docker/Dockerfile --secret id=release_token,env=RELEASE_TOKEN --tag dms-manager:smoke .
+          DOCKER_BUILDKIT=1 docker build --file docker/Dockerfile --build-context "wheels=${WHEELS_DIR}" --tag dms-manager:smoke .
 
       - name: Start the shipped Compose file and check it
         run: tools/integration-gate/compose-smoke.sh --image dms-manager:smoke

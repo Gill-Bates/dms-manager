@@ -4,15 +4,18 @@
 ARG DMS_IMAGE=ghcr.io/docker-mailserver/docker-mailserver@sha256:ba792084209b4b88340583553f2a8dba051dbc56ce84389fd267e0606d72efd5
 ARG PYTHON_IMAGE=python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
 
+# Named build context `wheels` (--build-context wheels=<dir>): the checked gillbates-* wheels of this run.
+# Without it the install below fails; the empty stage only keeps `docker build --check` working.
+FROM scratch AS wheels
 FROM ${PYTHON_IMAGE} AS manager-build
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ENV UV_LINK_MODE=copy \
     UV_COMPILE_BYTECODE=1 \
     UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/opt/dms-manager/venv \
     PIP_DISABLE_PIP_VERSION_CHECK=1
-# git is needed only here for the Git-based dependencies in uv.lock.
 RUN apt-get update && apt-get upgrade -y \
-    && apt-get install --yes --no-install-recommends git ca-certificates \
+    && apt-get install --yes --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir uv
 # The interpreter lives under /opt/dms-manager, apart from the system Python of the DMS image.
@@ -24,18 +27,17 @@ RUN mkdir -p /opt/dms-manager/python/bin /opt/dms-manager/python/lib \
         /opt/dms-manager/python/lib/python3.14/tkinter /opt/dms-manager/python/lib/python3.14/turtledemo
 WORKDIR /build
 COPY pyproject.toml uv.lock ./
-# uv.lock pins gillbates-* libraries from a private repository. Without the release_token secret this build fails
-# with a clear message; it never falls back to another source. The token is a BuildKit secret and never lands in a layer.
-RUN --mount=type=secret,id=release_token,required=false \
-    if [ ! -s /run/secrets/release_token ]; then \
-        echo "ERROR: build secret 'release_token' is missing or empty; it must grant read access to github.com/Gill-Bates/python-libraries (docker build --secret id=release_token,env=RELEASE_TOKEN)." >&2; \
-        exit 1; \
-    fi \
-    && GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
-    GIT_CONFIG_KEY_0=credential.https://github.com/Gill-Bates/python-libraries.git.helper \
-    GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/release_token)"; }; f' \
-    GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true \
-    uv sync --locked --no-dev --no-install-project --python /opt/dms-manager/python/bin/python3.14
+# The gillbates-* libraries come as wheels built once per run (docker/Dockerfile.wheels); this stage has no git, compiler or token.
+# pip, not uv, installs the wheels: uv adds uv_cache.json, which the private-package check rejects. `uv export --frozen` needs no network: tools/private_wheels.py ties pyproject.toml, uv.lock and the wheels together instead.
+RUN --mount=type=bind,from=wheels,target=/tmp/libs-wheels \
+    --mount=type=bind,source=tools/private_wheels.py,target=/tmp/private_wheels.py \
+    python3 /tmp/private_wheels.py --lock uv.lock --pyproject pyproject.toml requirements >/dev/null \
+    && python3 /tmp/private_wheels.py --lock uv.lock verify /tmp/libs-wheels >/dev/null \
+    && uv export --frozen --no-dev --no-emit-project --no-annotate --no-header | grep -v '^gillbates-' >/tmp/public-requirements.txt \
+    && uv venv --python /opt/dms-manager/python/bin/python3.14 /opt/dms-manager/venv \
+    && uv pip install --python /opt/dms-manager/venv/bin/python --require-hashes --no-deps -r /tmp/public-requirements.txt \
+    && pip install --no-cache-dir --python /opt/dms-manager/venv/bin/python --no-deps /tmp/libs-wheels/gillbates_*.whl \
+    && rm /tmp/public-requirements.txt
 COPY app /opt/dms-manager/app
 COPY pyproject.toml /opt/dms-manager/pyproject.toml
 COPY .agents/contracts /opt/dms-manager/.agents/contracts

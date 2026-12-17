@@ -1,0 +1,36 @@
+name: Build the private wheels
+description: Build and check the locked gillbates-* wheels for one platform in the runtime Python image. RELEASE_TOKEN reaches only the build step.
+inputs:
+  release-token:
+    description: Token with read access to Gill-Bates/python-libraries.
+    required: true
+  platform:
+    description: Docker platform of the wheels, for example linux/amd64.
+    required: true
+  output-dir:
+    description: Directory that receives the flat wheel files.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Set up Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+    - name: Require the private-repository token
+      shell: bash
+      env:
+        RELEASE_TOKEN: ${{ inputs.release-token }}
+      run: ': "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret: the private python-libraries need it}"'
+    # The token is a BuildKit secret, never an ARG or ENV; the target exports only the checked wheels.
+    - name: Build and check the gillbates wheels
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        file: docker/Dockerfile.wheels
+        target: export
+        platforms: ${{ inputs.platform }}
+        pull: true
+        push: false
+        provenance: false
+        outputs: type=local,dest=${{ inputs.output-dir }}
+        secrets: |
+          python_libraries_token=${{ inputs.release-token }}

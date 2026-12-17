@@ -2,6 +2,7 @@
 !app/
 !.agents/contracts/
 !pyproject.toml
+!tools/private_wheels.py
 !uv.lock
 !docker/image/
 **/__pycache__

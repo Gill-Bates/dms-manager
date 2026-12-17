@@ -214,7 +214,14 @@ def test_the_dockerfile_is_built_on_the_digest_pinned_dms_release(dockerfile: st
 
 
 def test_build_credentials_are_limited_to_the_private_git_repository(tmp_path: Path) -> None:
-    dockerfile = DOCKERFILE.read_text(encoding="utf-8")
+    # Only the wheels build holds the token; the image build has no git, compiler or secret.
+    image = DOCKERFILE.read_text(encoding="utf-8")
+    assert (
+        "release_token" not in image
+        and "python_libraries_token" not in image
+        and "apt-get install --yes --no-install-recommends git" not in image
+    )
+    dockerfile = (DOCKERFILE.parent / "Dockerfile.wheels").read_text(encoding="utf-8")
 
     def config_value(name: str) -> str:
         match = re.search(rf"(?<!\S){re.escape(name)}=([^ \t\\]+)", dockerfile)
@@ -234,7 +241,7 @@ def test_build_credentials_are_limited_to_the_private_git_repository(tmp_path: P
     secret.write_text(credential, encoding="utf-8")
     match = re.search(r"GIT_CONFIG_VALUE_0='([^']+)'", dockerfile)
     assert match is not None
-    helper = match.group(1).replace("/run/secrets/release_token", shlex.quote(str(secret)))
+    helper = match.group(1).replace("/run/secrets/python_libraries_token", shlex.quote(str(secret)))
     environment = {
         "GIT_CONFIG_GLOBAL": os.devnull,
         "GIT_CONFIG_NOSYSTEM": "1",

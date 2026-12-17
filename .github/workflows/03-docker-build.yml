@@ -1,6 +1,7 @@
 # .github/workflows/03-docker-build.yml
 # Tag release gate: validates the tag, runs 01-ci.yml on the tagged commit and builds the unified image (DMS plus manager)
-# natively per architecture (no QEMU), pushes the verified images and the multi-arch manifest to the registry
+# natively per architecture (no QEMU) from the wheels 01-ci.yml built and tested in this run, scans them with Trivy once both
+# gates (CI and product) passed, pushes the verified images and the multi-arch manifest to the registry
 # in vars.REGISTRY, then publishes the GitHub Release; without that variable the release fails closed.
 # Jobs that hold registry or release credentials run in the `release` environment; restrict it to v* tags and keep
 # REGISTRY_USERNAME, REGISTRY_TOKEN there (a repository setting, not visible in this file).
@@ -84,12 +85,15 @@ jobs:
     name: Product gate
     needs: [preflight, ci]
     uses: ./.github/workflows/02-product-gate.yml # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+    with:
+      wheels-built: true
     secrets:
       RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
   image:
     name: Build image (${{ matrix.arch }})
-    needs: [preflight, ci]
-    # The private library repository needs RELEASE_TOKEN, which fork and Dependabot runs do not get.
+    # Nothing is pushed before the CI gate and the product gate passed.
+    needs: [preflight, ci, product-gate]
+    # The wheels of the CI gate need RELEASE_TOKEN, which fork and Dependabot runs do not get.
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     strategy:
       fail-fast: false
@@ -120,8 +124,22 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
+      - name: Install Trivy
+        # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: 'latest' # zizmor: ignore[unpinned-tools] latest Trivy by maintainer decision
+          cache: true
+
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # The wheels the CI gate built and tested in this run; the image never rebuilds them.
+
+      - name: Download the wheels of this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/wheels
 
       - name: Dockerfile check before the build
         run: docker build --check -f docker/Dockerfile .
@@ -140,8 +158,8 @@ jobs:
             GIT_SHA=${{ github.sha }}
           cache-from: type=gha,scope=docker-build-${{ matrix.arch }}
           cache-to: type=gha,mode=max,scope=docker-build-${{ matrix.arch }}
-          secrets: |
-            release_token=${{ secrets.RELEASE_TOKEN }}
+          build-contexts: |
+            wheels=${{ runner.temp }}/wheels
 
       - name: Verify the image runs natively on ${{ matrix.arch }}
         env:
@@ -185,6 +203,54 @@ jobs:
           docker logs "$name"
           exit 1
 
+      - name: Check the private packages in the image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm --entrypoint /opt/dms-manager/venv/bin/python \
+            --volume "${GITHUB_WORKSPACE}/tools/check_private_packages.py:/tmp/check_private_packages.py:ro" \
+            "$IMAGE_TAG" /tmp/check_private_packages.py --require-stripped tree /opt/dms-manager/venv/lib/python3.14/site-packages
+      # The scanned image is the one built above: its ID is read from the local daemon and must match each report.
+      # CRITICAL counts unfixed findings too (exceptions only per CVE in .trivyignore); HIGH counts fixable ones only.
+
+      - name: Trivy image scan
+        env:
+          CRITICAL_REPORT: ${{ runner.temp }}/image-trivy-critical.json
+          HIGH_REPORT: ${{ runner.temp }}/image-trivy-high.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          image_id="$(docker image inspect --format '{{.Id}}' "$IMAGE_TAG")"
+          critical_status=0
+          trivy image --scanners vuln --severity CRITICAL --exit-code 1 --timeout 10m \
+            --list-all-pkgs --format json --output "$CRITICAL_REPORT" "$IMAGE_TAG" || critical_status=$?
+          high_status=0
+          trivy image --scanners vuln --severity HIGH --ignore-unfixed --exit-code 1 --timeout 10m \
+            --list-all-pkgs --format json --output "$HIGH_REPORT" "$IMAGE_TAG" || high_status=$?
+          # Both reports are judged before the step ends, so one failure never hides the other.
+          verdict=0
+          judge() {
+            local judged=0
+            python3 tools/trivy_report.py "$1" \
+              --artifact-type container_image --artifact-name "$IMAGE_TAG" --image-id "$image_id" \
+              --class os-pkgs --class lang-pkgs --package libc6 --package fastapi \
+              --scan-status "$2" || judged=$?
+            if [ "$judged" -gt "$verdict" ]; then verdict="$judged"; fi
+          }
+          judge "$CRITICAL_REPORT" "$critical_status"
+          judge "$HIGH_REPORT" "$high_status"
+          exit "$verdict"
+
+      - name: Upload Trivy reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: trivy-image-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/image-trivy-critical.json
+            ${{ runner.temp }}/image-trivy-high.json
+          if-no-files-found: warn
+          retention-days: 7
       # The registry is a repository variable because the image holds private-library code and must not go public.
       - name: Push the verified image to the registry
         if: ${{ vars.REGISTRY != '' }}

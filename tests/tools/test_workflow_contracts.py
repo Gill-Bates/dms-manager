@@ -49,8 +49,8 @@ def test_dms_restore_is_assigned_only_to_its_dedicated_job() -> None:
     assert f"--ignore={test_file}" in general
     assert f"pytest -m dms_integration {test_file}" in restore
     assert "--ignore" not in restore
-    assert jobs["dms-integration"]["needs"] == "manifest"
-    assert jobs["dms-backup-restore"]["needs"] == "manifest"
+    assert jobs["dms-integration"]["needs"] == ["manifest", "wheels"]
+    assert jobs["dms-backup-restore"]["needs"] == ["manifest", "wheels"]
 
 
 def _steps_text(workflow: str, job: str) -> str:
@@ -276,56 +276,59 @@ def test_playwright_config_keeps_one_worker_and_bounds_the_run() -> None:
     assert 'screenshot: "only-on-failure"' in config
 
 
-def test_private_package_access_is_defined_only_in_the_setup_action() -> None:
-    action = _workflow_action("setup-python-env")
-    assert set(action["inputs"]) == {"python-version", "dependency-group", "release-token"}
-    holders = [step for step in action["runs"]["steps"] if "RELEASE_TOKEN" in str(step.get("env", {}))]
-    assert [step["name"] for step in holders] == ["Sync locked dependencies"]
+def test_private_package_access_is_defined_only_in_the_wheels_build() -> None:
+    setup = _workflow_action("setup-python-env")
+    assert set(setup["inputs"]) == {"python-version", "dependency-group", "wheels-dir"}
+    assert "RELEASE_TOKEN" not in str(setup) and "x-access-token" not in str(setup)
+    build = _workflow_action("build-wheels")
+    assert set(build["inputs"]) == {"release-token", "platform", "output-dir"}
+    holders = [step for step in build["runs"]["steps"] if "release-token" in str(step)]
+    assert [step["name"] for step in holders] == [
+        "Require the private-repository token",
+        "Build and check the gillbates wheels",
+    ]
     assert "Missing RELEASE_TOKEN" in holders[0]["run"]
-    assert "x-access-token" not in "".join(step.get("run", "") for step in action["runs"]["steps"])
     assert "credential.helper" not in (ROOT / ".github/workflows/01-ci.yml").read_text(encoding="utf-8")
     for job in _workflow("01-ci.yml")["jobs"].values():
         for step in job["steps"]:
             assert "RELEASE_TOKEN" not in str(step.get("env", {})), step["name"]
             assert "RELEASE_TOKEN" not in step.get("run", ""), step["name"]
+    for name in WORKFLOWS:
+        for job, data in _workflow(name)["jobs"].items():
+            for step in data.get("steps", []):
+                if "secrets.RELEASE_TOKEN" in str(step.get("with", {})):
+                    assert step["uses"] == "./.github/actions/build-wheels", (name, job, step.get("name"))
 
 
-def test_private_package_credentials_are_scoped_to_the_locked_repository(tmp_path: Path) -> None:
-    action = _workflow_action("setup-python-env")
-    sync = next(step for step in action["runs"]["steps"] if step.get("name") == "Sync locked dependencies")
-    action_env = sync["env"]
-    assert action_env["GIT_CONFIG_COUNT"] == "3"
-    assert action_env["GIT_CONFIG_KEY_0"] == "credential.helper"
-    assert action_env["GIT_CONFIG_VALUE_0"] == ""
-    assert action_env["GIT_CONFIG_KEY_1"] == "credential.https://github.com/Gill-Bates/python-libraries.git.helper"
-    assert action_env["GIT_CONFIG_KEY_2"] == "credential.useHttpPath"
-    assert action_env["GIT_CONFIG_VALUE_2"] == "true"
-    assert "password=${RELEASE_TOKEN}" in action_env["GIT_CONFIG_VALUE_1"]
-
-    credential = "synthetic-action-token"
-    environment = {
-        "GIT_CONFIG_GLOBAL": os.devnull,
-        "GIT_CONFIG_NOSYSTEM": "1",
-        "GIT_TERMINAL_PROMPT": "0",
-        "RELEASE_TOKEN": credential,
-        **{key: value for key, value in action_env.items() if key.startswith("GIT_CONFIG_")},
-    }
-    for host, repository, allowed in (
-        ("github.com", "Gill-Bates/python-libraries.git", True),
-        ("github.com", "another-owner/another-repository.git", False),
-        ("example.invalid", "Gill-Bates/python-libraries.git", False),
-    ):
-        result = subprocess.run(
-            ["/usr/bin/git", "credential", "fill"],
-            input=f"protocol=https\nhost={host}\npath={repository}\n\n",
-            cwd=tmp_path,
-            env=environment,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        assert (f"password={credential}" in result.stdout.splitlines()) is allowed
-        assert (result.returncode == 0) is allowed
+def test_tested_wheels_are_the_wheels_that_ship() -> None:
+    ci = _workflow("01-ci.yml")["jobs"]
+    assert {entry["arch"] for entry in ci["wheels"]["strategy"]["matrix"]["include"]} == {"amd64", "arm64"}
+    upload = next(step for step in ci["wheels"]["steps"] if step.get("name") == "Upload the wheels")
+    assert upload["with"]["name"] == "wheels-${{ matrix.arch }}"
+    assert "wheels" in ci["coverage"]["needs"]
+    release = _workflow("03-docker-build.yml")["jobs"]
+    assert release["product-gate"]["with"] == {"wheels-built": True}
+    assert {"preflight", "ci", "product-gate"} <= set(release["image"]["needs"])
+    steps = [step.get("name", "") for step in release["image"]["steps"]]
+    ordered = [
+        "Download the wheels of this run",
+        "Build image for linux/${{ matrix.arch }}",
+        "Smoke test the image with its regular command",
+        "Check the private packages in the image",
+        "Trivy image scan",
+        "Push the verified image to the registry",
+    ]
+    assert [steps.index(name) for name in ordered] == sorted(steps.index(name) for name in ordered)
+    download = release["image"]["steps"][steps.index(ordered[0])]
+    assert download["with"]["name"] == "wheels-${{ matrix.arch }}"
+    build = release["image"]["steps"][steps.index(ordered[1])]
+    assert build["with"]["build-contexts"].strip() == "wheels=${{ runner.temp }}/wheels"
+    assert "secrets" not in build["with"]
+    gate = _workflow("02-product-gate.yml")
+    assert gate[True]["workflow_call"]["inputs"]["wheels-built"]["type"] == "boolean"
+    assert "!inputs.wheels-built" in gate["jobs"]["wheels"]["if"]
+    for job in ("gate", "compose-smoke"):
+        assert gate["jobs"][job]["needs"] == "wheels", job
 
 
 def test_every_job_with_private_dependencies_uses_the_setup_action() -> None:
@@ -340,8 +343,9 @@ def test_every_job_with_private_dependencies_uses_the_setup_action() -> None:
     for job, group in expected.items():
         uses = [step for step in jobs[job]["steps"] if step.get("uses") == "./.github/actions/setup-python-env"]
         assert len(uses) == 1, job
-        assert uses[0]["with"] == {"dependency-group": group, "release-token": "${{ secrets.RELEASE_TOKEN }}"}, job
+        assert uses[0]["with"] == {"dependency-group": group, "wheels-dir": "${{ runner.temp }}/wheels"}, job
         assert "uv sync" not in _steps_text("01-ci.yml", job), job
+        assert any(step.get("name") == "Download the wheels of this run" for step in jobs[job]["steps"]), job
 
 
 def test_docs_dependencies_are_resolved_once_and_shared_by_build_and_scan() -> None:
@@ -381,7 +385,7 @@ def test_documentation_pushes_do_not_start_image_builds_or_image_scans() -> None
 
 def test_security_scans_trigger_when_the_scanner_or_report_validator_changes() -> None:
     trigger = _workflow("05-security.yml")[True]
-    required = {".dockerignore", ".github/actions/install-trivy/action.yml", "tools/trivy_report.py"}
+    required = {".dockerignore", "tools/trivy_report.py"}
     assert required <= set(trigger["push"]["paths"])
     assert trigger["push"]["paths"] == trigger["pull_request"]["paths"]
 
@@ -714,7 +718,7 @@ def test_zizmor_is_installed_checksum_verified_and_runs_next_to_actionlint() -> 
     assert "continue-on-error" not in _step("workflows", "zizmor")
 
 
-def test_zizmor_has_no_severity_filter_and_only_narrow_self_repository_exceptions() -> None:
+def test_zizmor_has_no_severity_filter_and_only_narrow_exceptions() -> None:
     run = _step("workflows", "zizmor")["run"]
     assert "--min-confidence" not in run
     assert "--persona" not in run
@@ -726,9 +730,11 @@ def test_zizmor_has_no_severity_filter_and_only_narrow_self_repository_exception
                 exceptions.append((path.name, number, line.strip()))
     assert exceptions
     for name, number, line in exceptions:
-        assert re.fullmatch(r"uses: \./\S+ # zizmor: ignore\[self-repository\] \S.*", line), (
-            f"{name}:{number} is not a narrow self-repository exception: {line}"
-        )
+        assert re.fullmatch(
+            r"(uses: \./\S+ # zizmor: ignore\[self-repository\]"
+            r"|version: 'latest' # zizmor: ignore\[unpinned-tools\]) \S.*",
+            line,
+        ), f"{name}:{number} is not a narrow exception: {line}"
     for suffix in sorted(YAML_SUFFIXES):
         assert not (ROOT / ".github" / f"zizmor{suffix}").exists()
         assert not (ROOT / f"zizmor{suffix}").exists()
@@ -844,10 +850,10 @@ def test_version_and_lock_consistency_is_checked_before_every_python_job() -> No
     assert "secrets." not in _steps_text("01-ci.yml", "manifest")
     assert "if" not in jobs["manifest"]
     for job in PYTHON_JOBS:
-        assert jobs[job]["needs"] == "manifest", job
+        assert "manifest" in jobs[job]["needs"], job
     assert "manifest" in jobs["coverage"]["needs"]
-    sync = _workflow_action("setup-python-env")["runs"]["steps"][-1]["run"]
-    assert "uv sync --locked" in sync
+    install = _workflow_action("setup-python-env")["runs"]["steps"][-1]["run"]
+    assert "uv export --frozen" in install and "private_wheels.py requirements" in install
 
 
 def test_ruff_job_installs_the_pinned_ruff_without_the_project_resolver_or_secrets() -> None:

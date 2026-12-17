@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1
+# Builds the locked gillbates-* wheels once per run and architecture, on the Python image the manager venv is built on.
+# tests/tools/test_private_wheels.py keeps the PYTHON_IMAGE digest equal to docker/Dockerfile. Build context is the repository root.
+ARG PYTHON_IMAGE=python:3.14.10-slim@sha256:f57c4c23b985d95deea5bc5249e2f9c8a512b4cc9d5d3fd31900cbd2f5f0a604
+FROM ${PYTHON_IMAGE} AS build
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+ENV PYTHONDONTWRITEBYTECODE=1
+RUN apt-get update && apt-get upgrade -y && apt-get install -y --no-install-recommends \
+    build-essential ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+# The token is a BuildKit secret scoped to this RUN by a credential helper; the check runs in the same RUN,
+# so only checked wheels reach /wheels.
+RUN --mount=type=bind,target=/ctx \
+    --mount=type=secret,id=python_libraries_token,required=true \
+    set -euo pipefail; \
+    export GIT_TERMINAL_PROMPT=0 GIT_CONFIG_COUNT=2 \
+        GIT_CONFIG_KEY_0=credential.https://github.com/Gill-Bates/python-libraries.git.helper \
+        GIT_CONFIG_VALUE_0='!f() { echo username=x-access-token; echo "password=$(cat /run/secrets/python_libraries_token)"; }; f' \
+        GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true && \
+    python /ctx/tools/private_wheels.py --lock /ctx/uv.lock --pyproject /ctx/pyproject.toml requirements > /tmp/private-requirements.txt; \
+    expected="$(wc -l < /tmp/private-requirements.txt)"; \
+    tr '\n' '\0' < /tmp/private-requirements.txt \
+        | xargs -0 -n1 -P"$expected" pip wheel --no-cache-dir --no-deps --wheel-dir /wheels; \
+    python /ctx/tools/private_wheels.py --lock /ctx/uv.lock verify /wheels >/dev/null; \
+    python /ctx/tools/check_private_packages.py --require-stripped wheels /wheels; \
+    rm -f /tmp/private-requirements.txt
+# Only the wheels leave the build: `--output type=local,dest=<dir>` writes them flat into <dir>.
+FROM scratch AS export
+COPY --from=build /wheels/ /

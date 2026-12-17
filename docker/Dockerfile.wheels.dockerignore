@@ -1,0 +1,6 @@
+# Allowlist for the repository-root context of Dockerfile.wheels: the manifests and the two helpers the build runs.
+*
+!pyproject.toml
+!uv.lock
+!tools/private_wheels.py
+!tools/check_private_packages.py

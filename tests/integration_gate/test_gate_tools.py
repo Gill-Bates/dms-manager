@@ -408,34 +408,12 @@ def test_the_canary_is_no_proof_when_the_manager_or_dms_did_not_come_up(tmp_path
     assert _statuses(tmp_path) == {"SECURITY.root-code-via-user-patches": "failed"}
 
 
-@pytest.mark.parametrize(
-    ("save", "grep_hit", "expected"),
-    [
-        ("write", "absent", "passed"),
-        ("write", "present", "failed"),
-        ("fail", "absent", "failed"),
-        ("empty", "absent", "failed"),
-    ],
-)
-def test_the_token_scan_needs_a_complete_image_archive(tmp_path, save, grep_hit, expected):
-    content = "layer SECRETVALUE data" if grep_hit == "present" else "layer data"
-    docker = {
-        "write": f'[[ "$1" == save ]] && printf "%s" "{content}" >"$3"',
-        "fail": "return 1",
-        "empty": '[[ "$1" == save ]] && : >"$3"',
-    }[save]
-    snippet = f"RELEASE_TOKEN=SECRETVALUE; IMAGE_TAG=x; docker() {{ {docker}; }}; scan_image_for_token"
-    _run_gate_snippet(tmp_path, snippet)
-    assert _statuses(tmp_path) == {"BUILD.no-token-in-layers": expected}
-    assert not (tmp_path / "image-save.tar").exists()
-
-
-def test_the_token_scan_fails_without_a_token(tmp_path):
-    _run_gate_snippet(
-        tmp_path,
-        'RELEASE_TOKEN=""; IMAGE_TAG=x; docker() { [[ "$1" == save ]] && printf data >"$3"; }; scan_image_for_token',
+def test_the_build_needs_the_verified_wheels_of_the_run(tmp_path):
+    code, stderr = _run_gate_snippet(
+        tmp_path, f'unset WHEELS_DIR; wheels_dir; echo "$?"; WHEELS_DIR="{tmp_path}"; wheels_dir'
     )
-    assert _statuses(tmp_path) == {"BUILD.no-token-in-layers": "failed"}
+    assert code != 0
+    assert "WHEELS_DIR" in stderr
 
 
 _STEP_OK = '{"wrapper":"clamav-on","exit_code":0,"deviations":[]}'

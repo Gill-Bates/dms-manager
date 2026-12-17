@@ -46,7 +46,7 @@ options:
 environment:
     IMAGE_GATE_CAP_ADD         Same as --cap-add; the option wins
     IMAGE_GATE_BUILD_NO_CACHE  Set to any value for a cold build (build time measurement)
-    RELEASE_TOKEN     Token for the private library repository (BuildKit secret); falls back to 'gh auth token'
+    WHEELS_DIR        Directory with the checked gillbates-* wheels of this run (docker/Dockerfile.wheels, tools/private_wheels.py verify)
 dependencies: ${DEPENDENCIES[*]}
 EOM
     exit 1
@@ -174,11 +174,9 @@ function preflight() {
 function image_area_hash() {
     (set -o pipefail; git -C "${REPO_ROOT}" archive "${MANAGER_REVISION}" "${IMAGE_PATHS[@]}" | sha256sum | cut -d' ' -f1)
 }
-function release_token() {
-    if [[ -z "${RELEASE_TOKEN:-}" ]] && command -v gh >/dev/null 2>&1; then
-        RELEASE_TOKEN=$(gh auth token 2>/dev/null)
-    fi
-    [[ -n "${RELEASE_TOKEN:-}" ]] || die "set RELEASE_TOKEN for the private library repository"
+function wheels_dir() {
+    [[ -n "${WHEELS_DIR:-}" && -d "${WHEELS_DIR}" ]] || die "set WHEELS_DIR to the directory with the gillbates-* wheels (see docs/development)"
+    python3 "${REPO_ROOT}/tools/private_wheels.py" --lock "${REPO_ROOT}/uv.lock" verify "${WHEELS_DIR}" >/dev/null || die "WHEELS_DIR does not hold exactly the wheels uv.lock locks"
 }
 function build_image() {
     local context="${WORK_DIR}/context" dms_image digest area_hash started finished
@@ -191,10 +189,10 @@ function build_image() {
     area_hash=$(image_area_hash) && [[ "${area_hash}" =~ ^[0-9a-f]{64}$ ]] || die "image area hash of ${MANAGER_REVISION} could not be computed"
     IMAGE_GATE_HASH="${area_hash}"
     IMAGE_TAG="single-image:${area_hash:0:12}-${RUN_ID,,}"
-    release_token
+    wheels_dir
     started=$(date +%s)
-    RELEASE_TOKEN="${RELEASE_TOKEN}" DOCKER_BUILDKIT=1 docker build --quiet ${IMAGE_GATE_BUILD_NO_CACHE:+--no-cache} --file "${context}/docker/Dockerfile" --tag "${IMAGE_TAG}" \
-        --secret id=release_token,env=RELEASE_TOKEN --build-arg "DMS_IMAGE=${dms_image}" \
+    DOCKER_BUILDKIT=1 docker build --quiet ${IMAGE_GATE_BUILD_NO_CACHE:+--no-cache} --file "${context}/docker/Dockerfile" --tag "${IMAGE_TAG}" \
+        --build-context "wheels=${WHEELS_DIR}" --build-arg "DMS_IMAGE=${dms_image}" \
         --build-arg "GIT_SHA=${MANAGER_REVISION}" \
         "${context}" >"${WORK_DIR}/build.log" 2>&1 || { tail -n 40 "${WORK_DIR}/build.log" >&2; die "image build failed"; }
     finished=$(date +%s)
@@ -203,27 +201,7 @@ function build_image() {
     IMAGE_BYTES=$(docker image inspect "${IMAGE_TAG}" --format '{{.Size}}')
     record BUILD.image-built passed "id ${IMAGE_ID}; ${IMAGE_BYTES} bytes; ${BUILD_SECONDS} s; dms ${digest}"
     image_runtime_checks "${dms_image}"
-    scan_image_for_token
-}
-# The archive is a file, so a failed export or a grep that stops early cannot read as "token absent".
-function scan_image_for_token() {
-    local archive="${WORK_DIR}/image-save.tar" found=0
-    if [[ -z "${RELEASE_TOKEN:-}" ]]; then
-        record BUILD.no-token-in-layers failed "no release token known, nothing to scan for"
-        return
-    fi
-    if ! docker save --output "${archive}" "${IMAGE_TAG}" >/dev/null 2>&1 || [[ ! -s "${archive}" ]]; then
-        rm -f "${archive}"
-        record BUILD.no-token-in-layers failed "docker save of ${IMAGE_TAG} failed or produced an empty archive"
-        return
-    fi
-    grep -a -q -F -f <(printf '%s\n' "${RELEASE_TOKEN}") "${archive}" || found=$?
-    rm -f "${archive}"
-    case ${found} in
-    0) record BUILD.no-token-in-layers failed "the token string occurs in the saved image" ;;
-    1) record BUILD.no-token-in-layers passed "token string absent from the saved image archive; secret mounted only for uv sync" ;;
-    *) record BUILD.no-token-in-layers failed "the scan of the saved image archive failed (grep exit ${found})" ;;
-    esac
+    record BUILD.private-wheels-from-run passed "gillbates wheels came from ${WHEELS_DIR}; the build had no private-repository token"
 }
 function image_runtime_checks() {
     local dms_image="$1" base own system manager

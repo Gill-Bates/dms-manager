@@ -247,7 +247,10 @@ jobs:
       # Same context as the release build; needs no secret, so fork runs get it too.
       - name: docker build --check
         shell: bash
-        run: docker build --check -f docker/Dockerfile .
+        run: |
+          set -euo pipefail
+          docker build --check -f docker/Dockerfile .
+          docker build --check -f docker/Dockerfile.wheels .
 
   source-scan:
     name: Source secrets + misconfiguration
@@ -268,8 +271,12 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
-      - name: Install checksum-verified Trivy
-        uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Install Trivy
+        # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: 'latest' # zizmor: ignore[unpinned-tools] latest Trivy by maintainer decision
+          cache: true
 
       # Vulnerabilities are not scanned here; only authored sources, not installs or vendored assets.
       - name: Trivy source scan
@@ -372,10 +379,50 @@ jobs:
         shell: bash
         run: pytest --noconftest -p no:cacheprovider -q tests/layout/test_design_contract.py
 
+  # Builds the gillbates-* wheels once per architecture; every test job installs them and 03-docker-build.yml ships the same files.
+  wheels:
+    name: Wheels (${{ matrix.arch }})
+    needs: manifest
+    if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-26.04-arm
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - name: Point temp variables at the job temp directory
+        shell: bash
+        run: |
+          set -euo pipefail
+          printf 'TMPDIR=%s\nTMP=%s\nTEMP=%s\n' "$RUNNER_TEMP" "$RUNNER_TEMP" "$RUNNER_TEMP" >> "$GITHUB_ENV"
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Print the agent banner
+        uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Build and check the wheels
+        uses: ./.github/actions/build-wheels # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+        with:
+          release-token: ${{ secrets.RELEASE_TOKEN }}
+          platform: linux/${{ matrix.arch }}
+          output-dir: ${{ runner.temp }}/wheels
+      - name: Upload the wheels
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: wheels-${{ matrix.arch }}
+          path: ${{ runner.temp }}/wheels/
+          if-no-files-found: error
+          retention-days: 1
   tests:
     name: pytest
     # Secrets are not passed to fork PRs or Dependabot runs, and the private libraries need one.
-    needs: manifest
+    needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -394,12 +441,17 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
+      - name: Download the wheels of this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
       - name: Set up Python and install locked dependencies
         id: setup
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
           dependency-group: dev
-          release-token: ${{ secrets.RELEASE_TOKEN }}
+          wheels-dir: ${{ runner.temp }}/wheels
 
       # The workflow contract tests run this pinned binary against a fixture with a low-severity finding.
       - name: Install zizmor
@@ -432,11 +484,10 @@ jobs:
         run: uv run --no-sync python tools/list_licenses.py
 
   # Runs the ownership and capability tests that the unprivileged `tests` job skips. Root gets an explicit
-  # minimal environment only; RELEASE_TOKEN and the GitHub token never reach it (the token is used only by
-  # the setup action's sync step, which runs as the runner user).
+  # minimal environment only; RELEASE_TOKEN and the GitHub token never reach it (the wheels job holds it).
   provisioning-root:
     name: pytest provisioning + deploy (root)
-    needs: manifest
+    needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -455,11 +506,16 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
+      - name: Download the wheels of this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
           dependency-group: dev
-          release-token: ${{ secrets.RELEASE_TOKEN }}
+          wheels-dir: ${{ runner.temp }}/wheels
 
       # No sudo -E and no secrets; no bytecode or cache files, so root leaves nothing owned by root in the checkout.
       - name: pytest as root
@@ -580,7 +636,7 @@ jobs:
   e2e:
     name: Playwright (${{ matrix.browser }}, ${{ matrix.suite }}, shard ${{ matrix.shard }}/2)
     # The test server runs the application, whose private libraries need RELEASE_TOKEN.
-    needs: manifest
+    needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -612,11 +668,16 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
+      - name: Download the wheels of this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
           dependency-group: runtime
-          release-token: ${{ secrets.RELEASE_TOKEN }}
+          wheels-dir: ${{ runner.temp }}/wheels
 
       - name: Set up Node.js
         uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
@@ -732,7 +793,7 @@ jobs:
   # nosymfollow (model M2b), which needs root: the runner user has passwordless sudo.
   dms-integration:
     name: DMS integration
-    needs: manifest
+    needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -751,11 +812,16 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
+      - name: Download the wheels of this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
           dependency-group: dev
-          release-token: ${{ secrets.RELEASE_TOKEN }}
+          wheels-dir: ${{ runner.temp }}/wheels
 
       - name: Adapter tests against the official DMS image
         shell: bash
@@ -764,7 +830,7 @@ jobs:
   # Restores a DMS_Backup into a separate throwaway DMS container (Gate 17.0.0 passed).
   dms-backup-restore:
     name: DMS_Backup restore
-    needs: manifest
+    needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -783,11 +849,16 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
+      - name: Download the wheels of this run
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: wheels-amd64
+          path: ${{ runner.temp }}/wheels
       - name: Set up Python and install locked dependencies
         uses: ./.github/actions/setup-python-env # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
         with:
           dependency-group: dev
-          release-token: ${{ secrets.RELEASE_TOKEN }}
+          wheels-dir: ${{ runner.temp }}/wheels
 
       - name: Back up and restore against the official DMS image
         shell: bash
@@ -797,7 +868,7 @@ jobs:
   # skipped; that run is reported as a partial check, never as the full acceptance.
   coverage:
     name: Check coverage
-    needs: [manifest, workflows, dockerfile, source-scan, lint, design-contract, tests, provisioning-root, frontend, e2e-gate, dms-integration, dms-backup-restore]
+    needs: [manifest, wheels, workflows, dockerfile, source-scan, lint, design-contract, tests, provisioning-root, frontend, e2e-gate, dms-integration, dms-backup-restore]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

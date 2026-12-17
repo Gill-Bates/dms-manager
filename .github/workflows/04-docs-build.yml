@@ -258,7 +258,7 @@ jobs:
           scan-type: fs
           scan-ref: ${{ runner.temp }}/docs-dependencies
           scanners: vuln
-          version: v0.77.0
+          version: 'latest'
           format: json
           output: ${{ runner.temp }}/docs-dependencies-trivy.json
           cache-dir: ${{ runner.temp }}/trivy-cache

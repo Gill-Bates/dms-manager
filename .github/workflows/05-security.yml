@@ -13,13 +13,15 @@ on:
       - package.json
       - package-lock.json
       - docker/Dockerfile
+      - docker/Dockerfile.wheels
+      - .github/actions/build-wheels/action.yml
+      - tools/private_wheels.py
       - .dockerignore
       - .trivyignore
       - .github/workflows/05-security.yml
       - .github/actions/agent-banner/action.yml
       - tools/ci_agent_banner.py
       - tools/pipeline_output.py
-      - .github/actions/install-trivy/action.yml
       - tools/trivy_report.py
   pull_request:
     branches:
@@ -30,13 +32,15 @@ on:
       - package.json
       - package-lock.json
       - docker/Dockerfile
+      - docker/Dockerfile.wheels
+      - .github/actions/build-wheels/action.yml
+      - tools/private_wheels.py
       - .dockerignore
       - .trivyignore
       - .github/workflows/05-security.yml
       - .github/actions/agent-banner/action.yml
       - tools/ci_agent_banner.py
       - tools/pipeline_output.py
-      - .github/actions/install-trivy/action.yml
       - tools/trivy_report.py
   schedule:
     - cron: "17 4 * * 1"
@@ -70,8 +74,12 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
-      - name: Install checksum-verified Trivy
-        uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Install Trivy
+        # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: 'latest' # zizmor: ignore[unpinned-tools] latest Trivy by maintainer decision
+          cache: true
 
       # Only the lock file is scanned: the resolved set, not the sources. The report proves the scan listed
       # Python packages from uv.lock; a clean verdict without that proof fails.
@@ -128,7 +136,7 @@ jobs:
 
   image:
     name: Container image
-    # The build needs RELEASE_TOKEN, which fork and Dependabot runs do not get.
+    # The wheels need RELEASE_TOKEN, which fork and Dependabot runs do not get.
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -147,19 +155,23 @@ jobs:
       - name: Print the agent banner
         uses: ./.github/actions/agent-banner # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
 
-      - name: Install checksum-verified Trivy
-        uses: ./.github/actions/install-trivy # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+      - name: Install Trivy
+        # Pinned to an immutable commit SHA, see GHSA-69fq-xp46-6x23.
+        uses: aquasecurity/setup-trivy@3fb12ec12f41e471780db15c232d5dd185dcb514 # v0.2.6
+        with:
+          version: 'latest' # zizmor: ignore[unpinned-tools] latest Trivy by maintainer decision
+          cache: true
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
-      - name: Require RELEASE_TOKEN
-        env:
-          RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          : "${RELEASE_TOKEN:?Missing RELEASE_TOKEN secret}"
+      # The image is scanned with wheels built in this run from the locked tags, like the release image.
+      - name: Build and check the wheels
+        uses: ./.github/actions/build-wheels # zizmor: ignore[self-repository] actionlint 1.7.12 rejects uses: $/
+        with:
+          release-token: ${{ secrets.RELEASE_TOKEN }}
+          platform: linux/amd64
+          output-dir: ${{ runner.temp }}/wheels
 
       # Reads the amd64 layers 03-docker-build.yml cached for the same inputs; never writes that cache.
       - name: Dockerfile check before the build
@@ -177,8 +189,8 @@ jobs:
           build-args: |
             GIT_SHA=${{ github.sha }}
           cache-from: type=gha,scope=docker-build-amd64
-          secrets: |
-            release_token=${{ secrets.RELEASE_TOKEN }}
+          build-contexts: |
+            wheels=${{ runner.temp }}/wheels
 
       # The scanned image is the one built above: its ID is read from the local daemon and must match each report.
       # CRITICAL counts unfixed findings too (exceptions only per CVE in .trivyignore); HIGH counts fixable ones only.
