@@ -206,7 +206,7 @@ def test_the_dockerfile_is_built_on_the_digest_pinned_dms_release(dockerfile: st
     assert re.search(r"^ARG PYTHON_IMAGE=python:3\.14\.\d+-slim@sha256:[0-9a-f]{64}$", dockerfile, re.MULTILINE)
     stages = re.findall(r"^FROM (\S+)(?: AS (\S+))?$", dockerfile, re.MULTILINE)
     # The final stage is the digest-pinned DMS image, which the project does not upgrade itself.
-    assert stages == [("${PYTHON_IMAGE}", "manager-build"), ("${DMS_IMAGE}", "")]
+    assert stages == [("scratch", "wheels"), ("${PYTHON_IMAGE}", "manager-build"), ("${DMS_IMAGE}", "")]
     assert len(re.findall(r"RUN apt-get update\s*&&\s*apt-get upgrade -y", dockerfile)) == 1
     assert DIGEST_PIN.match(re.search(r"^ARG DMS_IMAGE=(\S+)$", dockerfile, re.MULTILINE).group(1))
     repository, digest = SHIPPED_RELEASE.reference.split("@")

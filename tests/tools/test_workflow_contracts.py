@@ -199,7 +199,7 @@ def test_image_build_caches_and_artifacts_are_separated_by_architecture() -> Non
     build = next(step for step in image["steps"] if step.get("id") == "build")["with"]
     for key in ("cache-from", "cache-to"):
         assert "scope=docker-build-${{ matrix.arch }}" in build[key]
-    upload = next(step for step in image["steps"] if "upload-artifact" in step.get("uses", ""))
+    upload = next(step for step in image["steps"] if step.get("name") == "Upload build metrics")
     assert "${{ matrix.arch }}" in upload["with"]["name"]
     assert "${{ github.run_attempt }}" in upload["with"]["name"]
     assert upload["with"]["if-no-files-found"] == "error"
@@ -314,7 +314,7 @@ def test_tested_wheels_are_the_wheels_that_ship() -> None:
         "Download the wheels of this run",
         "Build image for linux/${{ matrix.arch }}",
         "Smoke test the image with its regular command",
-        "Check the private packages in the image",
+        "Check the shipped gillbates libraries in the image",
         "Trivy image scan",
         "Push the verified image to the registry",
     ]
@@ -578,9 +578,9 @@ def test_a_token_free_job_waiting_for_a_fork_skipped_job_is_detected() -> None:
     jobs = copy.deepcopy(_workflow("01-ci.yml")["jobs"])
     texts = {job: _steps_text("01-ci.yml", job) for job in jobs}
     jobs["frontend"]["needs"] = ["lint", "e2e"]
-    assert _fork_unsafe_chain(jobs, texts, "frontend") == ["e2e"]
+    assert _fork_unsafe_chain(jobs, texts, "frontend") == ["e2e", "wheels"]
     jobs["lint"]["needs"] = "tests"
-    assert _fork_unsafe_chain(jobs, texts, "frontend") == ["e2e", "tests"]
+    assert _fork_unsafe_chain(jobs, texts, "frontend") == ["e2e", "tests", "wheels"]
 
 
 def test_workflow_and_action_files_are_found_with_both_yaml_suffixes(tmp_path: Path) -> None:
@@ -642,7 +642,7 @@ def test_check_coverage_gate_fails_a_skipped_token_free_job_on_a_fork_run(
 def test_check_coverage_gate_only_warns_for_skipped_token_dependent_jobs_on_a_fork_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    names = ["tests", "provisioning-root", "e2e-gate", "dms-integration", "dms-backup-restore"]
+    names = ["wheels", "tests", "provisioning-root", "e2e-gate", "dms-integration", "dms-backup-restore"]
     code, stdout = _run_coverage_gate(
         monkeypatch, tmp_path, "token-free", _gate_results(**dict.fromkeys(names, "skipped"))
     )
@@ -670,7 +670,7 @@ def test_concurrency_cancels_superseded_runs_outside_main() -> None:
 
 def _diagnostics_problems(jobs: dict[str, dict[str, object]]) -> list[str]:
     """Ways in which a Ruff failure or a contract failure could hide the other diagnosis."""
-    allowed = {"tests": "manifest"}
+    allowed = {"tests": ["manifest", "wheels"]}
     problems = [
         f"{job} waits for another job" for job in ("lint", "tests") if jobs[job].get("needs") != allowed.get(job)
     ]

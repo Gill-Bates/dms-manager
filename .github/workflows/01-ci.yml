@@ -896,7 +896,7 @@ jobs:
           lines += [f"| {job} | {data['result']} |" for job, data in sorted(needs.items())]
           failed = [j for j, d in needs.items() if d["result"] in ("failure", "cancelled")]
           skipped = [j for j, d in needs.items() if d["result"] == "skipped"]
-          token_dependent = {"tests", "provisioning-root", "e2e-gate", "dms-integration", "dms-backup-restore"}
+          token_dependent = {"wheels", "tests", "provisioning-root", "e2e-gate", "dms-integration", "dms-backup-restore"}
           partial = [j for j in skipped if scope != "full" and j in token_dependent]
           failed += [j for j in skipped if j not in partial]
           if partial:

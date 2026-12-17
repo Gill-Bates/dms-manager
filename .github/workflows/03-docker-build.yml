@@ -203,7 +203,7 @@ jobs:
           docker logs "$name"
           exit 1
 
-      - name: Check the private packages in the image
+      - name: Check the shipped gillbates libraries in the image
         shell: bash
         run: |
           set -euo pipefail
