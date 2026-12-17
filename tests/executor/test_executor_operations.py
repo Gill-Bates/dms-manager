@@ -2685,12 +2685,12 @@ def test_a_failed_apply_logs_the_step_and_counter_json_before_it_refuses(
 def test_the_log_level_follows_the_variable_and_an_invalid_value_falls_back_with_a_warning(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    levels: list[int] = []
-    monkeypatch.setattr(executor_module.logging, "basicConfig", lambda **kwargs: levels.append(kwargs["level"]))
+    levels: list[str] = []
+    monkeypatch.setattr(executor_module.LineLog, "setup", lambda _self, level: levels.append(level))
     for raw in (None, "debug", "loud"):
         executor_module.configure_logging(raw)
 
-    check_equal(levels, ["INFO", "DEBUG", 20])
+    check_equal(levels, ["INFO", "DEBUG", "INFO"])
     warnings = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
     check_equal(len(warnings), 1)
     check("DMS_MANAGER_LOG_LEVEL" in warnings[0] and "DEBUG, INFO" in warnings[0], warnings[0])

@@ -22,6 +22,7 @@ from dataclasses import dataclass
 
 import uvicorn
 from fastapi import FastAPI
+from gillbates_logging import LineLog
 
 from app.__main__ import HOST_ENV, LOG_LEVEL_ENV, PORT_ENV
 from app.auth.roles import Role
@@ -71,7 +72,7 @@ def build_prototype(environ: Mapping[str, str] | None = None) -> Prototype:
 
 
 def main() -> None:
-    logging.basicConfig(level=os.environ.get(LOG_LEVEL_ENV, "INFO"))
+    LineLog("dms-manager-prototype").setup(os.environ.get(LOG_LEVEL_ENV, "INFO"))
     prototype = build_prototype()
     host = os.environ.get(HOST_ENV, "127.0.0.1")
     port = parse_port(PORT_ENV, os.environ.get(PORT_ENV, DEFAULT_PORT).strip())

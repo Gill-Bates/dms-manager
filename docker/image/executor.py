@@ -43,6 +43,7 @@ from cryptography import x509
 from cryptography.exceptions import UnsupportedAlgorithm
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
+from gillbates_logging import LineLog
 
 from app.adapters.formats.accounts import ACCOUNTS_FORMAT
 from app.adapters.formats.base import CONTROL_CHARACTERS, ConfigFormatError
@@ -2977,11 +2978,7 @@ def configure_logging(raw: str | None) -> None:
     """Set the root level from DMS_MANAGER_LOG_LEVEL; an invalid value falls back to INFO with a warning."""
     name = (raw or "INFO").strip().upper()
     invalid = name not in LOG_LEVELS
-    logging.basicConfig(
-        level=logging.INFO if invalid else name,
-        stream=sys.stderr,
-        format="%(levelname)s dms-executor: %(message)s",
-    )
+    LineLog("dms-executor").setup("INFO" if invalid else name)
     if invalid:
         log.warning("%s=%r is invalid (allowed: %s); using INFO", LOG_LEVEL_ENV, raw, ", ".join(LOG_LEVELS))
 
