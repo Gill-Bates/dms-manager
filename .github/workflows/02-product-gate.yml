@@ -46,7 +46,7 @@ jobs:
             groups: SECURITY
           - name: clamav
             groups: CLAMAV
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 75
     steps:
       - name: Point temp variables at the job temp directory
@@ -121,7 +121,7 @@ jobs:
   compose-smoke:
     name: Compose smoke test
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Point temp variables at the job temp directory

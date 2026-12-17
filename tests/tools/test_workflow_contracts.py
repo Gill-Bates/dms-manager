@@ -182,7 +182,7 @@ def _docker_jobs() -> dict[str, dict[str, object]]:
 def test_image_build_runs_natively_per_architecture_without_emulation_or_push() -> None:
     image = _docker_jobs()["image"]
     runners = {entry["arch"]: entry["runner"] for entry in image["strategy"]["matrix"]["include"]}
-    assert runners == {"amd64": "ubuntu-24.04", "arm64": "ubuntu-24.04-arm"}
+    assert runners == {"amd64": "ubuntu-latest", "arm64": "ubuntu-24.04-arm"}
     assert image["strategy"]["fail-fast"] is False
     assert image["runs-on"] == "${{ matrix.runner }}"
     text = _steps_text("03-docker-build.yml", "image")
@@ -756,7 +756,7 @@ on: push
 permissions: {}
 jobs:
   build:
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout/.@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:

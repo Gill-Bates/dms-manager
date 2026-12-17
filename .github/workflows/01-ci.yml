@@ -111,7 +111,7 @@ concurrency:
 jobs:
   manifest:
     name: pyproject.toml is the only manifest
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Point temp variables at the job temp directory
@@ -157,7 +157,7 @@ jobs:
 
   workflows:
     name: Workflow lint (actionlint + shellcheck)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Point temp variables at the job temp directory
@@ -227,7 +227,7 @@ jobs:
 
   dockerfile:
     name: Dockerfile check (BuildKit)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Point temp variables at the job temp directory
@@ -251,7 +251,7 @@ jobs:
 
   source-scan:
     name: Source secrets + misconfiguration
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -296,7 +296,7 @@ jobs:
 
   lint:
     name: Ruff
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -340,7 +340,7 @@ jobs:
   # Ruff job keeps its pinned step order.
   design-contract:
     name: Design contract tests (static)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -377,7 +377,7 @@ jobs:
     # Secrets are not passed to fork PRs or Dependabot runs, and the private libraries need one.
     needs: manifest
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Point temp variables at the job temp directory
@@ -438,7 +438,7 @@ jobs:
     name: pytest provisioning + deploy (root)
     needs: manifest
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - name: Point temp variables at the job temp directory
@@ -513,7 +513,7 @@ jobs:
 
   frontend:
     name: ESLint + Stylelint + node:test
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -582,7 +582,7 @@ jobs:
     # The test server runs the application, whose private libraries need RELEASE_TOKEN.
     needs: manifest
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -672,7 +672,7 @@ jobs:
     name: Playwright gate
     needs: e2e
     if: ${{ always() && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       # The reports are read even when a job failed, so the gate names every failed or missing combination.
@@ -734,7 +734,7 @@ jobs:
     name: DMS integration
     needs: manifest
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Point temp variables at the job temp directory
@@ -766,7 +766,7 @@ jobs:
     name: DMS_Backup restore
     needs: manifest
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Point temp variables at the job temp directory
@@ -799,7 +799,7 @@ jobs:
     name: Check coverage
     needs: [manifest, workflows, dockerfile, source-scan, lint, design-contract, tests, provisioning-root, frontend, e2e-gate, dms-integration, dms-backup-restore]
     if: ${{ always() }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Check out repository
