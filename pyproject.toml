@@ -2,7 +2,8 @@
 name = "dms-manager"
 version = "0.6.0"
 requires-python = ">=3.14"
-license = "Apache-2.0"
+license = "MPL-2.0"
+license-files = ["LICENSE"]
 # Runtime dependencies in fixed versions. Purpose and delimitation from the standard library: docs/licenses.md.
 dependencies = [
     "gillbates-logging",

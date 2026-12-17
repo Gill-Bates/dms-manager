@@ -1,5 +1,8 @@
 # AGENTS.md
 
+**License:** dms-manager is MPL-2.0 (`LICENSE`); the private `gillbates-*` packages are proprietary and ship only compiled.
+
+
 Rules for AI agents working in this repository. The test-budget and run-limited tooling were adapted from justUp! (MIT); its project-specific conventions were not adopted. This repository has its own `setup.conf`.
 
 ## Heavy local test runs

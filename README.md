@@ -12,7 +12,7 @@
 </p>
 
 <p align="center">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Python-3.14%2B-3776AB?logo=python&logoColor=white" alt="Python 3.14+">
 </p>
 
@@ -101,5 +101,7 @@ Problems or missing features: open an [issue](https://github.com/Gill-Bates/dms-
 
 ## License
 
-Released under the [Apache License 2.0](LICENSE). Third-party components retain their
+Released under the [Mozilla Public License 2.0](LICENSE). The Docker image also contains proprietary
+`gillbates-*` libraries as compiled modules: personal, non-commercial use as part of the image is allowed, any
+commercial use needs prior written permission from the copyright holder. Third-party components retain their
 respective licenses, see [Licenses and dependencies](https://gill-bates.github.io/dms-manager/licenses/).

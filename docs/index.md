@@ -10,7 +10,7 @@ hide:
 </p>
 <p align="center">
   <a href="https://github.com/Gill-Bates/dms-manager/releases"><img src="https://img.shields.io/github/v/release/Gill-Bates/dms-manager?logo=github&logoColor=white" alt="GitHub release"></a>
-  <a href="https://github.com/Gill-Bates/dms-manager"><img src="https://img.shields.io/badge/License-Apache--2.0-blue.svg" alt="License"></a>
+  <a href="https://github.com/Gill-Bates/dms-manager"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Python-3.14%2B-3776AB?logo=python&logoColor=white" alt="Python 3.14+">
 </p>
 
@@ -178,7 +178,7 @@ one-container model are described in the [Security overview](security/overview.m
 
 ## License
 
-DMS Manager is released under the [Apache-2.0 license](license.md).
+DMS Manager is released under the [Mozilla Public License 2.0](license.md).
 
 ---
 

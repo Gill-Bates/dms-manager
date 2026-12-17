@@ -1,7 +1,8 @@
 # Licenses
 
-DMS Manager is released under the Apache-2.0 license. This page lists the licenses of what it uses and ships, and the
-attribution for code adapted from another project.
+DMS Manager is released under the MPL-2.0 license. The `gillbates-*` libraries are proprietary (Gill-Bates Proprietary
+Non-Commercial Software License) and ship only as compiled modules. This page lists the licenses of what it uses and
+ships, and the attribution for code adapted from another project.
 
 ## Docker Mailserver
 
@@ -25,10 +26,10 @@ These are the licenses of the Python packages in the runtime image, taken from t
 | cryptography | 51.0.1 | Apache-2.0 or BSD-3-Clause | AES-256-GCM for backups, TLS certificates |
 | passlib | 1.9.6 | BSD-3-Clause | SHA512-CRYPT password hashes |
 | dnspython | 2.9.2 | ISC | MX and TXT lookups of the DNS diagnostics |
-| gillbates-logging | 0.10.0 | MIT | Single-line, sanitized log output |
-| gillbates-shutdown-handler | 0.10.0 | MIT | Clean shutdown on `SIGINT` and `SIGTERM` |
-| gillbates-geoip | 0.10.0 | MIT | Local GeoLite2 country and ASN lookups and database updates |
-| gillbates-country-flags | 0.1.0 | MIT | Bundled country flag SVGs |
+| gillbates-logging | 0.10.0 | Proprietary (non-commercial) | Single-line, sanitized log output |
+| gillbates-shutdown-handler | 0.10.0 | Proprietary (non-commercial) | Clean shutdown on `SIGINT` and `SIGTERM` |
+| gillbates-geoip | 0.10.0 | Proprietary (non-commercial) | Local GeoLite2 country and ASN lookups and database updates |
+| gillbates-country-flags | 0.1.0 | Proprietary (non-commercial) | Bundled country flag SVGs |
 | geoip2 | 5.4.0 | Apache-2.0 | GeoLite2 database lookup API |
 | maxminddb | 3.3.0 | Apache-2.0 | Local MaxMind database reader |
 
