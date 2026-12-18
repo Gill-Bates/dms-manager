@@ -115,7 +115,7 @@ indent-style = "space"
 line-ending = "lf"
 
 [tool.uv.sources]
-gillbates-logging = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/logging", rev = "gillbates-logging-v0.10.0" }
-gillbates-shutdown-handler = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/shutdown-handler", rev = "gillbates-shutdown-handler-v0.10.0" }
-gillbates-country-flags = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/country-flags", rev = "gillbates-country-flags-v0.1.0" }
-gillbates-geoip = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/geoip", rev = "gillbates-geoip-v0.10.0" }
+gillbates-logging = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/logging", rev = "gillbates-logging-v0.14.2" }
+gillbates-shutdown-handler = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/shutdown-handler", rev = "gillbates-shutdown-handler-v0.14.1" }
+gillbates-country-flags = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/country-flags", rev = "gillbates-country-flags-v0.5.1" }
+gillbates-geoip = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/geoip", rev = "gillbates-geoip-v0.15.1" }
