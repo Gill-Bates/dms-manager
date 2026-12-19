@@ -14,17 +14,21 @@ import json
 import threading
 
 import pytest
+from gillbates_github_release_checker import (
+    MAX_RESPONSE_BYTES,
+    ReleaseHttpStatusError,
+    ReleaseNotFoundError,
+    release_api_url,
+)
 
 from app.services import update_check as uc
 from app.services.update_check import (
     CACHE_SECONDS,
     FAILURE_RETRY_SECONDS,
-    HttpStatusError,
+    REPOSITORIES,
     Subject,
     UpdateCheckService,
     UpdateState,
-    github_transport,
-    release_api_url,
 )
 
 WALL = 42.0
@@ -43,7 +47,7 @@ class FakeGitHub:
         self.calls.append((url, user_agent))
         if len(self.calls) == ROUND:
             self.round_done.set()
-        subject = next(s for s in Subject if url == release_api_url(s))
+        subject = next(s for s in Subject if url == release_api_url(REPOSITORIES[s]))
         answer = self.answers[subject]
         if isinstance(answer, Exception):
             raise answer
@@ -87,13 +91,6 @@ def test_requests_use_only_the_fixed_repository_urls_and_send_no_project_data() 
     assert {agent for _, agent in github.calls} == {"dms-manager/0.4.0"}
 
 
-def test_the_production_transport_refuses_any_other_host() -> None:
-    with pytest.raises(ValueError, match="fixed GitHub API host"):
-        github_transport("https://evil.example/repos/x/releases/latest", "agent")
-    with pytest.raises(ValueError, match="fixed GitHub API host"):
-        github_transport("http://api.github.com/repos/x/releases/latest", "agent")
-
-
 @pytest.mark.parametrize(
     ("latest", "state", "badge"),
     [
@@ -123,7 +120,7 @@ def test_a_newer_dms_release_is_information_and_says_nothing_about_a_safe_upgrad
 
 
 def test_without_a_manager_release_the_result_is_unknown_with_an_honest_reason() -> None:
-    not_found = HttpStatusError(404)
+    not_found = ReleaseNotFoundError(404)
     checks = service(FakeGitHub({Subject.MANAGER: not_found, Subject.DMS: release("v17.0.0")}))
     checks.refresh()
     result = checks.result(Subject.MANAGER)
@@ -136,8 +133,8 @@ def test_without_a_manager_release_the_result_is_unknown_with_an_honest_reason()
 @pytest.mark.parametrize(
     "answer",
     [
-        HttpStatusError(403),
-        HttpStatusError(301),
+        ReleaseHttpStatusError(403),
+        ReleaseHttpStatusError(301),
         TimeoutError(),
         OSError("down"),
         http.client.IncompleteRead(b"", 10),
@@ -159,7 +156,7 @@ def test_a_failed_check_is_unknown_never_up_to_date(answer: bytes | Exception) -
 
 
 def test_an_oversized_answer_is_unknown() -> None:
-    big = b" " * (uc.MAX_BODY_BYTES + 1)
+    big = b" " * (MAX_RESPONSE_BYTES + 1)
     checks = service(FakeGitHub({Subject.MANAGER: big, Subject.DMS: big}))
     checks.refresh()
     assert checks.result(Subject.MANAGER).state is UpdateState.UNKNOWN

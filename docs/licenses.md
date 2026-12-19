@@ -29,6 +29,7 @@ These are the licenses of the Python packages in the runtime image, taken from t
 | gillbates-logging | 0.14.2 | Proprietary (non-commercial) | Single-line, sanitized log output |
 | gillbates-shutdown-handler | 0.14.1 | Proprietary (non-commercial) | Clean shutdown on `SIGINT` and `SIGTERM` |
 | gillbates-geoip | 0.15.1 | Proprietary (non-commercial) | Local GeoLite2 country and ASN lookups and database updates |
+| gillbates-github-release-checker | 0.1.0 | Proprietary (non-commercial) | Hardened GitHub latest-release fetch and version ordering for the update check |
 | gillbates-country-flags | 0.5.1 | Proprietary (non-commercial) | Bundled country flag SVGs |
 | geoip2 | 5.4.0 | Apache-2.0 | GeoLite2 database lookup API |
 | maxminddb | 3.3.0 | Apache-2.0 | Local MaxMind database reader |

@@ -10,6 +10,7 @@ dependencies = [
     "gillbates-shutdown-handler",
     "gillbates-country-flags",
     "gillbates-geoip",
+    "gillbates-github-release-checker",
     "cryptography==51.0.1",
     "dnspython==2.9.2",
     "fastapi==0.168.0",
@@ -119,3 +120,4 @@ gillbates-logging = { git = "https://github.com/Gill-Bates/python-libraries.git"
 gillbates-shutdown-handler = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/shutdown-handler", rev = "gillbates-shutdown-handler-v0.14.1" }
 gillbates-country-flags = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/country-flags", rev = "gillbates-country-flags-v0.5.1" }
 gillbates-geoip = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/geoip", rev = "gillbates-geoip-v0.15.1" }
+gillbates-github-release-checker = { git = "https://github.com/Gill-Bates/python-libraries.git", subdirectory = "packages/github-release-checker", rev = "gillbates-github-release-checker-v0.1.0" }

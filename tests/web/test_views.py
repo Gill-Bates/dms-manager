@@ -25,6 +25,7 @@ import pytest
 from fastapi.testclient import TestClient
 from gillbates_geoip import GeoIPConfig, GeoIPUnavailableError, LogSink
 from gillbates_geoip import GeoIPDatabases as PinnedGeoIPDatabases
+from gillbates_github_release_checker import ReleaseNotFoundError
 
 from app import __version__
 from app.adapters.base import Availability
@@ -43,7 +44,7 @@ from app.services.read_state import REASON_REFRESH_EXHAUSTED, REFRESH_LIMIT
 from app.services.readiness import ReadinessFacts, connection
 from app.services.service_condition import SERVICE_STATUS_MAX_AGE
 from app.services.theme_preference import ThemeChoice
-from app.services.update_check import REASON_NO_MANAGER_RELEASE, HttpStatusError, Subject, UpdateCheckService
+from app.services.update_check import REASON_NO_MANAGER_RELEASE, Subject, UpdateCheckService
 from app.web import views as web_views
 from app.web.locale_format import local_number, local_time
 from tests.api.support import FORM, LOGIN, ORIGIN, ApiWorld, SignedInBrowser, build_world
@@ -1812,7 +1813,7 @@ def test_about_without_a_release_is_unknown_with_the_reason_and_dms_stays_inform
             "html_url": "https://github.com/docker-mailserver/docker-mailserver/releases/tag/v99.0.0",
         }
     ).encode()
-    html = _about_with(world, {Subject.MANAGER: HttpStatusError(404), Subject.DMS: dms}, refresh=True)
+    html = _about_with(world, {Subject.MANAGER: ReleaseNotFoundError(404), Subject.DMS: dms}, refresh=True)
     assert REASON_NO_MANAGER_RELEASE in html
     assert "data-pending-refresh" not in html
     assert "<span>Unknown</span>" in html and "<span>Information</span>" in html
