@@ -22,7 +22,7 @@ jobs:
   # Fail fast: cheap tag checks that need no test result run before CI.
   preflight:
     name: Validate tag
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     outputs:
       version: ${{ steps.tag.outputs.version }}
@@ -100,7 +100,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-26.04
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
@@ -323,7 +323,7 @@ jobs:
     name: Build image (amd64 and arm64)
     needs: image
     if: ${{ always() && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Check out the banner files
@@ -349,7 +349,7 @@ jobs:
     name: Publish multi-arch image
     needs: [preflight, build, product-gate]
     if: ${{ always() && needs.preflight.result == 'success' && needs.build.result == 'success' && needs.product-gate.result == 'success' && vars.REGISTRY != '' && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     environment: release
     steps:
@@ -396,7 +396,7 @@ jobs:
     needs: [preflight, publish]
     # always(): a skipped publish job (no REGISTRY) must reach the fail-closed check below, not skip the release.
     if: ${{ always() && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     environment: release
     permissions:

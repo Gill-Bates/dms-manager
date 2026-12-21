@@ -111,7 +111,7 @@ concurrency:
 jobs:
   manifest:
     name: pyproject.toml is the only manifest
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Point temp variables at the job temp directory
@@ -157,7 +157,7 @@ jobs:
 
   workflows:
     name: Workflow lint (actionlint + shellcheck)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Point temp variables at the job temp directory
@@ -227,7 +227,7 @@ jobs:
 
   dockerfile:
     name: Dockerfile check (BuildKit)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Point temp variables at the job temp directory
@@ -254,7 +254,7 @@ jobs:
 
   source-scan:
     name: Source secrets + misconfiguration
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -303,7 +303,7 @@ jobs:
 
   lint:
     name: Ruff
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -347,7 +347,7 @@ jobs:
   # Ruff job keeps its pinned step order.
   design-contract:
     name: Design contract tests (static)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -389,7 +389,7 @@ jobs:
       matrix:
         include:
           - arch: amd64
-            runner: ubuntu-latest
+            runner: ubuntu-26.04
           - arch: arm64
             runner: ubuntu-26.04-arm
     runs-on: ${{ matrix.runner }}
@@ -424,7 +424,7 @@ jobs:
     # Secrets are not passed to fork PRs or Dependabot runs, and the private libraries need one.
     needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - name: Point temp variables at the job temp directory
@@ -489,7 +489,7 @@ jobs:
     name: pytest provisioning + deploy (root)
     needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - name: Point temp variables at the job temp directory
@@ -569,7 +569,7 @@ jobs:
 
   frontend:
     name: ESLint + Stylelint + node:test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -638,7 +638,7 @@ jobs:
     # The test server runs the application, whose private libraries need RELEASE_TOKEN.
     needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -733,7 +733,7 @@ jobs:
     name: Playwright gate
     needs: e2e
     if: ${{ always() && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       # The reports are read even when a job failed, so the gate names every failed or missing combination.
@@ -795,7 +795,7 @@ jobs:
     name: DMS integration
     needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Point temp variables at the job temp directory
@@ -832,7 +832,7 @@ jobs:
     name: DMS_Backup restore
     needs: [manifest, wheels]
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Point temp variables at the job temp directory
@@ -870,7 +870,7 @@ jobs:
     name: Check coverage
     needs: [manifest, wheels, workflows, dockerfile, source-scan, lint, design-contract, tests, provisioning-root, frontend, e2e-gate, dms-integration, dms-backup-restore]
     if: ${{ always() }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
       - name: Check out repository

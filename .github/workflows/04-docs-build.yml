@@ -48,7 +48,7 @@ concurrency:
 jobs:
   # Resolves the docs dependencies once per run; build and scan consume exactly this frozen set.
   resolve:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -103,7 +103,7 @@ jobs:
 
   build:
     needs: resolve
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - name: Point temp variables at the job temp directory
@@ -223,7 +223,7 @@ jobs:
   security-scan:
     # Scans the exact set the build installed; both must pass before publication.
     needs: resolve
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 20
     steps:
       - name: Point temp variables at the job temp directory
@@ -305,7 +305,7 @@ jobs:
     needs:
       - build
       - security-scan
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 15
     permissions:
       contents: read

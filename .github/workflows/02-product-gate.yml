@@ -41,7 +41,7 @@ jobs:
   wheels:
     name: Wheels (amd64)
     if: ${{ !inputs.wheels-built && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Point temp variables at the job temp directory
@@ -83,7 +83,7 @@ jobs:
             groups: SECURITY
           - name: clamav
             groups: CLAMAV
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 75
     steps:
       - name: Point temp variables at the job temp directory
@@ -164,7 +164,7 @@ jobs:
     name: Compose smoke test
     needs: wheels
     if: ${{ !failure() && !cancelled() && github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Point temp variables at the job temp directory

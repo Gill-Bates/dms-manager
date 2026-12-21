@@ -57,7 +57,7 @@ concurrency:
 jobs:
   python-dependencies:
     name: Python dependencies
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -108,7 +108,7 @@ jobs:
 
   node-dev-dependencies:
     name: Node dev dependencies
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
       - name: Point temp variables at the job temp directory
@@ -138,7 +138,7 @@ jobs:
     name: Container image
     # The wheels need RELEASE_TOKEN, which fork and Dependabot runs do not get.
     if: ${{ github.event.pull_request.head.repo.fork != true && github.actor != 'dependabot[bot]' }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
       - name: Point temp variables at the job temp directory
