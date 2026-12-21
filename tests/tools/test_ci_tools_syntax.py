@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools"
 WORKFLOWS = ROOT / ".github" / "workflows"
 ACTIONS = ROOT / ".github" / "actions"
-# System python3 of ubuntu-26.04, the pinned runner image.
+# Conservative parse floor; the ubuntu-26.04 runner ships a newer system python3.
 RUNNER_PYTHON = (3, 12)
 _CALL = re.compile(r'\bpython3\s+"?(?:[^"\s]*/)?tools/(\w+)\.py\b')
 
