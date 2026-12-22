@@ -188,9 +188,9 @@
       "type": "boolean"
     },
     {
-      "apply_class": "unsupported",
+      "apply_class": "mail_server_restart",
       "capabilities": [
-        "service_profile"
+        "start_settings"
       ],
       "constraints": [],
       "default": false,
@@ -201,15 +201,13 @@
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
-      "restriction": "unsupported",
-      "restriction_reason": "Compose does not publish its ports (decision E3).",
       "sensitive": false,
       "type": "boolean"
     },
     {
-      "apply_class": "unsupported",
+      "apply_class": "mail_server_restart",
       "capabilities": [
-        "service_profile"
+        "start_settings"
       ],
       "constraints": [],
       "default": false,
@@ -220,8 +218,6 @@
       "min_dms_version": "17",
       "readable_actual": false,
       "required_permission": "config.stage",
-      "restriction": "unsupported",
-      "restriction_reason": "Compose does not publish its ports (decision E3).",
       "sensitive": false,
       "type": "boolean"
     },

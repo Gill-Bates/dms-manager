@@ -34,7 +34,7 @@ DOCKERFILE = ROOT / "docker" / "Dockerfile"
 SERVICE = "dms-manager"
 DMS_CONFIG_MOUNT = "/".join(("", "tmp", "docker-mailserver"))
 DMS_MANAGED_MOUNT = f"{DMS_CONFIG_MOUNT}/managed"
-MAIL_PORTS = {"25", "465", "587", "993"}
+MAIL_PORTS = {"25", "465", "587", "993", "995", "4190"}
 MEASURED_CAPABILITIES = {"CHOWN", "DAC_OVERRIDE", "SETUID", "SETGID", "SETPCAP", "KILL", "FOWNER"}
 CONTROLLER_PORT = "11334"
 # Locations the image does not fix: Compose supplies them next to the mounts they name.

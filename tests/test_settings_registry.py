@@ -370,7 +370,7 @@ def test_stored_schema_carries_apply_class_group_bounds_and_constraint_of_the_si
 def test_service_switches_are_changeable_profile_fixed_or_unsupported_with_a_reason() -> None:
     services = {d.key: d for d in REGISTRY.definitions if d.key.startswith("services.")}
     changeable = {k for k, d in services.items() if d.restriction is None}
-    assert changeable == {"services.clamav.enabled", "services.postgrey.enabled"}
+    assert changeable == {f"services.{n}.enabled" for n in ("clamav", "postgrey", "pop3", "managesieve")}
     assert all(services[k].apply_class is ApplyClass.MAIL_SERVER_RESTART for k in changeable)
     assert REGISTRY.lookup(KEY_SRS_ENABLED)[0].restriction is None
     assert changeable | {KEY_SRS_ENABLED} <= {*SWITCH_KEYS, KEY_SRS_ENABLED}
@@ -380,7 +380,7 @@ def test_service_switches_are_changeable_profile_fixed_or_unsupported_with_a_rea
     }
     unsupported = {k for k, d in services.items() if d.restriction is Restriction.UNSUPPORTED}
     assert unsupported == {
-        f"services.{n}.enabled" for n in ("opendkim", "fail2ban", "pop3", "managesieve", "fetchmail", "getmail")
+        f"services.{n}.enabled" for n in ("opendkim", "fail2ban", "fetchmail", "getmail")
     }
     for key in fixed | unsupported:
         assert services[key].apply_class is ApplyClass.UNSUPPORTED
