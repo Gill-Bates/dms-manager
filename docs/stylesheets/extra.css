@@ -42,18 +42,207 @@ pre,
     font-family: var(--md-code-font-family);
 }
 
-/* The monochrome wordmark follows Material's active application theme. */
-[data-md-color-scheme="slate"] .md-header .md-logo img,
+/* Colours are the application tokens of app/static/css/tokens.css. */
+/* Selectors carry both attributes so they outrank the theme's per-scheme palette rules. */
+:root {
+    --doc-brand: #1d4ed8;
+    --doc-brand-strong: #1e3a8a;
+    --doc-button-bg: #1d4ed8;
+    --doc-button-hover: #1e3a8a;
+    --doc-button-fg: #ffffff;
+    --doc-surface: rgba(255, 255, 255, 0.94);
+    --doc-border: rgba(15, 23, 42, 0.12);
+    --doc-shadow: 0 18px 42px rgba(15, 23, 42, 0.1);
+    --doc-card-shadow-hover: 0 12px 30px rgba(15, 23, 42, 0.1);
+    --doc-card-border-hover: rgba(29, 78, 216, 0.45);
+    --doc-glow: rgba(29, 78, 216, 0.09);
+    --doc-bg-top: #f8fafc;
+    --doc-bg-bottom: #e2e8f0;
+}
+
+[data-md-color-primary="custom"] {
+    --md-primary-fg-color: var(--doc-brand);
+    --md-primary-fg-color--light: #3b63e0;
+    --md-primary-fg-color--dark: var(--doc-brand-strong);
+    --md-primary-bg-color: #ffffff;
+    --md-primary-bg-color--light: rgba(255, 255, 255, 0.75);
+}
+
+[data-md-color-scheme="default"][data-md-color-accent] {
+    --md-default-bg-color: #f8fafc;
+    --md-default-fg-color: #0f172a;
+    --md-default-fg-color--light: #475569;
+    --md-default-fg-color--lightest: rgba(15, 23, 42, 0.12);
+    --md-typeset-color: #0f172a;
+    --md-typeset-a-color: #1d4ed8;
+    --md-accent-fg-color: #1e40af;
+    --md-accent-fg-color--transparent: rgba(29, 78, 216, 0.09);
+    --md-code-bg-color: #f1f5f9;
+}
+
+[data-md-color-scheme="slate"][data-md-color-accent] {
+    --doc-brand: #1e40af;
+    --doc-brand-strong: #1e3a8a;
+    --doc-button-bg: #a4bff9;
+    --doc-button-hover: #bfd1fb;
+    --doc-button-fg: #15223f;
+    --doc-surface: rgba(32, 42, 58, 0.92);
+    --doc-border: rgba(237, 243, 255, 0.12);
+    --doc-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);
+    --doc-card-shadow-hover: 0 12px 30px rgba(0, 0, 0, 0.55);
+    --doc-card-border-hover: rgba(164, 191, 249, 0.55);
+    --doc-glow: rgba(130, 120, 232, 0.13);
+    --md-default-bg-color: #171e2b;
+    --md-default-fg-color: #edf3ff;
+    --md-default-fg-color--light: #b6c5dc;
+    --md-default-fg-color--lighter: rgba(182, 197, 220, 0.5);
+    --md-default-fg-color--lightest: rgba(237, 243, 255, 0.14);
+    --md-typeset-color: #edf3ff;
+    --md-typeset-a-color: #a4bff9;
+    --md-accent-fg-color: #c4d2ff;
+    --md-accent-fg-color--transparent: rgba(164, 191, 249, 0.12);
+    --md-code-bg-color: #171e2b;
+    --md-footer-bg-color: #101622;
+    --md-footer-bg-color--dark: #0b101a;
+}
+
+/* The black wordmark sits on the dark blue header in both schemes and on dark pages. */
+.md-logo img,
 [data-md-color-scheme="slate"] .dms-manager-docs-logo {
     filter: invert(1);
 }
 
-/* Grid cards: wider tracks and more air than the theme default; card chrome comes from the theme. */
-.grid.cards {
+body {
+    -webkit-font-smoothing: antialiased;
+}
+
+/* The scheme attribute sits on body itself, so the selector must not be a descendant one. */
+body[data-md-color-scheme="default"] {
+    background:
+        radial-gradient(circle at 84% 8%, var(--doc-glow), transparent 28rem),
+        linear-gradient(180deg, var(--doc-bg-top) 0%, var(--doc-bg-bottom) 100%);
+}
+
+body[data-md-color-scheme="slate"] {
+    background: radial-gradient(circle at 84% 8%, var(--doc-glow), transparent 28rem), var(--md-default-bg-color);
+}
+
+.md-header,
+.md-tabs {
+    background: linear-gradient(110deg, var(--doc-brand), var(--doc-brand-strong));
+}
+
+.md-main__inner {
+    padding-bottom: 2rem;
+}
+
+.md-content__inner {
+    background: var(--doc-surface);
+    border: 1px solid var(--doc-border);
+    border-radius: 1.25rem;
+    box-shadow: var(--doc-shadow);
+    margin-top: 1.25rem;
+    padding: clamp(1.3rem, 3vw, 2.4rem);
+}
+
+.md-typeset h1,
+.md-typeset h2,
+.md-typeset h3 {
+    color: inherit;
+    font-weight: 700;
+    letter-spacing: -0.02em;
+}
+
+.md-typeset h1 {
+    margin-bottom: 0.65em;
+}
+
+.md-typeset .hero {
+    padding: 0 0 0.75rem;
+    text-align: center;
+}
+
+.md-typeset .hero__logo {
+    width: 100%;
+    height: auto;
+    max-width: min(100%, 20rem);
+}
+
+.md-typeset .hero__tagline {
+    color: var(--md-default-fg-color--light);
+    font-size: 1.08rem;
+    margin: 0.75rem auto 1rem;
+    max-width: 46rem;
+}
+
+/* The logo is the visible title; the heading stays for screen readers and search. */
+.md-typeset h1.hero-title {
+    clip-path: inset(50%);
+    height: 1px;
+    margin: 0;
+    overflow: hidden;
+    position: absolute;
+    white-space: nowrap;
+    width: 1px;
+}
+
+/* Grid cards: wider tracks and more air than the theme default. */
+.md-typeset .grid.cards {
     display: grid;
-    grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(250px, 100%), 1fr));
     gap: 1rem;
     margin: 2rem 0;
+}
+
+.md-typeset .grid.cards > ul > li,
+.md-typeset .grid.cards > ol > li {
+    /* Fallback for browsers without color-mix support. */
+    background: var(--md-default-bg-color);
+    background: color-mix(in srgb, var(--md-default-bg-color) 82%, transparent);
+    border: 1px solid var(--md-default-fg-color--lightest);
+    border-radius: 1rem;
+    transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+
+.md-typeset .grid.cards > ul > li:hover,
+.md-typeset .grid.cards > ol > li:hover {
+    border-color: var(--doc-card-border-hover);
+    box-shadow: var(--doc-card-shadow-hover);
+    transform: translateY(-2px);
+}
+
+.md-typeset .md-button {
+    border-radius: 999px;
+    margin: 0.2rem;
+}
+
+/* The theme colours plain buttons with the primary colour, unreadable on dark backgrounds. */
+.md-typeset .md-button:not(.md-button--primary) {
+    border-color: var(--md-typeset-a-color);
+    color: var(--md-typeset-a-color);
+}
+
+.md-typeset .md-button:not(.md-button--primary):hover {
+    background: var(--doc-button-bg);
+    border-color: var(--doc-button-bg);
+    color: var(--doc-button-fg);
+}
+
+.md-typeset .md-button--primary,
+.md-typeset .md-button--primary:hover {
+    background: var(--doc-button-bg);
+    border-color: var(--doc-button-bg);
+    color: var(--doc-button-fg);
+}
+
+.md-typeset .md-button--primary:hover {
+    background: var(--doc-button-hover);
+    border-color: var(--doc-button-hover);
+}
+
+.md-typeset .md-button:focus-visible {
+    outline: 2px solid var(--md-typeset-a-color);
+    outline-offset: 2px;
 }
 
 /* Material icons in lists/cards */
@@ -65,9 +254,12 @@ pre,
     vertical-align: middle;
 }
 
-/* Round the corners of code blocks */
+.md-typeset code,
 .highlight {
-    border-radius: 8px;
+    border-radius: 0.65rem;
+}
+
+.highlight {
     margin: 1em 0;
 }
 
@@ -76,13 +268,9 @@ pre,
     border-left-color: var(--md-accent-fg-color);
 }
 
-/* Give buttons a little breathing room */
-.md-button {
-    margin: 0.2rem;
-}
-
-/* Make tables more readable */
+/* No overflow override: wide tables must keep scrolling. */
 .md-typeset table:not([class]) {
+    border-radius: 0.75rem;
     font-size: 0.9em;
 }
 
@@ -92,10 +280,45 @@ pre,
 }
 
 .md-clipboard {
-    color: var(--md-primary-fg-color);
+    color: var(--md-typeset-a-color);
 }
 
-/* Mermaid diagrams: use theme colors, transparent background */
+/* Mermaid diagrams: theme colors, transparent background */
 .mermaid {
     background-color: transparent;
+}
+
+/* The sticky TOC title paints a solid block over the page gradient; static needs no background. */
+@media screen and (min-width: 60em) {
+    .md-sidebar--secondary .md-nav__title {
+        background: transparent;
+        box-shadow: none;
+        position: static;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .md-typeset .grid.cards > ul > li,
+    .md-typeset .grid.cards > ol > li {
+        transition: none;
+    }
+
+    .md-typeset .grid.cards > ul > li:hover,
+    .md-typeset .grid.cards > ol > li:hover {
+        transform: none;
+    }
+}
+
+/* The theme sizes top-level tab labels to the viewport, which overflows inside the content card. */
+@media screen and (max-width: 44.984375em) {
+    .md-content__inner > .tabbed-set .tabbed-labels {
+        max-width: calc(100% + 1.6rem);
+    }
+}
+
+@media screen and (max-width: 76.234375em) {
+    .md-content__inner {
+        border-radius: 1rem;
+        margin-inline: 0.4rem;
+    }
 }

@@ -89,8 +89,8 @@ features = [
 ]
 palette = [
   { media = "(prefers-color-scheme)", toggle = { icon = "material/brightness-auto", name = "Switch to light mode" } },
-  { media = "(prefers-color-scheme: light)", scheme = "default", primary = "indigo", accent = "indigo", toggle = { icon = "material/brightness-7", name = "Switch to dark mode" } },
-  { media = "(prefers-color-scheme: dark)", scheme = "slate", primary = "indigo", accent = "indigo", toggle = { icon = "material/brightness-4", name = "Switch to system theme" } },
+  { media = "(prefers-color-scheme: light)", scheme = "default", primary = "custom", accent = "custom", toggle = { icon = "material/brightness-7", name = "Switch to dark mode" } },
+  { media = "(prefers-color-scheme: dark)", scheme = "slate", primary = "custom", accent = "custom", toggle = { icon = "material/brightness-4", name = "Switch to system theme" } },
 ]
 icon.repo = "fontawesome/brands/github"
 icon.edit = "material/pencil"

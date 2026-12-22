@@ -2,19 +2,27 @@
 hide:
   - navigation
 ---
-<p align="center">
-  <img class="dms-manager-docs-logo" src="assets/dms-manager-logo.svg" width="320" alt="DMS Manager logo">
+
+# DMS Manager { .hero-title }
+
+<div class="hero" markdown>
+
+<img class="hero__logo dms-manager-docs-logo" src="assets/dms-manager-logo.svg" width="320" alt="DMS Manager logo">
+
+<p class="hero__tagline">
+  Manage Docker Mailserver without touching its config files.
 </p>
-<p align="center">
-  <strong>Manage Docker Mailserver without touching its config files.</strong>
-</p>
-<p align="center">
+
+<p>
   <a href="https://github.com/Gill-Bates/dms-manager/releases"><img src="https://img.shields.io/github/v/release/Gill-Bates/dms-manager?logo=github&logoColor=white" alt="GitHub release"></a>
   <a href="https://github.com/Gill-Bates/dms-manager"><img src="https://img.shields.io/badge/License-MPL%202.0-green.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/Python-3.14%2B-3776AB?logo=python&logoColor=white" alt="Python 3.14+">
 </p>
 
----
+[Get started](getting-started/quick-start.md){ .md-button .md-button--primary }
+[View on GitHub](https://github.com/Gill-Bates/dms-manager){ .md-button }
+
+</div>
 
 ## What is DMS Manager?
 
