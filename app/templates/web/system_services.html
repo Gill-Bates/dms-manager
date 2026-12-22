@@ -59,10 +59,7 @@
               {{ ui.binary_switch("Enable " ~ item.label, entry.key, checked=(selected == true), field_id="switch-" ~ item.name, label_hidden=True) }}
             </form>
             {% elif entry and entry.access.value == "changeable" %}<small class="text-muted">Your role cannot stage changes.</small>
-            {% elif entry and entry.reason %}<small class="text-muted">{{ entry.reason|e }}</small>
-            {% elif entry and entry.access.value == "fixed" %}<small class="text-muted">No switch: fixed.</small>
-            {% elif entry %}<small class="text-muted">Not supported.</small>
-            {% else %}<small class="text-muted">Reported by the probe only.</small>
+            {% else %}<small class="text-muted">Not switchable in this version. {{ (item.switch_reason or "No runtime handler for this service yet.")|e }}</small>
             {% endif %}
           </td>
         </tr>

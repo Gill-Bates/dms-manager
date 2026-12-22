@@ -90,7 +90,6 @@ def _overview_context(ctx: Ctx, attempt: int = 0) -> dict[str, Any]:
 # SMTP and Submission have no switch; the probe reports them, so the page lists them ahead of the switches.
 _PROBED_ONLY = ("smtp", "submission")
 _COUNTED_BADGES = ("active", "inactive", "unknown")
-# SRS has no probe state: its row reads Unknown until the adapter reports the postsrsd program.
 _SWITCH_LABELS = {SRS_KEY: "SRS (sender rewriting)"}
 
 
@@ -117,15 +116,17 @@ def _services_context(ctx: Ctx) -> dict[str, Any]:
         runtime = ServiceRuntime({}, None if runtime_problem is None else runtime_problem.reason)
     entries = [] if profile is None else profile.entries
     rows = [{"name": name, "entry": None, "runtime": runtime.row(name)} for name in _PROBED_ONLY]
-    rows += [
-        {
-            "name": item.name,
-            "label": _switch_label(item.key),
-            "entry": item,
-            "runtime": runtime.row(item.name),
-        }
-        for item in entries
-    ]
+    for item in entries:
+        access = mail_server.service_profile.access(item.key)
+        rows.append(
+            {
+                "name": item.name,
+                "label": _switch_label(item.key),
+                "entry": item,
+                "runtime": runtime.row(item.name),
+                "switch_reason": access[2] if access else None,
+            }
+        )
     counts = Counter(row["runtime"].badge for row in rows)
     return {
         "connection": connection,

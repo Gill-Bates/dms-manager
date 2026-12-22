@@ -44,7 +44,7 @@ STARTING_PROPOSAL_ENV: dict[str, str] = {
 # Postfix SMTP and submission have no ENABLE switch; IMAP is required unless the start set disables it.
 CORE_SERVICES = ("smtp", "submission", "imap")
 MONITORED_SERVICES = ("rspamd",)
-SERVICE_NAMES = ("smtp", "submission", *SERVICE_ENV)
+SERVICE_NAMES = ("smtp", "submission", *SERVICE_ENV, "srs")
 # Service to the Supervisord program of the pinned DMS 17.0.0 that runs it (the executor's DMS_PROGRAMS).
 SERVICE_PROGRAM: dict[str, str] = {
     "rspamd": "rspamd",
@@ -56,6 +56,7 @@ SERVICE_PROGRAM: dict[str, str] = {
     "fail2ban": "fail2ban",
     "fetchmail": "fetchmail",
     "getmail": "getmail",
+    "srs": "postsrsd",
 }
 # Services DMS does not run as a program of their own, to the program they run inside.
 SERVICE_PARENT_PROGRAM: dict[str, str] = {

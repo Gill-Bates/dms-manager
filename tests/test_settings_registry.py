@@ -16,6 +16,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
+from app.adapters.v17.executor_start import KEY_SRS_ENABLED, SWITCH_KEYS
 from app.metrics.tsdb import MetricStore
 from app.settings.registry import (
     KEY_MAILBOX_SIZE_LIMIT,
@@ -371,6 +372,8 @@ def test_service_switches_are_changeable_profile_fixed_or_unsupported_with_a_rea
     changeable = {k for k, d in services.items() if d.restriction is None}
     assert changeable == {"services.clamav.enabled", "services.postgrey.enabled"}
     assert all(services[k].apply_class is ApplyClass.MAIL_SERVER_RESTART for k in changeable)
+    assert REGISTRY.lookup(KEY_SRS_ENABLED)[0].restriction is None
+    assert changeable | {KEY_SRS_ENABLED} <= {*SWITCH_KEYS, KEY_SRS_ENABLED}
     fixed = {k for k, d in services.items() if d.restriction is Restriction.PROFILE_FIXED}
     assert fixed == {
         f"services.{n}.enabled" for n in ("rspamd", "opendmarc", "policyd_spf", "amavis", "spamassassin", "imap")

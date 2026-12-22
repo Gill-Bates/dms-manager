@@ -911,7 +911,8 @@ def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_
     assert ">Preview<" not in page
     rspamd = _service_row(page, "rspamd")
     assert "Spam filter" not in rspamd and "Desired state" not in rspamd
-    assert rspamd.count("Fixed by the setup") == 1 and "The setup fixes this service" not in rspamd
+    assert rspamd.count("Fixed by the setup") == 1
+    assert "The setup fixes this service" in rspamd
     assert "Value source" not in page and "Set to the default" not in page
     assert "Not supported" in _service_row(page, "pop3")
     assert "Compose does not publish its ports" in _service_row(page, "pop3")
@@ -1084,12 +1085,13 @@ def test_services_page_offers_a_switch_only_for_changeable_services_and_names_th
         assert 'hx-post="/ui/system/services"' in row and f'name="services.{name}.enabled" value="true"' in row
         assert "data-request-notice" in row
         assert f"Enable {name.capitalize() if name == 'postgrey' else 'ClamAV'}" in row
-    for name in ("rspamd", "imap", "pop3"):
+    for name in ("rspamd", "imap", "pop3", "smtp", "submission"):
         row = _service_row(page, name)
         assert 'role="switch"' not in row and "<form" not in row
+        assert "Not switchable in this version." in row
     assert "stays" in _service_row(page, "imap") or "Fixed by the setup." in _service_row(page, "imap")
     assert "Not supported" in _service_row(page, "pop3") or "POP3" in _service_row(page, "pop3")
-    assert "Reported by the probe only." in _service_row(page, "smtp")
+    assert "No runtime handler for this service yet." in _service_row(page, "smtp")
     viewer = Browser(world, "viewer").get("/ui/system?tab=services").text
     assert 'role="switch"' not in viewer and "Your role cannot stage changes." in _service_row(viewer, "clamav")
 

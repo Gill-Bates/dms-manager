@@ -784,7 +784,7 @@ def _program_checks(**states: str) -> dict[str, ServiceCheck]:
 def test_a_program_service_takes_its_state_from_supervisord(
     root: Path, reported: str, state: str, observation: ServiceObservation, detail: str
 ) -> None:
-    checks = _program_checks(clamav=reported, postgrey="RUNNING")
+    checks = _program_checks(clamav=reported, postgrey="RUNNING", postsrsd=reported)
     # The start value file says the opposite: the observed program state wins.
     states = _states(_profiled(root, lambda: checks, ENABLE_CLAMAV="0" if reported == "RUNNING" else "1"))
     assert (states["clamav"].state, states["clamav"].observation, states["clamav"].detail) == (
@@ -794,6 +794,9 @@ def test_a_program_service_takes_its_state_from_supervisord(
     )
     assert states["clamav"].checked_at == CHECKED_AT
     assert (states["postgrey"].state, states["postgrey"].observation) == ("active", ServiceObservation.CHECKED)
+    assert (states["srs"].state, states["srs"].observation, states["srs"].detail) == (state, observation, detail)
+    assert states["srs"].checked_at == CHECKED_AT
+    assert states["srs"].role is ServiceRole.OTHER
 
 
 def test_every_mapped_program_has_its_own_state(root: Path) -> None:
@@ -808,7 +811,7 @@ def test_an_unreadable_supervisord_answer_makes_every_program_service_unavailabl
         raise ExecutorUnavailableError(message)
 
     states = _states(_adapter(root, probe=ProgramProbe(unreachable, clock=lambda: CHECKED_AT)))
-    for name in ("clamav", "postgrey", "opendkim", "fetchmail"):
+    for name in ("clamav", "postgrey", "opendkim", "fetchmail", "srs"):
         assert (states[name].state, states[name].observation) == ("unknown", ServiceObservation.UNAVAILABLE), name
         assert states[name].detail == "No Supervisord answer"
 
@@ -817,6 +820,7 @@ def test_a_program_missing_from_the_answer_is_unavailable_not_stopped(root: Path
     states = _states(_adapter(root, probe=lambda: _program_checks(clamav="RUNNING")))
     assert states["clamav"].state == "active"
     assert states["postgrey"].observation is ServiceObservation.UNAVAILABLE
+    assert states["srs"].observation is ServiceObservation.UNAVAILABLE
 
 
 @pytest.mark.parametrize(
@@ -842,7 +846,7 @@ def test_rspamd_without_a_network_check_takes_the_supervisord_state(root: Path) 
 
 def test_a_stopped_program_is_no_failed_round_but_an_unsettled_answer_is() -> None:
     settled = dict.fromkeys(
-        ("rspamd", "opendkim", "opendmarc", "amavis", "postgrey", "getmail", "fetchmail"), "RUNNING"
+        ("rspamd", "opendkim", "opendmarc", "amavis", "postgrey", "getmail", "fetchmail", "postsrsd"), "RUNNING"
     )
     assert not has_failure(_program_checks(clamav="STOPPED", fail2ban="FATAL", **settled))
     assert has_failure(_program_checks(clamav="STARTING", fail2ban="FATAL", **settled))
