@@ -74,6 +74,8 @@ log = logging.getLogger(__name__)
 
 KEY_CLAMAV = "services.clamav.enabled"
 KEY_POSTGREY = "services.postgrey.enabled"
+KEY_POP3 = "services.pop3.enabled"
+KEY_MANAGESIEVE = "services.managesieve.enabled"
 KEY_GREYLISTING = "spam.greylisting.enabled"
 KEY_LEARNING = "spam.learning.auto.enabled"
 KEY_MOVE_TO_JUNK = "spam.move_to_junk.enabled"
@@ -96,6 +98,8 @@ COVERS = {
         "The Postfix policy fragment, the Postgrey program and its policy port as the executor measured them together; "
         "not a greylisting decision for a message"
     ),
+    KEY_POP3: "A running Dovecot that accepts connections on the POP3S port; not a login or a retrieval",
+    KEY_MANAGESIEVE: "A running Dovecot that accepts connections on the ManageSieve port; not a login or a script",
     KEY_GREYLISTING: (
         "The Rspamd greylisting module as `rspamadm configdump` shows it and a running Rspamd; not a greylisting "
         "decision for a message"
@@ -197,6 +201,8 @@ COVERS = {
     ),
 }
 SWITCH_KEYS = (KEY_CLAMAV, KEY_POSTGREY)
+# Dovecot protocol keys: one area, one field per key; null is unknown.
+DOVECOT_FIELDS = {KEY_POP3: "pop3", KEY_MANAGESIEVE: "managesieve"}
 # Rspamd and Sieve keys: one area, one field per key; the field is true, false or null (unknown or not applicable).
 RSPAMD_FIELDS = {
     KEY_GREYLISTING: "greylisting",
@@ -236,7 +242,7 @@ REPORTS_FIELDS = {
     KEY_REPORT_RECIPIENT: "report_recipient",
     KEY_REPORT_SENDER: "report_sender",
 }
-OBSERVED_KEYS = (*SWITCH_KEYS, *RSPAMD_FIELDS, *POSTFIX_FIELDS, *SRS_FIELDS, *REPORTS_FIELDS, KEY_MESSAGE_SIZE_LIMIT)
+OBSERVED_KEYS = (*SWITCH_KEYS, *DOVECOT_FIELDS, *RSPAMD_FIELDS, *POSTFIX_FIELDS, *SRS_FIELDS, *REPORTS_FIELDS, KEY_MESSAGE_SIZE_LIMIT)
 _AREA = {
     KEY_CLAMAV: "clamav",
     KEY_POSTGREY: "services",
@@ -244,6 +250,7 @@ _AREA = {
     **dict.fromkeys(RSPAMD_FIELDS, "rspamd"),
     **dict.fromkeys(POSTFIX_FIELDS, "postfix"),
     **dict.fromkeys(SRS_FIELDS, "srs"),
+    **dict.fromkeys(DOVECOT_FIELDS, "dovecot"),
     **dict.fromkeys(REPORTS_FIELDS, "reports"),
 }
 
@@ -369,6 +376,8 @@ class ExecutorStartSettingsOperations(StartSettingsOperations):
             value = state.get(POSTFIX_FIELDS[key])
         elif key in SRS_FIELDS:
             value = state.get(SRS_FIELDS[key])
+        elif key in DOVECOT_FIELDS:
+            value = state.get(DOVECOT_FIELDS[key])
         elif key in REPORTS_FIELDS:
             value = state.get(REPORTS_FIELDS[key])
         else:

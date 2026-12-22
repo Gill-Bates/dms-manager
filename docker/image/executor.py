@@ -113,6 +113,7 @@ READ_STATE_AREAS = (
     "spam_lists",
     "postfix",
     "srs",
+    "dovecot",
     "reports",
     "tls",
 )
@@ -142,6 +143,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "the Dovecot quota file POSTFIX_QUOTA_CONF (read)",
             "the postsrsd defaults file SRS_DEFAULTS_FILE (read)",
             "tcp 127.0.0.1:10001 and 127.0.0.1:10002 (connect, close)",
+            "tcp 127.0.0.1:995 and 127.0.0.1:4190 (connect, close)",
             "the logrotate files, report cron files and logwatch.conf of REPORTS_* (read)",
         ],
     },
@@ -159,6 +161,7 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "/opt/dms-image/wrappers/rspamd-apply",
             "/opt/dms-image/wrappers/postfix-apply",
             "/opt/dms-image/wrappers/srs-apply",
+            "/opt/dms-image/wrappers/dovecot-apply",
             "/opt/dms-image/wrappers/reports-apply",
         ],
         "opens_paths": ["<staging>/<NAME> (read)", "<managed>/start/<NAME> (replace)", "the monitored paths (read)"],
@@ -220,6 +223,7 @@ HANDLERS: dict[str, tuple[str, str, str]] = {
 RSPAMD_WRAPPER = "rspamd-apply"
 POSTFIX_WRAPPER = "postfix-apply"
 SRS_WRAPPER = "srs-apply"
+DOVECOT_WRAPPER = "dovecot-apply"
 REPORTS_WRAPPER = "reports-apply"
 CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
     RSPAMD_WRAPPER: (
@@ -248,6 +252,7 @@ CONVERGENT: dict[str, tuple[dict[str, str], str]] = {
         "postfix",
     ),
     SRS_WRAPPER: ({"ENABLE_SRS": "0", "SRS_EXCLUDE_DOMAINS": "", "SRS_SENDER_CLASSES": "envelope_sender"}, "postsrsd"),
+    DOVECOT_WRAPPER: ({"ENABLE_POP3": "0", "ENABLE_MANAGESIEVE": "0"}, "dovecot"),
     # The wrapper restarts nothing; "cron" is the program that has to stay RUNNING because it picks the files up.
     REPORTS_WRAPPER: (
         {
@@ -350,6 +355,8 @@ _LOGWATCH_MAIL_FROM = re.compile(r"^[ \t]*MailFrom[ \t]*=[ \t]*(\S+)[ \t]*$", re
 _LOGWATCH_MAILER = re.compile(r"^[ \t]*Mailer[ \t]*=", re.MULTILINE)
 POSTGREY_FRAGMENT = "check_policy_service inet:127.0.0.1:10023"
 POSTGREY_PORT = 10023
+# State field to the port that proves the Dovecot protocol is served.
+DOVECOT_PORTS = {"pop3": 995, "managesieve": 4190}
 WRAPPER_TIMEOUT = 300
 WRAPPER_OUTPUT_LIMIT = 4000
 SMTP_HOST = "127.0.0.1"
@@ -436,6 +443,13 @@ EXPECTED_CHANGES = {
         SRS_KEYFILE_LINK,
         SRS_KEYFILE_STATE,
         *SRS_STATE_LINKS,
+    ),
+    DOVECOT_WRAPPER: (
+        "/etc/dms-settings",
+        "/root/.bashrc",
+        "/etc/dovecot/dovecot.conf",
+        "/etc/dovecot/conf.d/10-master.conf",
+        "/etc/dovecot/conf.d/20-managesieve.conf",
     ),
     # Both logwatch files are rebuilt from the image copy and then appended to, so every run may rewrite them.
     REPORTS_WRAPPER: (
@@ -649,6 +663,8 @@ class SubprocessWrappers:
                     done = subprocess.run(["/opt/dms-image/wrappers/postfix-apply"], check=False, **options)
                 case "srs-apply":
                     done = subprocess.run(["/opt/dms-image/wrappers/srs-apply"], check=False, **options)
+                case "dovecot-apply":
+                    done = subprocess.run(["/opt/dms-image/wrappers/dovecot-apply"], check=False, **options)
                 case "reports-apply":
                     done = subprocess.run(["/opt/dms-image/wrappers/reports-apply"], check=False, **options)
                 case "postgrey-on":
@@ -875,6 +891,7 @@ class Executor:
             "spam_lists": self._observe_spam_lists,
             "postfix": self._observe_postfix,
             "srs": self._observe_srs,
+            "dovecot": self._observe_dovecot,
             "reports": self._observe_reports,
         }
         if area in observers:
@@ -1023,6 +1040,20 @@ class Executor:
             "program": postgrey,
             "fragment_count": count,
             "checks": {name: {"on": pair[0], "off": pair[1]} for name, pair in checks.items()},
+            "started_at": started_at,
+            "observed_at": _now(),
+        }
+
+    def _observe_dovecot(self) -> dict[str, Any]:
+        """Whether each optional Dovecot protocol answers on its port; null unless DMS and Dovecot run."""
+        started_at = _now()
+        programs = parse_status(self.supervisor.status())
+        dms_running = programs.get("mailserver") in _BUSY_STATES
+        readable = dms_running and programs.get("dovecot") == "RUNNING"
+        return {
+            **{name: self.port_open(port) if readable else None for name, port in DOVECOT_PORTS.items()},
+            "dms_running": dms_running,
+            "program": programs.get("dovecot"),
             "started_at": started_at,
             "observed_at": _now(),
         }

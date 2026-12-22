@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Purpose: switch POP3 and ManageSieve on or off as the active value files say; no arguments, root only.
+# Output: log lines on stderr; exit 0 only when every step and the service state succeeded.
+
+DMS_WRAPPER="dovecot wrapper"
+DOVECOT_CONF=/etc/dovecot/dovecot.conf
+DOVECOT_MASTER_CONF=/etc/dovecot/conf.d/10-master.conf
+DOVECOT_SIEVE_CONF=/etc/dovecot/conf.d/20-managesieve.conf
+DOVECOT_PRISTINE_TREE=${DOVECOT_PRISTINE_TREE:-/opt/dms-image/pristine/tree}
+
+# shellcheck source=./dms-common.sh
+source "${BASH_SOURCE[0]%/*}/dms-common.sh" || exit 1
+
+# The protocol lines of `_setup_dovecot` and `_setup_dovecot_sieve` (setup.d/dovecot.sh), made convergent.
+function dovecot_apply_files() {
+  sed -i -E '/^protocols =/ s/ (pop3|sieve)\b//g' "${DOVECOT_CONF}" || return 1
+  if [[ ${ENABLE_POP3} == 1 ]]; then
+    sed -i -E 's|^(protocols =.*)|\1 pop3|' "${DOVECOT_CONF}" || return 1
+    sed -i -e 's|#port = 995|port = 995|g' "${DOVECOT_MASTER_CONF}" || return 1
+  fi
+  # A first start with ManageSieve off rewrote this file, so switching on needs the shipped copy back.
+  cp "${DOVECOT_PRISTINE_TREE}${DOVECOT_SIEVE_CONF}" "${DOVECOT_SIEVE_CONF}" || return 1
+  if [[ ${ENABLE_MANAGESIEVE} == 1 ]]; then
+    sed -i -E 's|^(protocols =.*)|\1 sieve|' "${DOVECOT_CONF}" || return 1
+  else
+    sed -i -E 's|( *sieve =).*|\1 no|' "${DOVECOT_SIEVE_CONF}" || return 1
+  fi
+}
+
+function dovecot_wait() {
+  local VALUE=${1} PORT=${2}
+  if [[ ${VALUE} == 1 ]]; then
+    dms_wait_port "${PORT}" open
+  else
+    dms_wait_port "${PORT}" closed
+  fi
+}
+
+function main() {
+  [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
+  dms_load
+  [[ ${ENABLE_POP3:-} =~ ^[01]$ ]] || dms_fail "ENABLE_POP3 is '${ENABLE_POP3:-}', expected 0 or 1" 2
+  [[ ${ENABLE_MANAGESIEVE:-} =~ ^[01]$ ]] || dms_fail "ENABLE_MANAGESIEVE is '${ENABLE_MANAGESIEVE:-}', expected 0 or 1" 2
+  dms_require_first_start
+  grep -q -E '^protocols =' "${DOVECOT_CONF}" || dms_fail "${DOVECOT_CONF} has no protocols line" 3
+  dovecot_apply_files || dms_fail "cannot write the Dovecot configuration"
+  dms_timeout doveconf -n >/dev/null || dms_fail "Dovecot rejects the configuration" 4
+  if dms_dms_running; then
+    # Listeners come and go with the protocols, so a restart is used; it drops open IMAP sessions.
+    dms_control restart dovecot RUNNING
+    dovecot_wait "${ENABLE_POP3}" 995
+    dovecot_wait "${ENABLE_MANAGESIEVE}" 4190
+  fi
+}
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi

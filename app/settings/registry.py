@@ -473,7 +473,6 @@ _MISSING = object()
 FIXED_BY_PROFILE_REASON = "The setup fixes this service."
 _NOT_MANAGED_DKIM = "Needs OpenDKIM keys, which the manager does not manage."
 _NOT_MANAGED_FETCH = "The manager does not manage its configuration files."
-_NO_PORTS = "Compose does not publish its ports (decision E3)."
 _NO_CAPABILITY = "Compose does not grant the container the right it needs (decision E3)."
 
 
@@ -549,8 +548,8 @@ SERVICE_DEFINITIONS: tuple[SettingDefinition, ...] = (
         default=True,
         restricted=(Restriction.PROFILE_FIXED, "IMAP stays active: the quota query and the health check use it."),
     ),
-    _service("pop3", "POP3 access", default=False, restricted=(_UNSUPPORTED, _NO_PORTS)),
-    _service("managesieve", "Sieve filter management", default=False, restricted=(_UNSUPPORTED, _NO_PORTS)),
+    _service("pop3", "POP3 access", default=False, changeable=True),
+    _service("managesieve", "Sieve filter management", default=False, changeable=True),
     _service("fetchmail", "Remote mail fetching", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
     _service("getmail", "Remote mail fetching", default=False, restricted=(_UNSUPPORTED, _NOT_MANAGED_FETCH)),
 )

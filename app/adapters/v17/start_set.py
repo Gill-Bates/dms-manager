@@ -242,6 +242,15 @@ MANAGED_START_VARIABLES: dict[str, StartVariable] = {
         StartVariable(
             "services.postgrey.enabled", "ENABLE_POSTGREY", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
         ),
+        StartVariable("services.pop3.enabled", "ENABLE_POP3", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"),
+        StartVariable(
+            "services.managesieve.enabled",
+            "ENABLE_MANAGESIEVE",
+            _encode_switch,
+            _decode_switch,
+            _SWITCH_CHARSET,
+            "0",
+        ),
         StartVariable(
             "spam.learning.auto.enabled", "RSPAMD_LEARN", _encode_switch, _decode_switch, _SWITCH_CHARSET, "0"
         ),

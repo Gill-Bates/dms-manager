@@ -123,6 +123,8 @@ COPY --chmod=0755 docker/image/wrappers/rspamd-lists-apply /opt/dms-image/wrappe
 COPY --chmod=0755 docker/image/wrappers/postfix-apply /opt/dms-image/wrappers/
 # SRS wrapper: root-owned, no arguments, convergent; switching on needs the state directory /var/mail-state.
 COPY --chmod=0755 docker/image/wrappers/srs-apply /opt/dms-image/wrappers/
+# POP3 and ManageSieve wrapper: root-owned, no arguments, convergent; it reads the pristine Dovecot files.
+COPY --chmod=0755 docker/image/wrappers/dovecot-apply /opt/dms-image/wrappers/
 # Reports and log rotation wrapper: root-owned, no arguments, convergent; it reads the logwatch copies taken further down.
 COPY --chmod=0755 docker/image/wrappers/reports-apply /opt/dms-image/wrappers/
 # Pristine store of the trees DMS _setup() modifies, taken before any change of this image; a DMS update changes the manifest
