@@ -115,6 +115,15 @@ Handler H4 (`srs-apply`, task 49.6, wrapper `docker/image/wrappers/srs-apply`):
 | DMS functions called as they are: `_setup_SRS` (`setup.d/postfix.sh`), `_reload_postfix`; state directory link through the shared `dms_link_state_dir` | 0 copied | 1 | medium: private functions |
 | New file `srs-apply` (convergent wrapper) in `/opt/dms-image/wrappers/` | 1 file, 121 lines | 1 | low |
 | Reproduced: the `SRS_DOMAIN` and `SRS_EXCLUDE_DOMAINS` seds on the postsrsd defaults file, written before `_setup_SRS` runs | about 8 lines | 3 | medium: re-check the variable names in the defaults file after every DMS update |
+Handler H6 (`services.pop3.enabled`, `services.managesieve.enabled`, wrapper `docker/image/wrappers/dovecot-apply`):
+
+| Item | Lines | Depth | DMS-update effort (not verified) |
+|---|---|---|---|
+| New file `dovecot-apply` (convergent wrapper) in `/opt/dms-image/wrappers/`; restarts `dovecot` and waits for ports 995 and 4190 | 1 file | 1 | low |
+| Reproduced: the `protocols` and `port = 995` seds of `_setup_dovecot` and the `protocols`/`sieve = no` seds of `_setup_dovecot_sieve` (`setup.d/dovecot.sh`, v17.0.0); `20-managesieve.conf` comes back from the HD3 store | about 6 lines | 3 | medium: re-check the sed patterns and the Debian `20-managesieve.conf` after a DMS bump |
+
+Compose publishes 995 and 4190 for these switches (owner decision 2026-12-22, amends E3); 110 stays unpublished.
+
 Handler H5 (`reports-apply`, task 49.6, wrapper `docker/image/wrappers/reports-apply`):
 | Item | Lines | Depth | DMS-update effort (not verified) |
 |---|---|---|---|

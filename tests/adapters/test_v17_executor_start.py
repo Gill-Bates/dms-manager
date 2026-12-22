@@ -296,7 +296,7 @@ def test_the_postgrey_reading_is_known_only_when_fragment_program_and_port_agree
 def test_the_dovecot_protocol_readings_follow_their_ports_and_need_a_running_dovecot(rig: Rig) -> None:
     keys = ["services.pop3.enabled", "services.managesieve.enabled"]
     rig.world.supervisor.state = RUNNING
-    rig.world.executor.port_open = lambda port: port == 995
+    rig.world.executor.port_open = lambda port: port == executor_module.DOVECOT_PORTS["pop3"]
     _list_programs(rig, "dovecot   RUNNING   pid 5, uptime 0:00:01\n")
     pop3, sieve = rig.operations.running(keys)
     check_equal([(pop3.state, pop3.value), (sieve.state, sieve.value)], [("known", True), ("known", False)])
@@ -373,7 +373,9 @@ def test_every_observed_key_is_read_with_one_request_per_area(rig: Rig) -> None:
     rig.world.supervisor.state = RUNNING
     readings = operations.running(keys)
     check_equal([reading.key for reading in readings], keys)
-    check_equal(sorted(link.areas), ["clamav", "message_size", "postfix", "reports", "rspamd", "services", "srs"])
+    check_equal(
+        sorted(link.areas), ["clamav", "dovecot", "message_size", "postfix", "reports", "rspamd", "services", "srs"]
+    )
     rig.world.stop()
     link.areas.clear()
     failed = operations.running(keys)

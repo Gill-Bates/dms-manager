@@ -914,8 +914,8 @@ def test_services_page_shows_every_switch_with_access_and_reason_and_no_preview_
     assert rspamd.count("Fixed by the setup") == 1
     assert "The setup fixes this service" in rspamd
     assert "Value source" not in page and "Set to the default" not in page
-    assert "Not supported" in _service_row(page, "pop3")
-    assert "Compose does not publish its ports" in _service_row(page, "pop3")
+    assert "Not supported" in _service_row(page, "fail2ban")
+    assert "does not grant the container" in _service_row(page, "fail2ban")
     assert "Changeable" in _service_row(page, "clamav")
     assert "IMAP stays active" in _service_row(page, "imap")
 
@@ -1080,17 +1080,22 @@ def test_services_page_offers_a_switch_only_for_changeable_services_and_names_th
 ) -> None:
     page = Browser(world).get("/ui/system?tab=services").text
     assert "Change on Anti-Spam" not in page
-    for name in ("clamav", "postgrey"):
+    for name, label in (
+        ("clamav", "ClamAV"),
+        ("postgrey", "Postgrey"),
+        ("pop3", "POP3"),
+        ("managesieve", "ManageSieve"),
+    ):
         row = _service_row(page, name)
         assert 'hx-post="/ui/system/services"' in row and f'name="services.{name}.enabled" value="true"' in row
         assert "data-request-notice" in row
-        assert f"Enable {name.capitalize() if name == 'postgrey' else 'ClamAV'}" in row
-    for name in ("rspamd", "imap", "pop3", "smtp", "submission"):
+        assert f"Enable {label}" in row
+    for name in ("rspamd", "imap", "fail2ban", "smtp", "submission"):
         row = _service_row(page, name)
         assert 'role="switch"' not in row and "<form" not in row
         assert "Not switchable in this version." in row
     assert "stays" in _service_row(page, "imap") or "Fixed by the setup." in _service_row(page, "imap")
-    assert "Not supported" in _service_row(page, "pop3") or "POP3" in _service_row(page, "pop3")
+    assert "Not supported" in _service_row(page, "fail2ban")
     assert "No runtime handler for this service yet." in _service_row(page, "smtp")
     viewer = Browser(world, "viewer").get("/ui/system?tab=services").text
     assert 'role="switch"' not in viewer and "Your role cannot stage changes." in _service_row(viewer, "clamav")
@@ -1359,7 +1364,6 @@ def test_services_page_marks_a_switch_staged_in_several_open_change_sets_and_pre
     [
         ("services.rspamd.enabled", "false"),
         ("services.imap.enabled", "false"),
-        ("services.pop3.enabled", "true"),
         ("services.fail2ban.enabled", "true"),
         ("services.clamav.enabled", "maybe"),
     ],

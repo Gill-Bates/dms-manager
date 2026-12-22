@@ -183,7 +183,7 @@ The page lists only settings you can change. These service switches are not offe
 | Rspamd, OpenDMARC, SPF policy, Amavis, SpamAssassin | Fixed by the setup. The function profile of the mail server does not change here. |
 | IMAP | Fixed. The quota query and the health check use it. |
 | OpenDKIM and the DKIM signing engine | Unsupported. The manager does not manage OpenDKIM keys. |
-| POP3, ManageSieve | Unsupported. Compose does not publish their ports. |
+| POP3, ManageSieve | Switchable, off by default. Compose publishes port 995 (POP3S) and port 4190 (ManageSieve, STARTTLS); port 110 is not published. Applying a switch restarts Dovecot, so open IMAP sessions reconnect. An installation with its own copy of the Compose file must add both port lines. |
 | Fail2ban | Unsupported. Compose does not grant the container right it needs. |
 | Fetchmail, Getmail | Unsupported. The manager does not manage their configuration files. |
 

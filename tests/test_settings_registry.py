@@ -16,7 +16,7 @@ import pytest
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from app.adapters.v17.executor_start import KEY_SRS_ENABLED, SWITCH_KEYS
+from app.adapters.v17.executor_start import DOVECOT_FIELDS, KEY_SRS_ENABLED, SWITCH_KEYS
 from app.metrics.tsdb import MetricStore
 from app.settings.registry import (
     KEY_MAILBOX_SIZE_LIMIT,
@@ -373,15 +373,13 @@ def test_service_switches_are_changeable_profile_fixed_or_unsupported_with_a_rea
     assert changeable == {f"services.{n}.enabled" for n in ("clamav", "postgrey", "pop3", "managesieve")}
     assert all(services[k].apply_class is ApplyClass.MAIL_SERVER_RESTART for k in changeable)
     assert REGISTRY.lookup(KEY_SRS_ENABLED)[0].restriction is None
-    assert changeable | {KEY_SRS_ENABLED} <= {*SWITCH_KEYS, KEY_SRS_ENABLED}
+    assert changeable | {KEY_SRS_ENABLED} <= {*SWITCH_KEYS, *DOVECOT_FIELDS, KEY_SRS_ENABLED}
     fixed = {k for k, d in services.items() if d.restriction is Restriction.PROFILE_FIXED}
     assert fixed == {
         f"services.{n}.enabled" for n in ("rspamd", "opendmarc", "policyd_spf", "amavis", "spamassassin", "imap")
     }
     unsupported = {k for k, d in services.items() if d.restriction is Restriction.UNSUPPORTED}
-    assert unsupported == {
-        f"services.{n}.enabled" for n in ("opendkim", "fail2ban", "fetchmail", "getmail")
-    }
+    assert unsupported == {f"services.{n}.enabled" for n in ("opendkim", "fail2ban", "fetchmail", "getmail")}
     for key in fixed | unsupported:
         assert services[key].apply_class is ApplyClass.UNSUPPORTED
         assert services[key].restriction_reason

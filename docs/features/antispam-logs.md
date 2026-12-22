@@ -104,7 +104,7 @@ The *Services* tab of the *System* page lists SMTP, Submission and the service s
 | --- | --- |
 | Running | The result of a check in the running container: *Active*, *Inactive*, *Unknown* or *Analyzing*. |
 | Last check | How long ago the check ran (seconds, minutes or hours). *No check yet* before the first result; *n/a* for a service without a runtime check (the cause is under *Details*). |
-| Switch | A switch for a changeable service (Postgrey, ClamAV) when you may stage changes and the mail server is connected; flipping it stages the change at once. Every other row names why it has no switch. |
+| Switch | A switch for a changeable service (Postgrey, ClamAV, POP3, ManageSieve) when you may stage changes and the mail server is connected; flipping it stages the change at once. Every other row names why it has no switch. |
 | Details | The cause of the state, the value written to the start files, the default, who can change the switch and whether a change is staged. |
 
 Each row has the anchor `#service-<name>`, for example `#service-imap`; the dashboard Services widget links to it. While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection instead of the table, and the *System* page shows the same state in *DMS version*, *Compatibility*, *Configuration writes* and *Service health*. While the first read is outstanding all of them show *Analyzing*.

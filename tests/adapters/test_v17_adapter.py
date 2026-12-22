@@ -1368,14 +1368,14 @@ def test_a_fixed_service_switch_reads_from_the_value_file_the_wizard_wrote_and_c
     root: Path, database: Database, keyring: KeyRing
 ) -> None:
     adapter = _start_adapter(root, database, keyring, sources=V17Sources(profile=StartProfile(root)))
-    rspamd, pop3 = "services.rspamd.enabled", "services.pop3.enabled"
-    assert [(r.state, r.error) for r in _ok(adapter, "read-start-settings", keys=[rspamd, pop3])] == [
+    rspamd, fetchmail = "services.rspamd.enabled", "services.fetchmail.enabled"
+    assert [(r.state, r.error) for r in _ok(adapter, "read-start-settings", keys=[rspamd, fetchmail])] == [
         ("unknown", "value_file_unavailable"),
         ("unknown", "value_file_unavailable"),
     ]
     _put_start_file(root, "ENABLE_RSPAMD", "1")
-    _put_start_file(root, "ENABLE_POP3", "yes")
-    first, second = _ok(adapter, "read-start-settings", keys=[rspamd, pop3])
+    _put_start_file(root, "ENABLE_FETCHMAIL", "yes")
+    first, second = _ok(adapter, "read-start-settings", keys=[rspamd, fetchmail])
     assert (first.state, first.value, first.value_source) == ("known", True, "profile_fixed")
     assert (second.state, second.error) == ("unknown", "value_file_unavailable")
     refused = _write(adapter, database, {rspamd: False}, {rspamd: "1"})

@@ -1026,13 +1026,13 @@ def test_the_wrapper_runner_starts_only_the_named_wrappers() -> None:
         [
             "clamav-off",
             "clamav-on",
+            "dovecot-apply",
             "postfix-apply",
             "postgrey-off",
             "postgrey-on",
             "reports-apply",
             "rspamd-apply",
             "srs-apply",
-            "dovecot-apply",
         ],
     )
     check_equal(set(executor_module.EXPECTED_CHANGES), executor_module.WRAPPER_NAMES)

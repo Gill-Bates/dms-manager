@@ -430,13 +430,13 @@ def test_an_invalid_value_file_reads_as_unknown_and_a_restore_leaves_a_foreign_c
 
 def test_a_fixed_service_switch_reads_from_the_wizard_file_and_a_missing_file_is_unknown_not_the_default() -> None:
     adapter = SimulatedDmsAdapter()
-    keys = ["services.rspamd.enabled", "services.pop3.enabled", "services.imap.enabled", "services.clamav.enabled"]
+    keys = ["services.rspamd.enabled", "services.fetchmail.enabled", "services.imap.enabled", "services.clamav.enabled"]
     readings = {r.key: r for r in read(adapter, "read-start-settings", keys=keys).data}
     assert (readings["services.rspamd.enabled"].value, readings["services.rspamd.enabled"].value_source) == (
         True,
         "profile_fixed",
     )
-    assert readings["services.pop3.enabled"].value is False
+    assert readings["services.fetchmail.enabled"].value is False
     assert (readings["services.imap.enabled"].state, readings["services.imap.enabled"].error) == (
         "unknown",
         "setting_not_managed",
