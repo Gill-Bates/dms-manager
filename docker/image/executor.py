@@ -1391,6 +1391,21 @@ class Executor:
             raise RefusedError(message)
         return domain, selector
 
+    def _open_managed_mount(self) -> int:
+        """The managed mount: root-owned, and group-writable only when sticky so root entries stay in place."""
+        try:
+            handle = os.open(self.paths.managed_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError as error:
+            message = f"the managed directory cannot be opened as a plain directory ({error.strerror})"
+            raise RefusedError(message) from error
+        info = os.fstat(handle)
+        unsafe = info.st_mode & stat.S_IWOTH or (info.st_mode & stat.S_IWGRP and not info.st_mode & stat.S_ISVTX)
+        if info.st_uid != self.active_owner or unsafe:
+            os.close(handle)
+            message = "the managed directory is not a root-owned directory the manager cannot rearrange"
+            raise RefusedError(message)
+        return handle
+
     def _open_root_directory(self, parent: int | Path, name: str | None, label: str) -> int:
         """Open a directory without following a link; it must be root-owned and not writable by group or others."""
         try:
@@ -1548,7 +1563,7 @@ class Executor:
 
     def _open_spam_directories(self) -> tuple[int, int]:
         """`<managed>/rspamd` and its `maps` directory, both root-owned and created 0755 when missing."""
-        managed = self._open_root_directory(self.paths.managed_dir, None, "the managed directory")
+        managed = self._open_managed_mount()
         try:
             with contextlib.suppress(FileExistsError):
                 os.mkdir("rspamd", 0o755, dir_fd=managed)
@@ -1626,7 +1641,7 @@ class Executor:
     def _observe_spam_lists(self) -> dict[str, Any]:
         """The manager symbols the generated config names and those Rspamd's configuration dump shows."""
         programs = parse_status(self.supervisor.status())
-        directory = self._open_root_directory(self.paths.managed_dir, None, "the managed directory")
+        directory = self._open_managed_mount()
         try:
             rspamd = self._open_root_directory(directory, "rspamd", "the managed Rspamd directory")
         except RefusedError:

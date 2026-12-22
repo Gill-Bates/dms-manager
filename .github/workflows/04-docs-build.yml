@@ -34,15 +34,12 @@ on:
       - uv.lock
       - zensical.toml
   workflow_dispatch:
-  schedule:
-    - cron: "23 7 * * 1"
 
 permissions:
   contents: read
 
 concurrency:
-  # Scheduled scans get their own group so they never replace a queued publication.
-  group: docs-${{ github.workflow }}-${{ github.event_name == 'schedule' && 'scheduled' || github.ref }}
+  group: docs-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
 
 jobs:

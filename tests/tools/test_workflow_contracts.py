@@ -365,14 +365,12 @@ def test_docs_dependencies_are_resolved_once_and_shared_by_build_and_scan() -> N
     assert upload["with"]["if-no-files-found"] == "error"
 
 
-def test_docs_deploy_waits_for_build_and_scan_and_scheduled_runs_never_queue_with_publications() -> None:
+def test_docs_deploy_waits_for_build_and_scan() -> None:
     workflow = _workflow("04-docs-build.yml")
     deploy = workflow["jobs"]["deploy"]
     assert set(deploy["needs"]) == {"build", "security-scan"}
     assert "schedule" not in deploy["if"]
     assert deploy["concurrency"] == {"group": "pages", "cancel-in-progress": False}
-    group = workflow["concurrency"]["group"]
-    assert "github.event_name == 'schedule'" in group
     assert workflow["concurrency"]["cancel-in-progress"] == CANCEL_OUTSIDE_MAIN
 
 

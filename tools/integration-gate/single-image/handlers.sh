@@ -276,7 +276,7 @@ function spam_symbols_match() {
 }
 function spam_probe_symbols() {
     printf 'From: %s\nTo: postmaster@%s\nSubject: spam list probe\nMessage-ID: <probe@spam-probe.test>\n\nprobe body\n' "${SPAM_PROBE_SENDER}" "${LIFECYCLE_DOMAIN}" \
-        | timeout 120 docker exec -i "${S_CONTAINER}" rspamc -h 127.0.0.1:11333 -f "${SPAM_PROBE_SENDER}" symbols 2>&1
+        | timeout 120 docker exec -i "${S_CONTAINER}" rspamc -h 127.0.0.1:11333 --from "${SPAM_PROBE_SENDER}" symbols 2>&1
 }
 function spam_files_hash() {
     root_exec "${S_CONTAINER}" bash -c "sha256sum ${SPAM_LISTS_DIR}/manager-lists.json ${SPAM_LISTS_DIR}/manager-multimap.conf ${SPAM_LISTS_DIR}/maps/* ${SPAM_LOCAL_CONF} 2>&1"

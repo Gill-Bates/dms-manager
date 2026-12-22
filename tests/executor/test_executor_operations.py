@@ -2310,6 +2310,17 @@ def test_an_empty_value_resets_only_the_optional_report_variables(env: Environme
         check("not a valid start value" in refused["error"], refused["error"])
 
 
+@pytest.mark.parametrize(("mode", "accepted"), [(0o1775, True), (0o775, False), (0o1777, False)])
+def test_spam_lists_accept_only_a_managed_mount_the_manager_cannot_rearrange(
+    env: Environment, mode: int, accepted: bool
+) -> None:
+    env.paths.managed_dir.chmod(mode)
+
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "spam_lists"}})
+
+    check_equal(answer["ok"], accepted)
+
+
 # --- install-managed ---------------------------------------------------------------------------------------
 
 ACCOUNT_LINE = "user@example.org|{SHA512-CRYPT}$6$salt$hash\n"

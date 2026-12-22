@@ -42,8 +42,6 @@ on:
       - tools/ci_agent_banner.py
       - tools/pipeline_output.py
       - tools/trivy_report.py
-  schedule:
-    - cron: "17 4 * * 1"
   workflow_dispatch:
 
 permissions:
