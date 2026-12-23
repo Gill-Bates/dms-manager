@@ -219,6 +219,35 @@ def test_the_cache_holds_for_24_hours_and_a_failure_retries_after_one_hour() -> 
     assert checks.refresh()
 
 
+@pytest.mark.parametrize("status", [403, 429])
+@pytest.mark.parametrize(("retry_after", "wait"), [(7200.0, 7200.0), (60.0, 60.0), (None, FAILURE_RETRY_SECONDS)])
+def test_a_rate_limit_stops_all_requests_until_the_wait_is_over(
+    status: int, retry_after: float | None, wait: float
+) -> None:
+    clock = Clock()
+    limited = ReleaseHttpStatusError(status, retry_after=retry_after)
+    github = FakeGitHub({Subject.MANAGER: limited, Subject.DMS: release("v17.0.0")})
+    checks = service(github, clock)
+    assert checks.refresh()
+    assert len(github.calls) == 1
+    assert checks.result(Subject.DMS).state is UpdateState.UNKNOWN
+
+    clock.now += wait - 1
+    assert not checks.refresh()
+    assert not checks.refresh(force=True)
+    assert len(github.calls) == 1
+
+    github.answers[Subject.MANAGER] = release("v0.4.0")
+    clock.now += 1
+    # A short wait lifts the block for a forced check, but not the scheduled retry interval.
+    if wait < FAILURE_RETRY_SECONDS:
+        assert not checks.refresh()
+        assert checks.refresh(force=True)
+    else:
+        assert checks.refresh()
+    assert len(github.calls) == 1 + ROUND
+
+
 def test_the_background_loop_refreshes_once_and_stops_on_request() -> None:
     github = FakeGitHub({Subject.MANAGER: release("v0.4.0"), Subject.DMS: release("v17.0.0")})
     checks = service(github)

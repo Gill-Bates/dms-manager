@@ -37,7 +37,8 @@ ships a tested DMS release. Follow [DMS version](../configuration/dms-version.md
 The manager sends one HTTPS `GET` per check and subject to `api.github.com`, with a fixed repository path for the
 manager and for DMS, each ending in `releases/latest`. The request carries only an `Accept` header and a
 `User-Agent` with the manager version. It sends no project data, no credentials and no address from your setup, and
-the target cannot be configured. The request has a 5 second timeout, follows no redirect and reads at most 256 KiB.
+the target cannot be configured. The request has a 5 second timeout, follows at most three redirects, only on `api.github.com`, and reads at most 256 KiB.
 The result is cached for 24 hours and refreshed in the background after the setup wizard is complete. A failed check
-is retried after one hour. Opening the page never starts a request. Outbound HTTPS access to `api.github.com` is
+is retried after one hour. If GitHub limits requests (HTTP 403 or 429), no request is sent until the wait that GitHub
+names is over, or for one hour if it names none. Opening the page never starts a request. Outbound HTTPS access to `api.github.com` is
 needed; without it the result stays *Unknown* and the manager keeps running.

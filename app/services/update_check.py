@@ -7,9 +7,11 @@
 """Update check against GitHub ``releases/latest`` for the manager and, for information only, for DMS.
 
 The request goes to one fixed HTTPS URL per subject (``gillbates_github_release_checker``). It carries no
-project data, no credential and no user-controlled part, follows no redirect and reads a bounded body.
+project data, no credential and no user-controlled part. It follows only bounded redirects on that host and reads a
+bounded body.
 A result is cached for 24 hours and refreshed by a background loop; a check that has not run is *Analyzing*
-and one that failed is *Unknown* with its reason, never up to date. The DMS result states that a newer
+and one that failed is *Unknown* with its reason, never up to date. After a 403 or 429 no request leaves
+before GitHub accepts one again. The DMS result states that a newer
 release exists and nothing about whether an upgrade is safe.
 """
 
@@ -47,11 +49,13 @@ DMS_REPOSITORY: Final = "docker-mailserver/docker-mailserver"
 CACHE_SECONDS: Final = 24 * 3600.0
 FAILURE_RETRY_SECONDS: Final = 3600.0
 REQUEST_TIMEOUT_SECONDS: Final = 5.0
+RATE_LIMIT_STATUSES: Final = frozenset({403, 429})
 MAX_TIMESTAMP_LENGTH: Final = 40
 DMS_INFORMATION_ONLY: Final = "Information only: a newer DMS release does not mean an upgrade is safe for this setup."
 REASON_NO_MANAGER_RELEASE: Final = "No GitHub Release has been published for the manager yet."
 REASON_NO_DMS_RELEASE: Final = "GitHub reports no latest release for DMS."
 REASON_NO_CURRENT: Final = "The running version is not known."
+REASON_RATE_LIMITED: Final = "Not checked: GitHub limits requests at the moment."
 
 
 class Subject(StrEnum):
@@ -131,6 +135,7 @@ class UpdateCheckService:
         self._guard = threading.Lock()
         self._latest: dict[Subject, UpdateResult] = {}
         self._next_attempt = 0.0
+        self._blocked_until = 0.0
 
     def result(self, subject: Subject) -> UpdateResult:
         """The cached result; *Analyzing* until the first attempt has finished, never an up-to-date guess."""
@@ -142,21 +147,30 @@ class UpdateCheckService:
         return self._evaluate(subject, cached, current)
 
     def refresh(self, *, force: bool = False) -> bool:
-        """Fetch both subjects when the cache is due; True when a request round ran."""
+        """Fetch both subjects when the cache is due and GitHub sets no wait; True when a request round ran."""
         now = self._clock()
         with self._guard:
-            if not force and now < self._next_attempt:
+            if now < self._blocked_until or (not force and now < self._next_attempt):
                 return False
             self._next_attempt = now + CACHE_SECONDS
         failed = False
         for subject in Subject:
-            fetched = self._fetch(subject)
+            with self._guard:
+                blocked = self._clock() < self._blocked_until
+                cached = self._latest.get(subject)
+            if blocked and cached is not None:
+                continue
+            if blocked:
+                fetched = self._unknown(subject, self._current[subject](), REASON_RATE_LIMITED)
+            else:
+                fetched = self._fetch(subject)
             failed = failed or fetched.state is UpdateState.UNKNOWN
             with self._guard:
                 self._latest[subject] = fetched
-        if failed:
-            with self._guard:
-                self._next_attempt = self._clock() + FAILURE_RETRY_SECONDS
+        with self._guard:
+            now = self._clock()
+            if failed or now < self._blocked_until:
+                self._next_attempt = max(now + FAILURE_RETRY_SECONDS, self._blocked_until)
         return True
 
     async def run(self, stop: asyncio.Event) -> None:
@@ -204,6 +218,10 @@ class UpdateCheckService:
             reason = REASON_NO_MANAGER_RELEASE if subject is Subject.MANAGER else REASON_NO_DMS_RELEASE
             return self._unknown(subject, current, reason)
         except ReleaseHttpStatusError as error:
+            if error.status in RATE_LIMIT_STATUSES:
+                wait = FAILURE_RETRY_SECONDS if error.retry_after is None else error.retry_after
+                with self._guard:
+                    self._blocked_until = self._clock() + wait
             flaky_log.failure(key, "update check %s: GitHub answered HTTP %d", subject.value, error.status)
             return self._unknown(subject, current, f"GitHub answered HTTP {error.status}.")
         except ReleaseCheckError as error:

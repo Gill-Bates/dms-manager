@@ -453,8 +453,8 @@ requires-dist = [
     { name = "fastapi", specifier = "==0.168.0" },
     { name = "gillbates-country-flags", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fcountry-flags&rev=gillbates-country-flags-v0.5.1" },
     { name = "gillbates-geoip", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgeoip&rev=gillbates-geoip-v0.15.1" },
-    { name = "gillbates-github-release-checker", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgithub-release-checker&rev=gillbates-github-release-checker-v0.1.0" },
-    { name = "gillbates-logging", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.14.2" },
+    { name = "gillbates-github-release-checker", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgithub-release-checker&rev=gillbates-github-release-checker-v0.3.5" },
+    { name = "gillbates-logging", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.17.5" },
     { name = "gillbates-shutdown-handler", git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fshutdown-handler&rev=gillbates-shutdown-handler-v0.14.1" },
     { name = "jinja2", specifier = "==3.1.6" },
     { name = "passlib", specifier = "==1.9.6" },
@@ -579,13 +579,13 @@ dependencies = [
 
 [[package]]
 name = "gillbates-github-release-checker"
-version = "0.1.0"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgithub-release-checker&rev=gillbates-github-release-checker-v0.1.0#fd598357d4a398028c356cd624236c586e8db7d3" }
+version = "0.3.5"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Fgithub-release-checker&rev=gillbates-github-release-checker-v0.3.5#cf1a1d15e4ef111b7aa1a35dbbaf1c56f092350a" }
 
 [[package]]
 name = "gillbates-logging"
-version = "0.14.2"
-source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.14.2#598d064f6decbe54ed4de9924411dc8ec63d2a81" }
+version = "0.17.5"
+source = { git = "https://github.com/Gill-Bates/python-libraries.git?subdirectory=packages%2Flogging&rev=gillbates-logging-v0.17.5#cf1a1d15e4ef111b7aa1a35dbbaf1c56f092350a" }
 
 [[package]]
 name = "gillbates-shutdown-handler"
