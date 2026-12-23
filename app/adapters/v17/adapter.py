@@ -94,7 +94,7 @@ from app.adapters.v17.definitions import (
     SERVICE_PROGRAM,
 )
 from app.adapters.v17.logcursor import CursorStore
-from app.adapters.v17.service_probe import ServiceCheck
+from app.adapters.v17.service_probe import OPTIONAL_LISTENERS, ServiceCheck
 from app.adapters.v17.sources import V17Sources, junk_count
 from app.adapters.v17.start_operations import (
     APPLY_CHANGE_SET,
@@ -633,13 +633,13 @@ class DmsAdapterV17:
     def _service_state(self, name: str, checks: Mapping[str, ServiceCheck] | None, failure: str | None) -> ServiceState:
         role = _service_role(name)
         parent = SERVICE_PARENT_PROGRAM.get(name)
-        if parent is not None:
+        if parent is not None and name not in OPTIONAL_LISTENERS:
             detail = f"Not a Supervisord program of its own; it runs inside {parent}"
             return ServiceState(
                 service=name, state="unknown", role=role, observation=ServiceObservation.NOT_OBSERVABLE, detail=detail
             )
         program = SERVICE_PROGRAM.get(name)
-        if self._probe is None or not (role is ServiceRole.CORE or program is not None):
+        if self._probe is None or not (role is ServiceRole.CORE or program is not None or name in OPTIONAL_LISTENERS):
             detail = "The current DMS Manager adapter has no check for this service"
             return ServiceState(
                 service=name, state="unknown", role=role, observation=ServiceObservation.NOT_OBSERVABLE, detail=detail

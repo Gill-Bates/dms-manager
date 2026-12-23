@@ -60,6 +60,7 @@ ENV DEFAULT_RELAY_HOST__FILE=/tmp/docker-mailserver/managed/start/DEFAULT_RELAY_
     ENABLE_AMAVIS__FILE=/tmp/docker-mailserver/managed/start/ENABLE_AMAVIS \
     ENABLE_CLAMAV__FILE=/tmp/docker-mailserver/managed/start/ENABLE_CLAMAV \
     ENABLE_DNSBL__FILE=/tmp/docker-mailserver/managed/start/ENABLE_DNSBL \
+    ENABLE_FAIL2BAN__FILE=/tmp/docker-mailserver/managed/start/ENABLE_FAIL2BAN \
     ENABLE_FETCHMAIL__FILE=/tmp/docker-mailserver/managed/start/ENABLE_FETCHMAIL \
     ENABLE_GETMAIL__FILE=/tmp/docker-mailserver/managed/start/ENABLE_GETMAIL \
     ENABLE_MANAGESIEVE__FILE=/tmp/docker-mailserver/managed/start/ENABLE_MANAGESIEVE \
@@ -115,6 +116,8 @@ COPY --chmod=0755 docker/image/wrappers/manager-launch /opt/dms-image/wrappers/m
 COPY --chmod=0755 docker/image/wrappers/clamav-common.sh docker/image/wrappers/clamav-on docker/image/wrappers/clamav-off /opt/dms-image/wrappers/
 # Postgrey wrappers: root-owned, no arguments; the two *-common.sh files are sourced and never run.
 COPY --chmod=0755 docker/image/wrappers/dms-common.sh docker/image/wrappers/postgrey-common.sh docker/image/wrappers/postgrey-on docker/image/wrappers/postgrey-off /opt/dms-image/wrappers/
+# Fail2ban wrappers: root-owned, no arguments; fail2ban-common.sh is sourced and never run.
+COPY --chmod=0755 docker/image/wrappers/fail2ban-common.sh docker/image/wrappers/fail2ban-on docker/image/wrappers/fail2ban-off /opt/dms-image/wrappers/
 # Rspamd and Sieve wrapper: root-owned, no arguments, convergent (it is its own counter wrapper).
 COPY --chmod=0755 docker/image/wrappers/rspamd-apply /opt/dms-image/wrappers/
 # Anti-spam lists wrapper: root-owned, no arguments, convergent; it installs the config the executor generated.

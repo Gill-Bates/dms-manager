@@ -994,7 +994,6 @@ def test_a_recorded_override_keeps_a_reset_of_a_missing_file_staged(db: Database
     [
         ("services.rspamd.enabled", "profile_fixed_setting"),
         ("services.imap.enabled", "profile_fixed_setting"),
-        ("services.pop3.enabled", "unsupported_setting"),
         ("services.fail2ban.enabled", "unsupported_setting"),
         ("services.opendkim.enabled", "unsupported_setting"),
         ("dkim.signing.engine", "unsupported_setting"),
@@ -1015,10 +1014,11 @@ def test_a_fixed_or_unsupported_setting_is_refused_with_its_reason_and_nothing_i
     assert service.get_change_set(ADMIN, change_set.id).items == []
 
 
-def test_a_changeable_service_switch_is_staged_like_any_start_setting(service: StagingService) -> None:
+@pytest.mark.parametrize("key", ["services.clamav.enabled", "services.pop3.enabled", "services.managesieve.enabled"])
+def test_a_changeable_service_switch_is_staged_like_any_start_setting(service: StagingService, key: str) -> None:
     change_set = service.create_change_set(ADMIN)
-    item = service.stage_change(ADMIN, change_set.id, "services.clamav.enabled", True)
-    assert (item.logical_key, item.apply_class) == ("services.clamav.enabled", "mail_server_restart")
+    item = service.stage_change(ADMIN, change_set.id, key, True)
+    assert (item.logical_key, item.apply_class) == (key, "mail_server_restart")
 
 
 def test_change_set_state_changes_are_logged_at_info_without_values(

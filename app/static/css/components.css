@@ -29,6 +29,13 @@
   }
 }
 
+.starting-point-card .ui-button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  text-align: center;
+}
+
 .ui-button:disabled {
   border-color: var(--color-disabled-border);
   background: var(--color-disabled-bg);
@@ -536,20 +543,9 @@
   margin: 0;
 }
 
-.starting-point-card .form-panel,
-.starting-point-card .button-row {
-  margin: 0;
-}
-
 .starting-point-card .button-row {
   justify-content: flex-start;
-}
-
-.starting-point-card .ui-button {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  white-space: normal;
-  text-align: center;
+  margin: 0;
 }
 
 .starting-point-table-wrap {
@@ -668,6 +664,10 @@
   padding: 0;
 }
 
+.starting-point-card .form-panel {
+  margin: 0;
+}
+
 /* Option area (DMS-AREA-001): tiles in two columns above the shell breakpoint, one column below it; one Stage changes button at the end. */
 .tile-grid {
   display: grid;
@@ -682,6 +682,7 @@
 .tile-grid > .panel > .ui-card-header {
   align-items: center;
 }
+
 /* The header switch sits in the title row; the field's block margin would add a spacer row above and below it. */
 .tile-grid > .panel > .ui-card-header > .ui-field {
   margin-block: 0;
@@ -690,6 +691,7 @@
 .tile-grid .tile-number {
   inline-size: 5rem;
 }
+
 @media (width > 48rem) {
   .tile-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -956,9 +958,20 @@
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
+
+.starting-point-table th:first-child {
+  width: 50%;
+}
+
+.ui-table tr:last-child td,
+.ui-table tbody tr:last-child th {
+  border-bottom: 0;
+}
+
 .ui-table.ui-table-compact tr > * {
   vertical-align: middle;
 }
+
 /* A button cell takes no padding of its own, so the control height does not add to the row. */
 .ui-table.ui-table-compact td:has(> .ui-button) {
   padding-block: 0;
@@ -999,14 +1012,17 @@
   #changes-history .ui-table-compact :is(th, td):is(:nth-child(2), :nth-child(3)) {
     display: none;
   }
+
   /* The timestamp may break after the date so the row fits a phone without sideways scrolling. */
   #changes-history .ui-table-compact :is(th, td) {
     padding-inline: var(--space-2);
   }
+
   #changes-history .ui-table-compact td:first-child {
     white-space: normal;
   }
 }
+
 /* A detail row spans the table, wraps normally and never widens it. */
 .ui-table.ui-table-compact .ui-row-detail > td {
   width: auto;
@@ -1050,11 +1066,6 @@
 .plan-raw-step {
   padding-block: var(--space-2);
   border-block-end: 1px solid var(--color-divider);
-}
-
-.ui-table tr:last-child td,
-.ui-table tbody tr:last-child th {
-  border-bottom: 0;
 }
 
 /* The table region scrolls sideways, so row actions stay on one line instead of growing the row. */
@@ -1115,6 +1126,7 @@
 
 @media (width <= 48rem) {
   .ui-table { min-width: 40rem; }
+
   /* A compact table fits its box instead of scrolling; its detail rows carry what no longer fits. */
   .ui-table.ui-table-compact { min-width: 0; }
 }
@@ -1129,10 +1141,6 @@
   min-width: 0;
   padding-block: var(--space-2);
   overflow-wrap: anywhere;
-}
-
-.starting-point-table th:first-child {
-  width: 50%;
 }
 
 /* Status */

@@ -825,7 +825,7 @@ def test_a_program_missing_from_the_answer_is_unavailable_not_stopped(root: Path
 
 @pytest.mark.parametrize(
     ("name", "parent"),
-    [("pop3", "dovecot"), ("managesieve", "dovecot"), ("spamassassin", "amavis"), ("policyd_spf", "postfix")],
+    [("spamassassin", "amavis"), ("policyd_spf", "postfix")],
 )
 def test_a_service_without_a_program_of_its_own_is_not_observable_and_names_its_parent(
     root: Path, name: str, parent: str
@@ -835,6 +835,15 @@ def test_a_service_without_a_program_of_its_own_is_not_observable_and_names_its_
         state = _states(_adapter(root, probe=probe))[name]
         assert (state.state, state.observation) == ("unknown", ServiceObservation.NOT_OBSERVABLE)
         assert parent in (state.detail or "")
+
+
+@pytest.mark.parametrize("name", ["pop3", "managesieve"])
+def test_an_optional_listener_is_observed_and_a_refused_one_is_no_failed_round(root: Path, name: str) -> None:
+    refused = {name: ServiceCheck("inactive", CHECKED_AT, "Connection refused")}
+    state = _states(_adapter(root, probe=lambda: refused))[name]
+    assert (state.state, state.observation) == ("inactive", ServiceObservation.CHECKED)
+    assert not has_failure(refused)
+    assert has_failure({name: ServiceCheck("unknown", CHECKED_AT, "Timed out")})
 
 
 def test_rspamd_without_a_network_check_takes_the_supervisord_state(root: Path) -> None:

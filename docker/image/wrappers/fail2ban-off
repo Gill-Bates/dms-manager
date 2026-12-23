@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Purpose: switch Fail2ban off in the running container; no arguments, root only.
+# Output: log lines on stderr; exit 0 only when every step and the service state succeeded.
+function main() {
+  # shellcheck source=./fail2ban-common.sh
+  source "${BASH_SOURCE[0]%/*}/fail2ban-common.sh" || exit 1
+  [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
+  dms_load
+  dms_expect_switch ENABLE_FAIL2BAN 0
+  # A graceful stop removes the bans from nftables; the ban database stays in lib-fail2ban.
+  if dms_dms_running; then
+    dms_control stop fail2ban STOPPED
+  fi
+  rm -f /etc/logrotate.d/fail2ban || dms_fail "cannot remove the logrotate file"
+}
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi

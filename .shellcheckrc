@@ -1,0 +1,3 @@
+# The wrappers source dms-common.sh next to themselves; following it lets shellcheck see DMS_WRAPPER used.
+source-path=SCRIPTDIR
+external-sources=true

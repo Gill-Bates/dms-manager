@@ -109,6 +109,7 @@ READ_STATE_AREAS = (
     "clamav",
     "message_size",
     "services",
+    "fail2ban",
     "rspamd",
     "spam_lists",
     "postfix",
@@ -158,6 +159,8 @@ OPERATION_CATALOG: dict[str, dict[str, Any]] = {
             "/opt/dms-image/wrappers/clamav-off",
             "/opt/dms-image/wrappers/postgrey-on",
             "/opt/dms-image/wrappers/postgrey-off",
+            "/opt/dms-image/wrappers/fail2ban-on",
+            "/opt/dms-image/wrappers/fail2ban-off",
             "/opt/dms-image/wrappers/rspamd-apply",
             "/opt/dms-image/wrappers/postfix-apply",
             "/opt/dms-image/wrappers/srs-apply",
@@ -213,11 +216,14 @@ CLAMAV_VARIABLE = "ENABLE_CLAMAV"
 POSTGREY_VARIABLE = "ENABLE_POSTGREY"
 RSPAMD_VARIABLE = "ENABLE_RSPAMD"
 AMAVIS_VARIABLE = "ENABLE_AMAVIS"
+FAIL2BAN_VARIABLE = "ENABLE_FAIL2BAN"
+FAIL2BAN_SOCKET = "/var/run/fail2ban/fail2ban.sock"
 GROUP_FIELDS = 4
 # Switch variable to its wrapper pair (on, off) and the supervisord program the pair starts and stops.
 HANDLERS: dict[str, tuple[str, str, str]] = {
     CLAMAV_VARIABLE: ("clamav-on", "clamav-off", "clamav"),
     POSTGREY_VARIABLE: ("postgrey-on", "postgrey-off", "postgrey"),
+    FAIL2BAN_VARIABLE: ("fail2ban-on", "fail2ban-off", "fail2ban"),
 }
 # Convergent wrapper to the variables it reads (with the DMS default of an absent file) and the program it restarts.
 RSPAMD_WRAPPER = "rspamd-apply"
@@ -369,6 +375,7 @@ MONITORED_TREES = (
     "/etc/cron.daily",
     "/etc/cron.weekly",
     "/etc/dovecot",
+    "/etc/fail2ban",
     "/etc/logrotate.d",
     "/etc/logwatch",
     "/etc/opendkim",
@@ -398,6 +405,8 @@ MONITORED_LINKS = (
     "/var/mail-state/lib-clamav",
     "/var/lib/postgrey",
     "/var/mail-state/lib-postgrey",
+    "/var/lib/fail2ban",
+    "/var/mail-state/lib-fail2ban",
     SRS_KEYFILE_LINK,
     *SRS_STATE_LINKS,
 )
@@ -414,7 +423,18 @@ CLAMAV_COMMON_CHANGES = (
     "/etc/gshadow-",
 )
 POSTGREY_COMMON_CHANGES = ("/etc/dms-settings", "/root/.bashrc", "/etc/postfix/main.cf")
+FAIL2BAN_COMMON_CHANGES = ("/etc/dms-settings", "/root/.bashrc", "/etc/logrotate.d/fail2ban")
 EXPECTED_CHANGES = {
+    "fail2ban-on": (
+        *FAIL2BAN_COMMON_CHANGES,
+        "/etc/fail2ban/fail2ban.local",
+        "/etc/fail2ban/jail.d/user-jail.local",
+        "/etc/fail2ban/action.d/nftables-common.local",
+        "/etc/fail2ban/filter.d/custom.conf",
+        "/var/lib/fail2ban",
+        "/var/mail-state/lib-fail2ban",
+    ),
+    "fail2ban-off": FAIL2BAN_COMMON_CHANGES,
     "clamav-on": (*CLAMAV_COMMON_CHANGES, "/var/lib/clamav", "/var/mail-state/lib-clamav"),
     "clamav-off": CLAMAV_COMMON_CHANGES,
     "postgrey-on": (
@@ -671,6 +691,10 @@ class SubprocessWrappers:
                     done = subprocess.run(["/opt/dms-image/wrappers/postgrey-on"], check=False, **options)
                 case "postgrey-off":
                     done = subprocess.run(["/opt/dms-image/wrappers/postgrey-off"], check=False, **options)
+                case "fail2ban-on":
+                    done = subprocess.run(["/opt/dms-image/wrappers/fail2ban-on"], check=False, **options)
+                case "fail2ban-off":
+                    done = subprocess.run(["/opt/dms-image/wrappers/fail2ban-off"], check=False, **options)
                 case _:
                     message = f"{name} has no wrapper script"
                     raise ValueError(message)
@@ -771,6 +795,9 @@ class Executor:
     read_postconf: Callable[[], dict[str, str] | None] = field(default_factory=lambda: postconf_values)
     read_srs: Callable[[], dict[str, str] | None] = field(default_factory=lambda: srs_values)
     port_open: Callable[[int], bool] = field(default_factory=lambda: _port_open)
+    # Fail2ban seams: the NET_ADMIN capability of this process and a connection to the server socket.
+    net_admin: Callable[[], bool] = field(default_factory=lambda: _has_net_admin)
+    socket_open: Callable[[Path], bool] = field(default_factory=lambda: _socket_open)
     # DKIM seams: the `_rspamd` account and the Rspamd configuration reload; tests replace them.
     rspamd_ids: Callable[[], tuple[int, int]] = field(default_factory=lambda: _rspamd_ids)
     reload_rspamd: Callable[[], bool] = field(default_factory=lambda: _reload_rspamd)
@@ -887,6 +914,7 @@ class Executor:
             "clamav": self._observe_clamav,
             "message_size": self._observe_message_size,
             "services": self._observe_postgrey,
+            "fail2ban": self._observe_fail2ban,
             "rspamd": self._observe_rspamd,
             "spam_lists": self._observe_spam_lists,
             "postfix": self._observe_postfix,
@@ -1040,6 +1068,28 @@ class Executor:
             "program": postgrey,
             "fragment_count": count,
             "checks": {name: {"on": pair[0], "off": pair[1]} for name, pair in checks.items()},
+            "started_at": started_at,
+            "observed_at": _now(),
+        }
+
+    def _observe_fail2ban(self) -> dict[str, Any]:
+        """Program, server socket and NET_ADMIN; `enabled` only when they agree, so a ban-less server is unknown."""
+        started_at = _now()
+        programs = parse_status(self.supervisor.status())
+        dms_running = programs.get("mailserver") in _BUSY_STATES
+        fail2ban = programs.get("fail2ban")
+        capable = self.net_admin()
+        answering = self.socket_open(self.monitor.real(FAIL2BAN_SOCKET)) if dms_running else None
+        checks: dict[str, tuple[bool | None, bool | None]] = {
+            "program": (None, None) if not dms_running else (fail2ban == "RUNNING", fail2ban not in _BUSY_STATES),
+            "socket": (None, None) if answering is None else (answering, not answering),
+            "net_admin": (capable, None),
+        }
+        return {
+            "enabled": _agreed(checks) if dms_running else None,
+            "net_admin": capable,
+            "dms_running": dms_running,
+            "program": fail2ban,
             "started_at": started_at,
             "observed_at": _now(),
         }
@@ -2285,6 +2335,26 @@ def _both(
 ) -> tuple[bool | None, bool | None]:
     """Two (on, off) checks as one: on only when both are on, off only when both are off."""
     return first[0] and second[0], first[1] and second[1]
+
+
+def _has_net_admin() -> bool:
+    """CAP_NET_ADMIN (bit 12) in this process; False when the mask cannot be read."""
+    try:
+        status = Path("/proc/self/status").read_text(encoding="ascii")
+    except OSError:
+        return False
+    mask = re.search(r"^CapEff:\s*([0-9a-f]+)$", status, re.MULTILINE)
+    return mask is not None and bool(int(mask.group(1), 16) >> 12 & 1)
+
+
+def _socket_open(path: Path) -> bool:
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+        client.settimeout(CONNECTION_TIMEOUT)
+        try:
+            client.connect(str(path))
+        except OSError:
+            return False
+    return True
 
 
 def _agreed(checks: Mapping[str, tuple[bool | None, bool | None]]) -> bool | None:

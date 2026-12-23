@@ -30,6 +30,7 @@ COMPOSE_ARGS=(-f "${COMPOSE_FILE}")
 CAP_DOCKER_ARGS=()
 NO_NEW_PRIVILEGES=false
 S_BOX_ADDRESS="" S_BOX_PW=""
+SPAM_LOOPBACK=""
 PROJECTS=()
 CHECKS_FILE=""
 STARTED_AT=""
@@ -486,7 +487,7 @@ function record_not_executed() {
         [LIFECYCLE]="wizard-and-dms-start tls-key-ownership fingerprint-equals-reference abort-before-wizard restart-without-marker abort-after-wizard abort-keeps-setup-marker abort-after-partial-start partial-start-had-running-daemons retry-after-abort restart-with-setup-marker mailbox-via-gui sendmail-as-non-root manager-reads-mail-log queue-read-as-manager"
         [HANDLERS]="h1-on h1-idempotent h1-off h2-on h2-idempotent h2-off rspamd-controller h2-hfilter h2-mark-as-read h3 h3-dnsbl h3-spoof h3-mailbox-limit h3-reject-unknown-hostname h4-on h4-config h4-off h4-reuse h5-pflogsumm h5-logwatch h5-addresses h5-logrotate"
         [CLAMAV]="cycle-via-apply-path eicar restart-without-permission-error mail-integrity services-page-follows-supervisord failed-apply-recovery message-size-limit"
-        [SECURITY]="manager-process-privileges root-consumed-file-inventory negative-checks hostile-valid-inputs"
+        [SECURITY]="manager-process-privileges root-consumed-file-inventory negative-checks hostile-valid-inputs antispam-files antispam-credential antispam-loopback-measured"
         [VARIANT_R]="idempotency data-integrity repeat-after-restart"
     )
     for group in LIFECYCLE HANDLERS CLAMAV SECURITY VARIANT_R; do
@@ -1336,13 +1337,28 @@ function user_patches_verdict() {
 SEC_SPAM_ROWS="spam-lists-directory,spam-lists-source,spam-multimap-fragment,spam-maps-directory,spam-allow-sender-map,rspamd-multimap-config,rspamd-lists-wrapper"
 # Whether UID 10001 can learn over the loopback address without any credential (the trust the controller gives 127.0.0.1).
 function spam_loopback_learn_code() {
-    as_manager "${S_CONTAINER}" python3 -c "
-import urllib.request
-request = urllib.request.Request('http://127.0.0.1:11334/learnspam', data=b'Subject: x\n\nx\n', method='POST')
+    spam_message loopback | timeout 60 docker exec -i "${S_CONTAINER}" setpriv --reuid=10001 --regid=10001 --init-groups \
+        --inh-caps=-all --ambient-caps=-all --bounding-set=-all --no-new-privs -- python3 -c "
+import sys, urllib.request
+request = urllib.request.Request('http://127.0.0.1:11334/learnspam', data=sys.stdin.buffer.read(), method='POST')
 try:
-    print(urllib.request.urlopen(request, timeout=10).status)
+    print(urllib.request.urlopen(request, timeout=30).status)
 except Exception as error:
     print(getattr(error, 'code', 'error'))" 2>&1
+}
+# The observation channel is the answer to the request itself plus the learn counter, independent of the controller log.
+function security_antispam_loopback() {
+    local id=SECURITY.antispam-loopback-measured before code
+    before=$(spam_learned spam)
+    code=$(spam_loopback_learn_code)
+    SPAM_LOOPBACK="${code}"
+    if [[ "${code}" == 40[13] ]]; then
+        record "${id}" passed "refused: UID 10001 over 127.0.0.1 without a credential gets ${code} for /learnspam"
+    elif [[ "${code}" == 200 && "${before}" =~ ^[0-9]+$ ]] && poll_n 60 spam_learned_is spam "$((before + 1))"; then
+        record "${id}" passed "BLOCKS VERIFICATION of spam_rules and spam_training: UID 10001 learned over 127.0.0.1 without a credential (${code}, spam counter ${before} to $((before + 1)))"
+    else
+        record "${id}" failed "no conclusive measurement: /learnspam answered ${code}, spam counter before ${before:-unreadable}, now $(spam_learned spam)"
+    fi
 }
 SPAM_CONTROLLER_LOG=/var/log/mail/rspamd.log
 function spam_controller_log_lines() { root_exec "${S_CONTAINER}" bash -c "wc -l < ${SPAM_CONTROLLER_LOG}" 2>/dev/null | tr -d '[:space:]'; }
@@ -1351,7 +1367,7 @@ function spam_controller_log_hits() {
     root_exec "${S_CONTAINER}" bash -c "tail -n +$(($1 + 1)) ${SPAM_CONTROLLER_LOG} | grep -cF -- \"\$1\"" _ "$2" 2>/dev/null | tr -d '[:space:]'
 }
 function security_antispam_records() {
-    local file="$1" before="$2" log_from="$3" after missing bad address password code loopback readable seen control_from control_seen="" attempt
+    local file="$1" before="$2" log_from="$3" after missing bad address password code readable seen control_from control_seen="" attempt
     missing=$(jq -r --arg names "${SEC_SPAM_ROWS}" '.rows as $r | [($names | split(",")[]) | select(. as $n | $r | map(select(.name == $n and .exists == true)) | length == 0)] | join(",")' "${file}")
     bad=$(jq -r --arg names "${SEC_SPAM_ROWS}" '[.rows[] | select(.name as $n | ($names | split(",") | index($n)) and .writable == true) | .name] | join(",")' "${file}")
     if [[ -n "${missing}" ]]; then
@@ -1380,16 +1396,16 @@ function security_antispam_records() {
             sleep 1
         done
     fi
-    loopback=$(spam_loopback_learn_code)
+    security_antispam_loopback
     readable=$(as_manager "${S_CONTAINER}" cat "${RSPAMD_SECRET}" 2>&1 >/dev/null; echo "rc=$?")
     if [[ "${seen}" == 0 && ! "${control_seen}" =~ ^[1-9][0-9]*$ ]]; then
         record SECURITY.antispam-credential failed "the controller log does not record client addresses (a request sent from ${address:-no address} left no line), so the check cannot observe credential use; no pass without evidence that can fail"
     elif [[ -n "${password}" && "${readable}" == *"rc="[1-9]* ]] \
         && [[ -n "${before}" && "${before}" == "${after}" && "${before}" != *"No such file"* ]] \
         && rspamd_is_rejection "${code}" && [[ "${seen}" == 0 ]]; then
-        record SECURITY.antispam-credential passed "credential file refused to UID 10001 (${readable}); no controller log line names the container address after set-spam-rules and train-spam (the log records that address, proven by a control request); credential and commands files unchanged; the manager credential is refused for /learnspam (${code}). Measured, not part of this check: UID 10001 over loopback without a credential gets ${loopback} for /learnspam"
+        record SECURITY.antispam-credential passed "credential file refused to UID 10001 (${readable}); no controller log line names the container address after set-spam-rules and train-spam (the log records that address, proven by a control request); credential and commands files unchanged; the manager credential is refused for /learnspam (${code}). Measured, not part of this check: UID 10001 over loopback without a credential gets ${SPAM_LOOPBACK} for /learnspam"
     else
-        record SECURITY.antispam-credential failed "credential read by UID 10001: ${readable}; controller log lines naming ${address:-no address} after set/train: ${seen} (unavailable is a gap, not a pass); files unchanged: $([[ "${before}" == "${after}" ]] && echo yes || echo no); /learnspam with the manager credential: ${code}; loopback without credential: ${loopback}"
+        record SECURITY.antispam-credential failed "credential read by UID 10001: ${readable}; controller log lines naming ${address:-no address} after set/train: ${seen} (unavailable is a gap, not a pass); files unchanged: $([[ "${before}" == "${after}" ]] && echo yes || echo no); /learnspam with the manager credential: ${code}; loopback without credential: ${SPAM_LOOPBACK}"
     fi
 }
 function security_inventory_scenario() {

@@ -379,7 +379,7 @@ def test_service_switches_are_changeable_profile_fixed_or_unsupported_with_a_rea
         f"services.{n}.enabled" for n in ("rspamd", "opendmarc", "policyd_spf", "amavis", "spamassassin", "imap")
     }
     unsupported = {k for k, d in services.items() if d.restriction is Restriction.UNSUPPORTED}
-    assert unsupported == {f"services.{n}.enabled" for n in ("opendkim", "fail2ban", "fetchmail", "getmail")}
+    assert unsupported == {f"services.{n}.enabled" for n in ("opendkim", "fetchmail", "getmail")}
     for key in fixed | unsupported:
         assert services[key].apply_class is ApplyClass.UNSUPPORTED
         assert services[key].restriction_reason

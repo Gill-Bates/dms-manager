@@ -279,6 +279,7 @@
 
 @media (width > 48rem) and (pointer: fine) {
   .app-sidebar { gap: var(--space-4); }
+
   .app-nav a {
     min-height: var(--control-height-compact);
     padding-block: var(--space-1);

@@ -74,6 +74,7 @@ log = logging.getLogger(__name__)
 
 KEY_CLAMAV = "services.clamav.enabled"
 KEY_POSTGREY = "services.postgrey.enabled"
+KEY_FAIL2BAN = "services.fail2ban.enabled"
 KEY_POP3 = "services.pop3.enabled"
 KEY_MANAGESIEVE = "services.managesieve.enabled"
 KEY_GREYLISTING = "spam.greylisting.enabled"
@@ -97,6 +98,10 @@ COVERS = {
     KEY_POSTGREY: (
         "The Postfix policy fragment, the Postgrey program and its policy port as the executor measured them together; "
         "not a greylisting decision for a message"
+    ),
+    KEY_FAIL2BAN: (
+        "The Fail2ban program, its server socket and the NET_ADMIN capability as the executor measured them; "
+        "not a ban of an address"
     ),
     KEY_POP3: "A running Dovecot that accepts connections on the POP3S port; not a login or a retrieval",
     KEY_MANAGESIEVE: "A running Dovecot that accepts connections on the ManageSieve port; not a login or a script",
@@ -200,7 +205,7 @@ COVERS = {
         "The largest single message the SMTP service accepts, as announced in its greeting; not a quota"
     ),
 }
-SWITCH_KEYS = (KEY_CLAMAV, KEY_POSTGREY)
+SWITCH_KEYS = (KEY_CLAMAV, KEY_POSTGREY, KEY_FAIL2BAN)
 # Dovecot protocol keys: one area, one field per key; null is unknown.
 DOVECOT_FIELDS = {KEY_POP3: "pop3", KEY_MANAGESIEVE: "managesieve"}
 # Rspamd and Sieve keys: one area, one field per key; the field is true, false or null (unknown or not applicable).
@@ -254,6 +259,7 @@ OBSERVED_KEYS = (
 _AREA = {
     KEY_CLAMAV: "clamav",
     KEY_POSTGREY: "services",
+    KEY_FAIL2BAN: "fail2ban",
     KEY_MESSAGE_SIZE_LIMIT: "message_size",
     **dict.fromkeys(RSPAMD_FIELDS, "rspamd"),
     **dict.fromkeys(POSTFIX_FIELDS, "postfix"),

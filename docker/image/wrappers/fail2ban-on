@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Purpose: switch Fail2ban on in the running container; no arguments, root only.
+# Output: log lines on stderr; exit 0 only when every step and the service state succeeded.
+function main() {
+  # shellcheck source=./fail2ban-common.sh
+  source "${BASH_SOURCE[0]%/*}/fail2ban-common.sh" || exit 1
+  [[ $# -eq 0 ]] || dms_fail "this wrapper takes no arguments" 2
+  dms_load
+  dms_expect_switch ENABLE_FAIL2BAN 1
+  fail2ban_has_net_admin || dms_fail "Fail2ban cannot run: the container lacks the NET_ADMIN capability; add it to cap_add" 4
+  [[ -d ${DMS_STATE_DIR} ]] || dms_fail "Fail2ban needs the state directory ${DMS_STATE_DIR}; mount a volume there first" 3
+  cp -a "${FAIL2BAN_PRISTINE_TREE}/etc/logrotate.d/fail2ban" /etc/logrotate.d/fail2ban || dms_fail "cannot restore the logrotate file"
+  __setup__security__fail2ban || dms_fail "__setup__security__fail2ban failed"
+  dms_link_state_dir fail2ban root || dms_fail "cannot link the Fail2ban state directory"
+  # Without a running DMS only the files change; the next DMS start brings the service up.
+  if dms_dms_running; then
+    dms_control start fail2ban RUNNING
+    fail2ban_wait_ping
+  fi
+}
+if [[ ${BASH_SOURCE[0]} == "${0}" ]]; then
+  main "$@"
+fi

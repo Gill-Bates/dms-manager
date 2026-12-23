@@ -473,7 +473,6 @@ _MISSING = object()
 FIXED_BY_PROFILE_REASON = "The setup fixes this service."
 _NOT_MANAGED_DKIM = "Needs OpenDKIM keys, which the manager does not manage."
 _NOT_MANAGED_FETCH = "The manager does not manage its configuration files."
-_NO_CAPABILITY = "Compose does not grant the container the right it needs (decision E3)."
 
 
 _SERVICE_KEY = re.compile(r"services\.([a-z0-9_]+)\.enabled")
@@ -541,7 +540,7 @@ SERVICE_DEFINITIONS: tuple[SettingDefinition, ...] = (
     _service("spamassassin", "SpamAssassin", default=False),
     _service("postgrey", "Postgrey greylisting", default=False, changeable=True),
     _service("clamav", "ClamAV virus scanner", default=False, changeable=True),
-    _service("fail2ban", "Fail2ban", default=False, restricted=(_UNSUPPORTED, _NO_CAPABILITY)),
+    _service("fail2ban", "Fail2ban", default=False, changeable=True),
     _service(
         "imap",
         "IMAP access",

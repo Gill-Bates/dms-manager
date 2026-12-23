@@ -174,3 +174,12 @@ def test_an_unobserved_reload_is_not_reported_as_done(world: ApiWorld) -> None:
     assert "Rspamd was not reloaded" in _toast(installed)["text"]
     selected = browser.post("/ui/domains/dkim-select", domain="example.org", selector="s2026")
     assert "Rspamd was not reloaded" in _toast(selected)["text"]
+
+
+def test_an_installed_key_named_only_by_the_selector_map_is_shown_after_a_reload(world: ApiWorld) -> None:
+    browser = Browser(world)
+    browser.post("/ui/domains/dkim-generate", domain="example.org", selector="s2026")
+    browser.post("/ui/domains/dkim-install", domain="example.org", selector="s2026")
+    browser.post("/ui/domains/dkim-select", domain="example.org", selector="s2026")
+    page = html.unescape(browser.get("/ui/domains/example.org").text)
+    assert "data-dkim-installed" in page

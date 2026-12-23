@@ -293,8 +293,15 @@ function spam_train() {
     spam_stage message.eml "$(spam_message "$1")" || return 1
     executor_call "${S_CONTAINER}" train-spam "{\"verdict\":\"$1\"}"
 }
+# The learn count of one Bayes statfile; rspamd refreshes it only after about 20-40 s, so callers poll.
+function spam_learned() {
+    local symbol="BAYES_${1^^}"
+    timeout 60 docker exec "${S_CONTAINER}" rspamc -h 127.0.0.1:11334 -j stat 2>/dev/null \
+        | jq -r --arg symbol "${symbol}" '.statfiles[] | select(.symbol == $symbol) | .revision' 2>/dev/null
+}
+function spam_learned_is() { [[ "$(spam_learned "$1")" == "$2" ]]; }
 function handlers_antispam() {
-    local set_answer removed hash_a hash_b after_a symbols_on symbols_off files rc_a rc_b failures=() spam_answer ham_answer
+    local set_answer removed hash_a hash_b after_a symbols_on symbols_off files rc_a rc_b failures=() spam_answer ham_answer spam_before ham_before
     set_answer=$(spam_set_rules "[{\"kind\":\"sender\",\"value\":\"${SPAM_PROBE_SENDER}\"}]" '[]')
     poll_n 30 spam_symbols_match '["MANAGER_ALLOW_SENDER"]' || failures+=("the multimap symbol did not appear in the configuration dump")
     jq -e '.ok == true and .result.reloaded == true' <<<"${set_answer}" >/dev/null 2>&1 || failures+=("set-spam-rules answer: $(jq -c . <<<"${set_answer}" 2>/dev/null | cut -c1-300)")
@@ -328,13 +335,17 @@ function handlers_antispam() {
         record HANDLERS.antispam-idempotent failed "exit ${rc_a}/${rc_b}; hashes equal: $([[ "${hash_a}" == "${hash_b}" ]] && echo yes || echo no); $(tail -n 3 "${WORK_DIR}/antispam-apply-4.log" | tr '\n' ' ')"
     fi
     spam_set_rules '[]' '[]' >/dev/null
+    spam_before=$(spam_learned spam)
+    ham_before=$(spam_learned ham)
     spam_answer=$(spam_train spam)
     ham_answer=$(spam_train ham)
-    if jq -e '.ok == true and .result.before != null and .result.after != null and (.result.after.spam == .result.before.spam + 1)' <<<"${spam_answer}" >/dev/null 2>&1 \
-        && jq -e '.ok == true and .result.before != null and .result.after != null and (.result.after.ham == .result.before.ham + 1)' <<<"${ham_answer}" >/dev/null 2>&1; then
-        record HANDLERS.antispam-training passed "train-spam through the executor: learned spam $(jq -c '.result | [.before.spam, .after.spam]' <<<"${spam_answer}"), learned ham $(jq -c '.result | [.before.ham, .after.ham]' <<<"${ham_answer}") by the controller counters"
+    if [[ "${spam_before}" =~ ^[0-9]+$ && "${ham_before}" =~ ^[0-9]+$ ]] \
+        && jq -e '.ok == true and .result.before != null and .result.after != null' <<<"${spam_answer}" >/dev/null 2>&1 \
+        && jq -e '.ok == true and .result.before != null and .result.after != null' <<<"${ham_answer}" >/dev/null 2>&1 \
+        && poll_n 60 spam_learned_is spam "$((spam_before + 1))" && poll_n 60 spam_learned_is ham "$((ham_before + 1))"; then
+        record HANDLERS.antispam-training passed "train-spam through the executor: controller counters rose by one, spam ${spam_before} to $((spam_before + 1)), ham ${ham_before} to $((ham_before + 1))"
     else
-        record HANDLERS.antispam-training failed "spam: $(jq -c . <<<"${spam_answer}" 2>/dev/null | cut -c1-300); ham: $(jq -c . <<<"${ham_answer}" 2>/dev/null | cut -c1-300)"
+        record HANDLERS.antispam-training failed "counters before spam=${spam_before:-unreadable} ham=${ham_before:-unreadable}, last read spam=$(spam_learned spam) ham=$(spam_learned ham); spam: $(jq -c . <<<"${spam_answer}" 2>/dev/null | cut -c1-300); ham: $(jq -c . <<<"${ham_answer}" 2>/dev/null | cut -c1-300)"
     fi
 }
 # The Rspamd controller credential (Amendment 4), checked on the running service. Requests come from the container address, not

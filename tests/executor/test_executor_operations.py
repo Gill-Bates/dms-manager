@@ -1027,6 +1027,8 @@ def test_the_wrapper_runner_starts_only_the_named_wrappers() -> None:
             "clamav-off",
             "clamav-on",
             "dovecot-apply",
+            "fail2ban-off",
+            "fail2ban-on",
             "postfix-apply",
             "postgrey-off",
             "postgrey-on",
@@ -3066,3 +3068,24 @@ def test_train_spam_refuses_an_empty_oversized_binary_or_unknown_input(spam: Spa
     check(spam.train(b"a\x00b")["ok"] is False)
     check(spam.train(b"Subject: x\r\n\r\n", "maybe")["ok"] is False)
     check_equal(spam.learns, [])
+
+
+@pytest.mark.parametrize(
+    ("capable", "answering", "program", "expected"),
+    [
+        (True, True, "RUNNING", True),
+        (False, True, "RUNNING", None),
+        (True, False, "STOPPED", False),
+        (True, False, "RUNNING", None),
+    ],
+)
+def test_fail2ban_is_enabled_only_with_a_server_that_can_ban(
+    env: Environment, capable: bool, answering: bool, program: str, expected: bool | None
+) -> None:
+    env.supervisor.state = RUNNING
+    env.supervisor.extra = f"fail2ban                         {program}   pid 5\n"
+    env.executor.net_admin = lambda: capable
+    env.executor.socket_open = lambda _path: answering
+    answer = env.executor.handle(ME, {"operation": "read-state", "params": {"area": "fail2ban"}})
+    check(answer["ok"] is True, str(answer))
+    check_equal(answer["result"]["enabled"], expected)

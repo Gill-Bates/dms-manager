@@ -44,6 +44,8 @@ SUBMISSION_PORT = 587
 IMAPS_PORT = 993
 SMTP_TIMEOUT = 15.0  # postscreen delays the greeting
 SERVICE_TIMEOUT = 5.0
+# Off by default, so a refused connection is a normal answer for these.
+OPTIONAL_LISTENERS = {"pop3": 995, "managesieve": 4190}
 PROFILE_VALUE_LIMIT = 16
 ACTIVE = "active"
 INACTIVE = "inactive"
@@ -207,6 +209,18 @@ def check_imaps(host: str, *, port: int = IMAPS_PORT, timeout: float = SERVICE_T
 
 
 @_logged
+def check_listener(host: str, port: int, *, timeout: float = SERVICE_TIMEOUT) -> tuple[str, str]:
+    """A TCP connection only: it proves a listener, not a login."""
+    try:
+        with net_connect.create_connection((host, port), timeout=timeout):
+            return ACTIVE, f"Port {port} accepts connections; login not tested"
+    except ConnectionRefusedError:
+        return INACTIVE, "Connection refused"
+    except OSError as error:
+        return _unknown(error, timeout)
+
+
+@_logged
 def check_rspamd_ping(host: str, port: int, *, timeout: float = SERVICE_TIMEOUT) -> tuple[str, str]:
     connection = net_connect.HTTPConnection(host, port, timeout=timeout)
     try:
@@ -227,7 +241,9 @@ def check_rspamd_ping(host: str, port: int, *, timeout: float = SERVICE_TIMEOUT)
 def has_failure(checks: Mapping[str, ServiceCheck]) -> bool:
     """Whether a network check is not active or a Supervisord answer is unsettled; a stopped program is no failure."""
     return any(
-        check.state == UNKNOWN if name.startswith(PROGRAM_CHECK_PREFIX) else check.state != ACTIVE
+        check.state == UNKNOWN
+        if name.startswith(PROGRAM_CHECK_PREFIX) or name in OPTIONAL_LISTENERS
+        else check.state != ACTIVE
         for name, check in checks.items()
     )
 
@@ -286,6 +302,8 @@ class MailServiceProbe:
             "submission": lambda: check_submission(self._host),
         }
         checks["imap"] = lambda: check_imaps(self._host)
+        for name, port in OPTIONAL_LISTENERS.items():
+            checks[name] = lambda port=port: check_listener(self._host, port)
         rspamd_enabled = self._profile.enabled(_RSPAMD_VARIABLE)
         if rspamd_enabled is True:
             rspamd_host, rspamd_port = self._rspamd

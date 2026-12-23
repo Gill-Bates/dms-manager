@@ -676,7 +676,7 @@ def test_property_write_order_keeps_every_forward_and_restoring_state_valid(
 
 def test_only_the_services_with_a_runtime_handler_are_managed_switches_and_the_rest_is_read_only() -> None:
     managed = {v.logical_key for v in MANAGED_START_VARIABLES.values() if v.logical_key.startswith("services.")}
-    assert managed == {f"services.{n}.enabled" for n in ("clamav", "postgrey", "pop3", "managesieve")}
+    assert managed == {f"services.{n}.enabled" for n in ("clamav", "postgrey", "fail2ban", "pop3", "managesieve")}
     assert managed.isdisjoint(FIXED_SERVICE_VARIABLES)
     assert {v.name for v in FIXED_SERVICE_VARIABLES.values()} <= PROFILE_FIXED_VARIABLES
     assert render_managed_values({"services.clamav.enabled": True}) == [("start/ENABLE_CLAMAV", "1")]

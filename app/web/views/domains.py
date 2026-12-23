@@ -210,7 +210,13 @@ def _dkim_subject(ctx: Ctx, name: str, dms_selector: str | None, hint: str) -> D
     The expected record comes from a staged key alone: a published record never validates itself.
     """
     normalized: dict[str, str | None] = {}
-    for label, value in (("hint", hint), ("active", dms_selector or ""), ("default", DEFAULT_SELECTOR)):
+    mapped = ctx.services.dkim_selectors(name)[1] or ""
+    for label, value in (
+        ("hint", hint),
+        ("active", dms_selector or ""),
+        ("map", mapped),
+        ("default", DEFAULT_SELECTOR),
+    ):
         try:
             normalized[label] = normalize_selector(value)
         except DkimKeyError:
@@ -229,9 +235,9 @@ def _dkim_subject(ctx: Ctx, name: str, dms_selector: str | None, hint: str) -> D
         installed = productive_record(ctx.services.dkim_config_dir, name, candidate)
         if installed is not None:
             return DkimTarget(name, installed.selector, "installed", installed.record_value, installed=True)
-    if normalized["active"] and candidates[0] == normalized["active"]:
-        return DkimTarget(name, candidates[0], "active")
-    return DkimTarget(name, candidates[0], "default")
+    # A mapped selector without a key is not looked up.
+    fallback = normalized["hint"] or normalized["active"] or normalized["default"] or candidates[0]
+    return DkimTarget(name, fallback, "active" if fallback == normalized["active"] else "default")
 
 
 def _dkim_lookup(ctx: Ctx, target: DkimTarget) -> DnsReport:
