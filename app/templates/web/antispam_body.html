@@ -34,6 +34,9 @@
   {% if setting.key == "smtp.postscreen.action" and selected_value == "ignore" %}
   <p id="{{ setting_id }}-ignore-note" class="text-muted">With <code>ignore</code>, block lists have no effect: the mail server no longer rejects mail from listed servers.</p>
   {% endif %}
+  {% if setting.service and connected %}
+  {{ ui.service_switch_state(setting.service) }}
+  {% endif %}
   {% set availability = setting.availability %}
   {% set blocked = setting.blocked %}
   {% if blocked and connected %}
@@ -139,6 +142,7 @@
     <h2 id="rspamd-off-title">Anti-Spam {{ ui.status_badge("unavailable") }}</h2>
     <p><strong>unavailable: Rspamd is disabled</strong></p>
     <p>Rspamd is disabled in the DMS container. Enable it before using statistics, settings or training.</p>
+    <p><a href="/ui/system?tab=services#service-rspamd">Rspamd is switched on System → Services</a></p>
   </section>
   {% endif %}
 
@@ -152,7 +156,7 @@
   {% call ui.tab_panel("antispam-statistics", active=True) %}
   <section class="panel" aria-labelledby="stats-title">
     <h2 id="stats-title">Rspamd statistics</h2>
-    {% if rspamd_state == "unknown" and connection.connected %}<p>Service status: {% if rspamd_pending %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge("unknown") }}{% endif %}</p>{% endif %}
+    {% if rspamd_state == "unknown" and connection.connected %}<p>Service status: {% if rspamd_pending %}{{ ui.pending_slot() }}{% else %}{{ ui.status_badge("unknown") }}{% endif %} <a href="/ui/system?tab=services#service-rspamd">Rspamd on System → Services</a></p>{% endif %}
     <div class="tile-chart" data-chart data-chart-url="/api/v1/metrics/timeseries" data-chart-range="{{ history_range }}" data-chart-tile="antispam-statistics" data-chart-metrics="spam.scanned,spam.action.reject,spam.action.soft_reject,spam.action.rewrite_subject,spam.action.add_header,spam.action.greylist,spam.action.no_action" data-chart-labels="Scanned Mails,Rejected Mail,Soft reject,Rewrite subject,Add header,Greylist,No action">
       {% set span = "per hour, last 30 days" if history_range == "30d" else "per 5 minutes, last 24 hours" %}
       <p class="tile-caption">Messages {{ span }}.{% if history_range != "30d" %} The 30-day history is kept only while a mail server is connected.{% endif %}</p>

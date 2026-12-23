@@ -43,6 +43,7 @@ from app.web.support import (
     page,
     raw_value,
     read_view,
+    service_runtime_row,
     stage_value,
 )
 from app.web.views.mailboxes import require_connected
@@ -134,6 +135,7 @@ def _apply_filter_notes(ctx: Ctx, tiles: list[dict[str, Any]]) -> None:
     if score["locked"]:
         score["note"] = "Turn on the host name check to change the score."
     greylisting = by_key["spam.greylisting.enabled"]
+    greylisting["service"] = {"name": "postgrey", "label": "Postgrey", "row": service_runtime_row(ctx, "postgrey")}
     if _selected(greylisting) is True and _service_read(ctx, "postgrey")[0] == "active":
         greylisting["note"] = (
             "Postgrey greylisting is on as well. The mail server allows both, but mail from unknown senders is then "

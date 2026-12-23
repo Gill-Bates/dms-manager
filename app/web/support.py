@@ -43,6 +43,8 @@ from app.services.dms_views import (
     DmsUnavailableError,
     NotSupportedError,
     ResourceUnreadableError,
+    ServiceRuntime,
+    ServiceRuntimeRow,
 )
 from app.services.drift import PERMISSION_DECIDE
 from app.services.ports import Actor, PermissionDeniedError
@@ -409,6 +411,16 @@ def read_view[T](
         return None, Problem(state, locked or error.message or error.code, None)
     except PermissionDeniedError:
         return None, Problem("unavailable", _REASON_NO_PERMISSION, None)
+
+
+def service_runtime_row(ctx: Ctx, service: str) -> ServiceRuntimeRow | None:
+    """The observed state of one service; None without a connection or the permission to read it."""
+    if not (ctx.access.view and ctx.services.dms_connection().connected):
+        return None
+    runtime, problem = read_view(lambda: ctx.services.views.service_runtime(ctx.actor), ctx.services.dms_connection)
+    if runtime is None:
+        runtime = ServiceRuntime({}, None if problem is None else problem.reason)
+    return runtime.row(service)
 
 
 def connected_read_error(problem: Problem | None) -> Problem | None:

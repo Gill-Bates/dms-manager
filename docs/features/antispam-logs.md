@@ -1,6 +1,6 @@
 # Anti-Spam and logs
 ## Anti-Spam
-The *Anti-Spam* page has the tabs *Statistics*, *Filtering*, *Learning*, *Postscreen* and *Rules*. It shows the Rspamd statistics and stages the spam settings. The service switches for Postgrey, ClamAV and SRS (sender rewriting of forwarded mail) are on *System → Services*.
+The *Anti-Spam* page has the tabs *Statistics*, *Filtering*, *Learning*, *Postscreen* and *Rules*. It shows the Rspamd statistics and stages the spam settings. The service switches for Postgrey, ClamAV and SRS (sender rewriting of forwarded mail) are on *System → Services*. The greylisting setting shows the observed state of Postgrey, and the page links to the Postgrey and Rspamd rows there.
 
 While the mail server is not connected, its version is not confirmed or no adapter fits, the page shows the shared notice of the connection (title, badge, the reason from the readiness check and the link to the next step) instead of service states and the *Rules* tab. *Stage changes* and the switches are disabled with that reason, and the server refuses a change posted anyway. Statistics from the manager's own metric history stay visible.
 

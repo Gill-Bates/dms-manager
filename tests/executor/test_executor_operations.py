@@ -19,7 +19,7 @@ import socket
 import stat
 import subprocess
 import sys
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -3047,6 +3047,16 @@ def test_train_spam_teaches_the_staged_message_and_answers_the_counters_before_a
     check_equal(
         (spam.learns, (spam.staging / "message.eml").exists()), ([("ham", b"Subject: x\r\n\r\nbody\r\n")], False)
     )
+
+
+def test_learn_counters_are_read_from_the_output_rspamd_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    stat = (
+        b'{"scan_times": [\n nan,\n nan\n ], "statfiles": [{"symbol": "BAYES_SPAM", "revision": 2},'
+        b' {"symbol": "BAYES_HAM", "revision": 1}]}'
+    )
+    monkeypatch.setattr(executor_module, "_rspamc", lambda _action: subprocess.CompletedProcess([], 0, stat))
+    reader = next(item for item in fields(executor_module.Executor) if item.name == "read_learned").default_factory()
+    check_equal(reader(), (2, 1))
 
 
 def test_train_spam_refuses_an_empty_oversized_binary_or_unknown_input(spam: SpamWorld) -> None:

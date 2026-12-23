@@ -435,3 +435,10 @@
     <div class="page-actions">{{ caller() if caller else "" }}</div>
   </div>
   {% endautoescape %}{%- endmacro %}
+{#- State of a service switched on System → Services, with the link to its row. -#}
+{% macro service_switch_state(service) %}
+<p class="text-muted" data-service-state="{{ service.name|e }}">
+  {% if service.row %}{{ service.label|e }} service: {{ status_badge(service.row.badge) }}{% if service.row.badge == "unknown" and service.row.cause %} {{ service.row.cause|e }}{% endif %}{% endif %}
+  <a href="/ui/system?tab=services#service-{{ service.name|e }}">{{ service.label|e }} is switched on System → Services</a>
+</p>
+{% endmacro %}

@@ -35,7 +35,17 @@ from app.services.start_adoption import (
 from app.settings.registry import REPORT_ADDRESS_KEYS, REPORT_RECIPIENT_LIST_KEYS, SettingType, UnknownSettingError
 from app.web.setting_labels import setting_label
 from app.web.settings_area import AreaTile, stage_area
-from app.web.support import Ctx, FormValues, attempt, connected_read_error, first, fragment, page, read_view
+from app.web.support import (
+    Ctx,
+    FormValues,
+    attempt,
+    connected_read_error,
+    first,
+    fragment,
+    page,
+    read_view,
+    service_runtime_row,
+)
 from app.web.support import draft as open_draft
 from app.web.views.mailboxes import require_connected
 
@@ -50,6 +60,8 @@ GROUP_TITLES = {
     "forwarding": "Forwarding",
     "reports": "Reports",
 }
+# Switches of these services live on System → Services; the group only reports their state.
+GROUP_SERVICES = {"forwarding": ("srs", "SRS"), "security": ("clamav", "ClamAV")}
 # These settings are edited on Anti-Spam and System → Services; the shared use case and the REST API still list them.
 MOVED_GROUPS = frozenset({"spam", "services"})
 MOVED_KEYS = frozenset(
@@ -225,6 +237,13 @@ def _row(setting: MailServerSetting, availability: Any, *, can_stage: bool) -> R
     )
 
 
+def _group_service(ctx: Ctx, group: str) -> dict[str, Any] | None:
+    if group not in GROUP_SERVICES:
+        return None
+    name, label = GROUP_SERVICES[group]
+    return {"name": name, "label": label, "row": service_runtime_row(ctx, name)}
+
+
 def _context(ctx: Ctx) -> dict[str, Any]:
     connection = ctx.services.dms_connection()
     context: dict[str, Any] = {
@@ -253,6 +272,7 @@ def _context(ctx: Ctx) -> dict[str, Any]:
     context["groups"] = [
         {
             "id": group.group,
+            "service": _group_service(ctx, group.group),
             "title": GROUP_TITLES.get(group.group, group.group.replace("_", " ").capitalize()),
             "rows": [_row(s, availability.get(s.key), can_stage=ctx.access.stage) for s in kept],
         }

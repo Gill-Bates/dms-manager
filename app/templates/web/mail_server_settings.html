@@ -77,6 +77,7 @@
   {% for group in groups %}
   <section class="mail-server-group" aria-labelledby="group-{{ group.id|e }}-title" data-setting-group="{{ group.id|e }}">
     <h2 id="group-{{ group.id|e }}-title">{{ group.title|e }}</h2>
+    {% if group.service %}{{ ui.service_switch_state(group.service) }}{% endif %}
     {#- One option area per topic group (DMS-AREA-001): one form, one Stage changes button; rows that cannot be changed carry no control. -#}
     {% call ui.settings_area_form(base_url ~ "/groups/" ~ group.id, group.title ~ " settings", "area-" ~ group.id, stageable=(access.stage and group.rows|selectattr("can_set")|list|length > 0)) %}
       {% for row in group.rows %}

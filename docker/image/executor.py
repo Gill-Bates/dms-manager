@@ -2851,8 +2851,9 @@ def _rspamc_learned() -> tuple[int, int] | None:
     if done is None or done.returncode != 0:
         return None
     try:
-        files = json.loads(done.stdout)["statfiles"]
-        counters = {entry["symbol"]: entry["learns"] for entry in files}
+        # rspamd writes a bare `nan` for unused scan times; a redis statfile counts its learns as "revision".
+        files = json.loads(re.sub(rb"(?<=[\[,:\s])-?nan(?=\s*[,\]}])", b"null", done.stdout))["statfiles"]
+        counters = {entry["symbol"]: entry["revision"] for entry in files}
         spam, ham = counters["BAYES_SPAM"], counters["BAYES_HAM"]
     except ValueError, KeyError, TypeError:
         return None

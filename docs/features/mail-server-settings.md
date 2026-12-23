@@ -36,7 +36,7 @@ the affected services (see [Make a change take effect](#make-a-change-take-effec
 ### Forwarded mail (SRS)
 
 The SRS switch (`forwarding.srs.enabled`) is on *System → Services*; the settings below are on this page and act only
-while it is on. With SRS on, the mail server rewrites the envelope sender of mail it forwards to an external address, so the SPF check
+while it is on. The *Forwarding* group shows the observed SRS state and the *Security* group the ClamAV state, each with a link to its row there; a state that cannot be read shows as *Unknown* with the reason. With SRS on, the mail server rewrites the envelope sender of mail it forwards to an external address, so the SPF check
 of the receiving server still passes.
 
 - Domains excluded from SRS: lowercase domain names, no name twice, at most 256 characters as a comma list. Mail of

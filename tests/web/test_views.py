@@ -1113,7 +1113,9 @@ def test_antispam_filtering_tab_offers_no_service_switches(world: ApiWorld) -> N
     filtering = next(form for form in forms if 'aria-label="Filtering settings"' in form)
     assert 'hx-post="/ui/antispam/filtering"' in filtering and filtering.count("Stage changes") == 1
     assert 'name="spam.greylisting.enabled" value="true"' in filtering
-    assert "services." not in page and "ClamAV" not in page and "Postgrey" not in page
+    # The observed Postgrey state and its link are the only mention of a service switched elsewhere.
+    rest = re.sub(r"<p[^>]*data-service-state=.*?</p>", "", page, flags=re.DOTALL)
+    assert "services." not in page and "ClamAV" not in rest and "Postgrey" not in rest
     tile = re.search(
         r'<section class="panel" aria-labelledby="spam-greylisting-enabled-title">.*?</section>', page, re.DOTALL
     )
@@ -2018,3 +2020,21 @@ def test_the_former_services_route_is_gone_without_a_redirect(world: ApiWorld) -
     answer = Browser(world).client.get("/ui/system/services", follow_redirects=False)
     assert answer.status_code == HTTPStatus.METHOD_NOT_ALLOWED
     assert "location" not in answer.headers
+
+
+def test_the_areas_link_to_the_service_switches_with_the_observed_state(world: ApiWorld) -> None:
+    world.adapter.state.operational["rspamd"] = "active"
+    world.adapter.state.operational["postgrey"] = "active"
+    world.refresh()
+    browser = Browser(world)
+    for path, name in (
+        ("/ui/antispam", "postgrey"),
+        ("/ui/system/mail-server", "srs"),
+        ("/ui/system/mail-server", "clamav"),
+    ):
+        page = browser.get(path).text
+        note = re.search(rf'<p[^>]*data-service-state="{name}">(.*?)</p>', page, re.DOTALL)
+        assert note is not None, name
+        assert f'href="/ui/system?tab=services#service-{name}"' in note.group(1)
+        assert "service:" in note.group(1)
+    assert 'id="service-postgrey"' in browser.get("/ui/system?tab=services").text
